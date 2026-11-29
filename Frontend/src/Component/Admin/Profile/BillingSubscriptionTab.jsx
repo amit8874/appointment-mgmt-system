@@ -1,7 +1,37 @@
-import React from 'react';
-import { CreditCard, Calendar, CheckCircle2, AlertCircle, ArrowUpCircle, History } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { CreditCard, Calendar, CheckCircle2, AlertCircle, ArrowUpCircle, History, Sparkles, Mic } from 'lucide-react';
+import { subscriptionApi } from '../../../services/api';
+import PricingComparisonTables from '../../../components/common/PricingComparisonTables';
 
 const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
+  const [billingCycleView, setBillingCycleView] = useState('monthly');
+  const [aiStatus, setAiStatus] = useState(subscription?.oviaanAi || null);
+
+  useEffect(() => {
+    if (subscription?.oviaanAi) {
+      setAiStatus(subscription.oviaanAi);
+    }
+  }, [subscription?.oviaanAi]);
+
+  useEffect(() => {
+    let mounted = true;
+    subscriptionApi
+      .getAiStatus()
+      .then((res) => {
+        if (mounted && res?.success && res.data) setAiStatus(res.data);
+      })
+      .catch(() => {});
+
+    const onUpdated = (e) => {
+      if (e?.detail) setAiStatus(e.detail);
+    };
+    window.addEventListener('oviaan:ai-status-updated', onUpdated);
+    return () => {
+      mounted = false;
+      window.removeEventListener('oviaan:ai-status-updated', onUpdated);
+    };
+  }, []);
+
   const plan = subscription?.plan || 'free';
   const planName = subscription?.planName || 'Free Trial';
   const isManual = subscription?.isManualOverride;
@@ -23,13 +53,28 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
     : 'N/A';
   
   const features = {
-    free: ['1 Doctor', '100 Appointments/mo', 'Basic Analytics'],
-    basic: ['1 Doctor', '500 Appointments/mo', 'Full Analytics', 'Email Support'],
-    pro: ['3 Doctors', '2000 Appointments/mo', 'Advanced AI Insights', 'Priority Support'],
-    enterprise: ['Unlimited Doctors', 'Unlimited Appointments', 'Whitelabeling', 'Dedicated Account Manager']
+    free: ['1 Doctor', '100 Appointments/mo', '500 Patients', '1 GB Cloud Storage'],
+    basic: ['1 Doctor', '500 Appointments/mo', '1,000 Patients', '5 GB Cloud Storage'],
+    pro: ['Up to 3 Doctors', '2,000 Appointments/mo', 'Direct Messaging & QR', 'Analytics Dashboard'],
+    enterprise: ['Unlimited Doctors', 'Unlimited Appointments', 'Dental/Lab/Expenses/Pharmacy', 'Priority Support']
   };
 
   const curFeatures = features[plan] || features.free;
+  const hasActiveAi = Boolean(
+    aiStatus &&
+      aiStatus.plan &&
+      aiStatus.plan !== 'none' &&
+      aiStatus.status !== 'inactive' &&
+      aiStatus.status !== 'expired'
+  );
+  const aiDisplayName = hasActiveAi ? aiStatus.planName : null;
+  const aiExpiryFormatted = aiStatus?.expiresAt
+    ? new Date(aiStatus.expiresAt).toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+    : null;
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500">
@@ -74,11 +119,29 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
                 </div>
               )}
 
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-6">
                 <div>
-                  <h4 className="text-3xl font-black text-slate-900">{planName}</h4>
-                  <p className="text-slate-500 mt-1">
-                    {status === 'trial' ? 'Free trial period' : isManual ? 'Custom billing duration' : 'Your current monthly billing cycle'}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h4 className="text-3xl font-black text-slate-900">{planName}</h4>
+                    {hasActiveAi ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-cyan-50 text-cyan-700 border border-cyan-200">
+                        <Sparkles size={13} />
+                        with {aiDisplayName} Taken
+                      </span>
+                    ) : aiStatus?.isBlockedByAdmin ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                        AI Blocked by Admin
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                        No AI Plan Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-500 mt-1.5 text-sm font-medium">
+                    {hasActiveAi
+                      ? `${planName} with ${aiDisplayName} (${aiStatus.remainingMinutes ?? 0} voice mins remaining)`
+                      : `${planName} • Oviaan AI Agent is optional and not active yet`}
                   </p>
                   {(isManual || status === 'trial') && (
                     <div className="mt-2.5 flex items-center gap-2 text-xs font-bold text-indigo-600 bg-indigo-50 px-3 py-1.5 rounded-xl w-fit border border-indigo-100">
@@ -92,6 +155,49 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
                   <p className="text-slate-500 mt-1">
                     {status === 'trial' ? 'for trial' : isManual ? 'total cost (sponsored)' : 'per month'}
                   </p>
+                </div>
+              </div>
+
+              {/* Independent Oviaan AI Plan Status Box */}
+              <div
+                className={`mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  hasActiveAi
+                    ? 'bg-gradient-to-r from-cyan-50 to-indigo-50/60 border-cyan-200'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`p-2 rounded-xl shrink-0 ${
+                      hasActiveAi ? 'bg-cyan-600 text-white' : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <Mic size={18} />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                        Oviaan Voice AI Add-On: {hasActiveAi ? aiDisplayName : aiStatus?.status === 'expired' ? `${aiStatus.planName} (Expired)` : 'Not Active'}
+                      </span>
+                      {aiStatus?.provisionedByAdmin && hasActiveAi && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">
+                          SuperAdmin Enabled
+                        </span>
+                      )}
+                    </div>
+                    {hasActiveAi ? (
+                      <p className="text-xs text-slate-600 mt-1 font-medium">
+                        Balance: <strong className="text-slate-900">{aiStatus.remainingMinutes ?? 0} mins</strong> remaining
+                        {aiStatus.dailyCapMinutes ? ` • Daily cap: ${aiStatus.dailyCapMinutes} mins/day` : ''}
+                        {aiStatus.purchasedTopupMinutes > 0 ? ` • Extra/Top-Up: +${aiStatus.purchasedTopupMinutes} mins` : ''}
+                        {aiExpiryFormatted ? ` • Valid till ${aiExpiryFormatted}` : ''}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 mt-1">
+                        Oviaan AI plans work independently with any Software Plan (Basic, Standard, or Premium). Activate any AI tier below or request SuperAdmin access.
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -202,6 +308,40 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Full Software & Oviaan AI Agent Pricing Comparison Tables */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-100">
+          <div>
+            <h3 className="text-xl font-black text-slate-900">Oviaan AI Agent Pricing & Feature Matrix</h3>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Compare Oviaan Voice AI Add-On plans, usage limits, and top-up packs.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 w-fit">
+            <button
+              type="button"
+              onClick={() => setBillingCycleView('monthly')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition ${
+                billingCycleView === 'monthly' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'
+              }`}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillingCycleView('yearly')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition ${
+                billingCycleView === 'yearly' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'
+              }`}
+            >
+              Yearly
+            </button>
+          </div>
+        </div>
+
+        <PricingComparisonTables theme="light" billingCycle={billingCycleView} enableCheckout />
       </div>
     </div>
   );

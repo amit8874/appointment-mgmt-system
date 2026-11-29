@@ -14,6 +14,13 @@ import Notification from '../models/Notification.js';
 import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
 import { sendPharmacyRegistrationNotification } from '../services/emailService.js';
 import { sendWhatsAppTemplate } from '../services/whatsappService.js';
+import {
+  activateOviaanAiPlan,
+  addOviaanTopupMinutes,
+  disableOviaanAiPlan,
+  getOviaanAiStatusForOrg,
+  OVIAAN_AI_PLANS,
+} from '../services/oviaanPlanService.js';
 
 /**
  * Synchronize subscription, status, and trial dates from a Parent Organization to all its child branches.
@@ -30,6 +37,9 @@ export const syncBranchSubscriptionsAndStatus = async (parentOrg) => {
       branch.trialEndDate = parentOrg.trialEndDate;
       if (parentOrg.subscriptionId) {
         branch.subscriptionId = parentOrg.subscriptionId;
+      }
+      if (parentOrg.oviaanAi) {
+        branch.oviaanAi = parentOrg.oviaanAi;
       }
       await branch.save();
       console.log(`[Branch Sync] Synchronized subscription & status for branch "${branch.name}" under parent "${parentOrg.name}"`);
@@ -377,11 +387,17 @@ export const getOrganizations = async (req, res) => {
       .skip((page - 1) * limit)
       .lean();
 
-    // Attach child branches to each organization
-    for (const org of organizations) {
-      const childBranches = await Organization.find({ parentOrganizationId: org._id }).select('_id name subdomain status').lean();
-      org.branches = childBranches || [];
-    }
+    // Attach child branches and current Oviaan AI status to each organization
+    await Promise.all(
+      organizations.map(async (org) => {
+        const [childBranches, aiStatus] = await Promise.all([
+          Organization.find({ parentOrganizationId: org._id }).select('_id name subdomain status').lean(),
+          getOviaanAiStatusForOrg(org._id, 'admin').catch(() => null),
+        ]);
+        org.branches = childBranches || [];
+        org.aiStatus = aiStatus;
+      })
+    );
 
     const total = await Organization.countDocuments(query);
 
@@ -718,6 +734,19 @@ export const overrideSubscription = async (req, res) => {
       }
       
       await org.save();
+      if (req.body.aiPlan && OVIAAN_AI_PLANS[req.body.aiPlan] && req.body.aiPlan !== 'trial') {
+        await activateOviaanAiPlan({
+          organizationId: org._id,
+          aiPlan: req.body.aiPlan,
+          billingCycle: req.body.billingCycle === 'yearly' ? 'yearly' : 'monthly',
+        });
+      }
+      if (req.body.aiExtraMinutes && Number(req.body.aiExtraMinutes) > 0) {
+        await addOviaanTopupMinutes({
+          organizationId: org._id,
+          minutesOverride: Number(req.body.aiExtraMinutes),
+        });
+      }
       // Cascading sync to all child branches
       await syncBranchSubscriptionsAndStatus(org);
     }
@@ -1150,6 +1179,37 @@ export const updateTrialPeriod = async (req, res) => {
 };
 
 /**
+ * Broadcasts Oviaan AI status updates to tenant web/app clients and active `/oviaan-voice` sockets.
+ */
+const broadcastAiStatusUpdate = (io, organizationId, aiStatus) => {
+  if (!io || !organizationId || !aiStatus) return;
+  try {
+    const orgIdStr = organizationId.toString();
+    io.to(orgIdStr).emit('oviaan-ai-updated', aiStatus);
+
+    const voiceNs = io.of('/oviaan-voice');
+    if (voiceNs?.sockets) {
+      for (const [, vSock] of voiceNs.sockets) {
+        if (vSock.data?.organizationId?.toString() === orgIdStr) {
+          vSock.emit('oviaan:ai_status', aiStatus);
+          if (!aiStatus.eligible) {
+            vSock.emit('oviaan:quota_exceeded', {
+              code: aiStatus.reasonCode,
+              plan: aiStatus.plan,
+              planName: aiStatus.planName,
+              message: aiStatus.message,
+              remainingSeconds: 0,
+            });
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[Socket] broadcastAiStatusUpdate warning:', err.message);
+  }
+};
+
+/**
  * @desc    Manually upgrade organization plan (No Charge)
  * @route   PATCH /api/superadmin/organizations/:id/plan
  * @access  Super Admin
@@ -1217,8 +1277,54 @@ export const manualUpgradePlan = async (req, res) => {
     organization.planType = 'PAID';
     await organization.save();
 
+    const requestedAiPlan = req.body.aiPlan;
+    const requestedExtraMins = Number(req.body.aiExtraMinutes) || 0;
+    let latestAiStatus = null;
+
+    if (requestedAiPlan === 'none') {
+      latestAiStatus = await disableOviaanAiPlan(organization._id, { clearTopup: true, blockByAdmin: true });
+    } else if (requestedAiPlan && OVIAAN_AI_PLANS[requestedAiPlan] && requestedAiPlan !== 'trial') {
+      latestAiStatus = await activateOviaanAiPlan({
+        organizationId: organization._id,
+        aiPlan: requestedAiPlan,
+        billingCycle: 'yearly',
+        durationYears: years,
+        startDate: calculatedStartDate,
+        provisionedByAdmin: true,
+      });
+    } else if (
+      (!requestedAiPlan || requestedAiPlan === 'keep') &&
+      organization.oviaanAi?.plan === 'trial' &&
+      !organization.oviaanAi?.provisionedByAdmin &&
+      (Number(organization.oviaanAi?.purchasedTopupSeconds) || 0) <= 0 &&
+      requestedExtraMins <= 0
+    ) {
+      // Paid Software Plan does not auto-carry the 14-day AI Trial unless explicitly enabled or extra mins granted
+      await Organization.findByIdAndUpdate(organization._id, {
+        $set: {
+          'oviaanAi.plan': 'none',
+          'oviaanAi.status': 'inactive',
+          'oviaanAi.totalSecondsAvailable': 0,
+          'oviaanAi.monthlyIncludedSeconds': 0,
+        },
+      });
+    }
+
+    if (requestedExtraMins > 0 && requestedAiPlan !== 'none') {
+      latestAiStatus = await addOviaanTopupMinutes({
+        organizationId: organization._id,
+        minutesOverride: requestedExtraMins,
+        provisionedByAdmin: true,
+      });
+    }
+
+    if (!latestAiStatus) {
+      latestAiStatus = await getOviaanAiStatusForOrg(organization._id, 'admin').catch(() => null);
+    }
+
+    const freshOrgForSync = await Organization.findById(organization._id);
     // Cascading sync to all child branches
-    await syncBranchSubscriptionsAndStatus(organization);
+    await syncBranchSubscriptionsAndStatus(freshOrgForSync || organization);
 
     // 3. Log the action
     await AuditLog.create({
@@ -1226,7 +1332,15 @@ export const manualUpgradePlan = async (req, res) => {
       action: 'MANUAL_PLAN_UPGRADE',
       targetType: 'Organization',
       targetId: organization._id,
-      details: { plan, planName, expiry: calculatedEndDate, durationYears: years, startDate: calculatedStartDate },
+      details: {
+        plan,
+        planName,
+        expiry: calculatedEndDate,
+        durationYears: years,
+        startDate: calculatedStartDate,
+        aiPlan: requestedAiPlan || 'keep',
+        aiExtraMinutes: requestedExtraMins,
+      },
       ipAddress: req.ip
     });
 
@@ -1240,7 +1354,12 @@ export const manualUpgradePlan = async (req, res) => {
     }).catch(err => console.error('[WhatsApp Credit Service] Manual upgrade apply failed:', err.message));
 
     // 4. Create Notification for the organization
-    const upgradeMessage = `Your organization plan has been manually upgraded to ${planName} for ${years} year(s). It is now active until ${calculatedEndDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}.`;
+    const aiNote =
+      requestedAiPlan && requestedAiPlan !== 'keep' && requestedAiPlan !== 'none'
+        ? ` + ${OVIAAN_AI_PLANS[requestedAiPlan]?.name || requestedAiPlan}`
+        : '';
+    const extraNote = requestedExtraMins > 0 ? ` (+${requestedExtraMins} extra AI mins)` : '';
+    const upgradeMessage = `Your organization plan has been manually upgraded to ${planName}${aiNote}${extraNote} for ${years} year(s). It is now active until ${calculatedEndDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}.`;
     await Notification.create({
       organizationId: organization._id,
       message: upgradeMessage,
@@ -1256,8 +1375,10 @@ export const manualUpgradePlan = async (req, res) => {
           plan: plan,
           planName: planName,
           endDate: calculatedEndDate,
+          aiStatus: latestAiStatus,
           message: upgradeMessage
         });
+        broadcastAiStatusUpdate(io, organization._id, latestAiStatus);
       }
     } catch (socketErr) {
       console.error('[Socket] Failed to emit subscription upgrade notification:', socketErr);
@@ -1306,11 +1427,144 @@ export const manualUpgradePlan = async (req, res) => {
     res.json({
       message: `Organization successfully upgraded to ${planName}`,
       organization,
-      subscription
+      subscription,
+      aiStatus: latestAiStatus
     });
   } catch (error) {
     console.error('Manual plan upgrade error:', error);
     res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * @desc    Grant/change Oviaan AI tier or add extra AI voice minutes independently of Software Plan
+ * @route   PATCH /api/superadmin/organizations/:id/ai-access
+ * @access  Super Admin
+ */
+export const updateOrganizationAiAccess = async (req, res) => {
+  try {
+    const {
+      aiPlan = 'keep',
+      durationYears = 1,
+      startDateOption = 'today',
+      customStartDate,
+      aiExtraMinutes = 0,
+    } = req.body;
+
+    const organization = await Organization.findById(req.params.id);
+    if (!organization) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    const extraMins = Math.max(0, Number(aiExtraMinutes) || 0);
+    if (aiPlan === 'keep' && extraMins <= 0) {
+      return res.status(400).json({ message: 'Please select an AI plan or enter extra AI minutes to grant.' });
+    }
+
+    const years = Math.max(1, Number(durationYears) || 1);
+    let calculatedStartDate = new Date();
+    if (startDateOption === 'current_end' && organization.oviaanAi?.expiresAt && new Date(organization.oviaanAi.expiresAt) > new Date()) {
+      calculatedStartDate = new Date(organization.oviaanAi.expiresAt);
+    } else if (startDateOption === 'custom' && customStartDate) {
+      const parsed = new Date(customStartDate);
+      if (!isNaN(parsed.getTime())) calculatedStartDate = parsed;
+    }
+
+    let aiStatus = null;
+
+    if (aiPlan === 'none') {
+      aiStatus = await disableOviaanAiPlan(organization._id, { clearTopup: true, blockByAdmin: true });
+    } else {
+      if (aiPlan && aiPlan !== 'keep') {
+        if (!OVIAAN_AI_PLANS[aiPlan] || aiPlan === 'trial') {
+          return res.status(400).json({ message: 'Invalid Oviaan AI plan selected.' });
+        }
+        aiStatus = await activateOviaanAiPlan({
+          organizationId: organization._id,
+          aiPlan,
+          billingCycle: 'yearly',
+          durationYears: years,
+          startDate: calculatedStartDate,
+          provisionedByAdmin: true,
+        });
+      }
+
+      if (extraMins > 0) {
+        aiStatus = await addOviaanTopupMinutes({
+          organizationId: organization._id,
+          minutesOverride: extraMins,
+          provisionedByAdmin: true,
+        });
+      }
+    }
+
+    if (!aiStatus) {
+      aiStatus = await getOviaanAiStatusForOrg(organization._id, 'admin');
+    }
+
+    const freshOrg = await Organization.findById(organization._id);
+    await syncBranchSubscriptionsAndStatus(freshOrg || organization);
+
+    await AuditLog.create({
+      adminId: req.user.id,
+      action: 'SUPERADMIN_AI_ACCESS_UPDATE',
+      targetType: 'Organization',
+      targetId: organization._id,
+      details: {
+        aiPlan,
+        durationYears: aiPlan !== 'keep' && aiPlan !== 'none' ? years : null,
+        extraMinutesGranted: extraMins,
+        resultingPlan: aiStatus?.plan,
+        resultingMinutes: aiStatus?.remainingMinutes,
+      },
+      ipAddress: req.ip,
+    });
+
+    const msgParts = [];
+    if (aiPlan === 'none') {
+      msgParts.push('Oviaan AI Agent access was disabled by Super Admin.');
+    } else {
+      if (aiPlan && aiPlan !== 'keep') {
+        msgParts.push(`${OVIAAN_AI_PLANS[aiPlan]?.name || aiPlan} (${years} yr) enabled by Super Admin`);
+      }
+      if (extraMins > 0) {
+        msgParts.push(`+${extraMins} extra Oviaan AI voice minutes credited to your clinic (Total available: ${aiStatus?.remainingMinutes ?? extraMins} mins)`);
+      }
+    }
+    const notifMessage = msgParts.join(' • ') || 'Oviaan AI access updated by Super Admin.';
+
+    await Notification.create({
+      organizationId: organization._id,
+      message: notifMessage,
+      type: aiPlan === 'none' ? 'warning' : 'success',
+      category: 'subscription',
+    });
+
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        broadcastAiStatusUpdate(io, organization._id, aiStatus);
+        io.to(organization._id.toString()).emit('clinic-activity-notification', {
+          _id: `sa_ai_${Date.now()}`,
+          title: aiPlan === 'none' ? 'Oviaan AI Blocked / Revoked' : 'Oviaan AI Access Updated',
+          message: notifMessage,
+          category: 'subscription',
+          type: aiPlan === 'none' ? 'warning' : 'success',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    } catch (socketErr) {
+      console.error('[Socket] Failed to emit AI update:', socketErr);
+    }
+
+    res.json({
+      success: true,
+      message: notifMessage,
+      aiStatus,
+    });
+  } catch (error) {
+    console.error('Update AI access error:', error);
+    res.status(500).json({ message: error.message || 'Failed to update Oviaan AI access' });
   }
 };
 

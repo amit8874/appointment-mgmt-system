@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { LogOut, UserCircle, Bell, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet } from 'lucide-react';
+import { LogOut, UserCircle, Bell, Plus, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet } from 'lucide-react';
 import { getNotifications, markAllAsRead, markAsRead } from '../../api/notificationApi';
 import { organizationApi } from '../../services/api';
 import ClinicSwitcher from '../../components/common/ClinicSwitcher';
@@ -483,8 +483,26 @@ const Header = ({
           <ClinicSwitcher />
         </div>
 
-        {/* Notifications Bell */}
-        <div className="relative" ref={notificationRef}>
+        {/* Mobile/Android Header: New Appointment (+) replaces Bell */}
+        <button
+          onClick={() => {
+            if (window.handleTabChange) {
+              window.handleTabChange('New Appointment', 'admin');
+            } else if (setActiveTab) {
+              setActiveTab('New Appointment');
+            } else {
+              navigate('/admin-dashboard?tab=New Appointment');
+            }
+          }}
+          className="md:hidden p-1.5 sm:p-2 rounded-xl border border-indigo-200 bg-indigo-600 text-white hover:bg-indigo-700 dark:border-indigo-500/40 relative transition-all shadow-sm active:scale-95"
+          aria-label="New Appointment"
+          title="New Appointment"
+        >
+          <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
+        </button>
+
+        {/* Desktop Header: Notifications Bell */}
+        <div className="hidden md:block relative" ref={notificationRef}>
           <button
             onClick={() => setShowNotifications(!showNotifications)}
             className="p-1.5 sm:p-2 rounded-xl border border-gray-200 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-400 relative transition-all shadow-sm"

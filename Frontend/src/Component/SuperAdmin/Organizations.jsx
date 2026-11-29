@@ -31,6 +31,10 @@ const Organizations = () => {
   const [selectedDuration, setSelectedDuration] = useState(1);
   const [startDateOption, setStartDateOption] = useState('today');
   const [customStartDate, setCustomStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedAiPlan, setSelectedAiPlan] = useState('keep');
+  const [aiExtraMinutes, setAiExtraMinutes] = useState('');
+  const [isUpdatingAiOnly, setIsUpdatingAiOnly] = useState(false);
+  const [controlMode, setControlMode] = useState('simple_plan'); // simple_plan | plan_with_ai | ai_only | extra_minutes | revoke_ai
 
   // Delete Organization States
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -108,25 +112,103 @@ const Organizations = () => {
   };
 
   const handleUpdatePlan = async (e) => {
-    e.preventDefault();
+    if (e && e.preventDefault) e.preventDefault();
     if (!selectedOrg || !selectedPlan) return;
-    
+
+    const isWithAi = controlMode === 'plan_with_ai';
+    if (isWithAi && !['ai_basic', 'ai_standard', 'ai_premium'].includes(selectedAiPlan)) {
+      alert('Please select an Oviaan AI model (Basic, Standard, or Premium) for Plan + AI Upgrade.');
+      return;
+    }
+
     try {
       setIsUpdatingPlan(true);
       await superAdminApi.updateOrganizationPlan(selectedOrg._id, {
         plan: selectedPlan,
         durationYears: selectedDuration,
         startDateOption,
-        customStartDate: startDateOption === 'custom' ? customStartDate : undefined
+        customStartDate: startDateOption === 'custom' ? customStartDate : undefined,
+        aiPlan: isWithAi ? selectedAiPlan : 'keep',
+        aiExtraMinutes: isWithAi ? Number(aiExtraMinutes) || 0 : 0,
       });
       setShowPlanModal(false);
       fetchOrganizations();
       fetchStats();
-      alert(`Organization successfully upgraded to ${selectedPlan.toUpperCase()} plan`);
+      alert(
+        isWithAi
+          ? `Upgraded ${selectedOrg.name} to ${selectedPlan.toUpperCase()} + ${selectedAiPlan.replace('ai_', 'AI ').toUpperCase()}`
+          : `Upgraded ${selectedOrg.name} to simple ${selectedPlan.toUpperCase()} Software Plan`
+      );
     } catch (err) {
-      alert('Failed to upgrade plan: ' + err.message);
+      alert('Failed to upgrade plan: ' + (err.response?.data?.message || err.message));
     } finally {
       setIsUpdatingPlan(false);
+    }
+  };
+
+  const handleUpdateAiOnly = async () => {
+    if (!selectedOrg) return;
+
+    let payload;
+    if (controlMode === 'revoke_ai') {
+      if (!window.confirm(`Take back & block Oviaan AI Agent for "${selectedOrg.name}"?\n\nTheir Software Plan will stay active, and AI access + remaining AI minutes will be blocked immediately.`)) {
+        return;
+      }
+      payload = { aiPlan: 'none', aiExtraMinutes: 0 };
+    } else if (controlMode === 'extra_minutes') {
+      const extraMins = Math.max(0, Number(aiExtraMinutes) || 0);
+      if (extraMins <= 0) {
+        alert('Please enter extra AI minutes to grant (e.g., 60 or 200).');
+        return;
+      }
+      payload = { aiPlan: 'keep', aiExtraMinutes: extraMins };
+    } else {
+      if (!['ai_basic', 'ai_standard', 'ai_premium'].includes(selectedAiPlan)) {
+        alert('Please choose an AI tier (AI Basic, AI Standard, or AI Premium).');
+        return;
+      }
+      payload = {
+        aiPlan: selectedAiPlan,
+        durationYears: selectedDuration,
+        startDateOption,
+        customStartDate: startDateOption === 'custom' ? customStartDate : undefined,
+        aiExtraMinutes: Math.max(0, Number(aiExtraMinutes) || 0),
+      };
+    }
+
+    try {
+      setIsUpdatingAiOnly(true);
+      const res = await superAdminApi.updateOrganizationAiAccess(selectedOrg._id, payload);
+      setShowPlanModal(false);
+      fetchOrganizations();
+      fetchStats();
+      alert(res?.message || 'Oviaan AI control applied successfully.');
+    } catch (err) {
+      alert('Failed to update AI access: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setIsUpdatingAiOnly(false);
+    }
+  };
+
+  const handleQuickRevokeAi = async (e, org) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (
+      !window.confirm(
+        `Take back & block Oviaan AI access for "${org.name}"?\n\nTheir Software Plan remains unchanged, and Oviaan AI Agent will be blocked immediately.`
+      )
+    ) {
+      return;
+    }
+    try {
+      setProcessingId(org._id);
+      const res = await superAdminApi.updateOrganizationAiAccess(org._id, { aiPlan: 'none', aiExtraMinutes: 0 });
+      fetchOrganizations();
+      fetchStats();
+      alert(res?.message || `Oviaan AI blocked for ${org.name}.`);
+    } catch (err) {
+      alert('Failed to block AI access: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setProcessingId(null);
     }
   };
 
@@ -148,11 +230,20 @@ const Organizations = () => {
     end.setFullYear(end.getFullYear() + Number(selectedDuration));
 
     const planName = selectedPlan === 'pro' ? 'Standard' : (selectedPlan === 'enterprise' ? 'Premium' : 'Basic');
+    const aiLabelMap = {
+      keep: selectedOrg?.aiStatus?.planName ? `Keep Current (${selectedOrg.aiStatus.planName})` : 'Keep Current',
+      none: 'No AI (Disabled)',
+      ai_basic: 'Oviaan AI Basic (45m/mo)',
+      ai_standard: 'Oviaan AI Standard (150m/mo)',
+      ai_premium: 'Oviaan AI Premium (450m/mo)',
+    };
 
     return {
       startDateStr: start.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
       endDateStr: end.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
-      planName
+      planName,
+      aiPlanLabel: aiLabelMap[selectedAiPlan] || 'Keep Current',
+      extraMins: Math.max(0, Number(aiExtraMinutes) || 0),
     };
   };
 
@@ -183,13 +274,18 @@ const Organizations = () => {
     setShowTrialModal(true);
   };
 
-  const openPlanModal = (e, org) => {
+  const openPlanModal = (e, org, initialMode = 'simple_plan') => {
     if (e && e.stopPropagation) e.stopPropagation();
     setSelectedOrg(org);
-    setSelectedPlan(org.subscriptionId?.plan || 'basic');
+    const curPlan = org.subscriptionId?.plan;
+    setSelectedPlan(['basic', 'pro', 'enterprise'].includes(curPlan) ? curPlan : 'basic');
     setSelectedDuration(1);
     setStartDateOption('today');
     setCustomStartDate(new Date().toISOString().split('T')[0]);
+    const curAi = org.aiStatus?.plan;
+    setSelectedAiPlan(['ai_basic', 'ai_standard', 'ai_premium'].includes(curAi) ? curAi : 'ai_basic');
+    setAiExtraMinutes('');
+    setControlMode(initialMode);
     setShowPlanModal(true);
   };
 
@@ -452,6 +548,7 @@ const Organizations = () => {
                 <tr>
                   <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Organization Name</th>
                   <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Email</th>
+                  <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Plan & AI Access</th>
                   <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Start Date</th>
                   <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Expiry / End Date</th>
                   <th className="px-6 py-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</th>
@@ -492,6 +589,40 @@ const Organizations = () => {
                       </td>
                       <td className="px-6 py-4">
                         <div className="text-sm text-gray-500">{org.email}</div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex flex-col gap-1">
+                          <span className="inline-flex w-fit items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {org.subscriptionId?.plan === 'pro'
+                              ? 'Standard Plan'
+                              : org.subscriptionId?.plan === 'enterprise'
+                                ? 'Premium Plan'
+                                : org.subscriptionId?.plan === 'basic'
+                                  ? 'Basic Plan'
+                                  : 'Free Trial'}
+                          </span>
+                          {org.aiStatus && org.aiStatus.plan !== 'none' && org.aiStatus.status !== 'inactive' && !org.aiStatus.isBlockedByAdmin ? (
+                            <span
+                              className={`inline-flex w-fit items-center px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                org.aiStatus.capabilityTier === 'ai_premium'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : org.aiStatus.capabilityTier === 'ai_standard'
+                                    ? 'bg-cyan-50 text-cyan-700 border-cyan-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {org.aiStatus.planName} • {org.aiStatus.remainingMinutes ?? 0}m left
+                            </span>
+                          ) : org.aiStatus?.isBlockedByAdmin ? (
+                            <span className="inline-flex w-fit items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              AI Blocked by Admin
+                            </span>
+                          ) : (
+                            <span className="inline-flex w-fit items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-gray-100 text-gray-500 border border-gray-200">
+                              No AI Active
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-4">
                         <div className="text-sm text-gray-900">
@@ -568,16 +699,28 @@ const Organizations = () => {
                           
                           <button
                             type="button"
-                            onClick={(e) => openPlanModal(e, org)}
-                            className="inline-flex items-center px-3 py-1.5 bg-amber-50 text-amber-600 rounded-lg hover:bg-amber-100 transition text-sm font-medium"
-                            title="Upgrade Organization Plan"
+                            onClick={(e) => openPlanModal(e, org, 'simple_plan')}
+                            className="inline-flex items-center px-3 py-1.5 bg-amber-50 text-amber-700 rounded-lg hover:bg-amber-100 transition text-sm font-medium border border-amber-200"
+                            title="Manage Software Plan, AI Model, Extra Minutes & Block AI"
                           >
                             <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" viewBox="0 0 20 20" fill="currentColor">
                               <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
                               <path fillRule="evenodd" d="M10 2a8 8 0 100 16 8 8 0 000-16zM5 10a5 5 0 1110 0 5 5 0 01-10 0z" clipRule="evenodd" />
                             </svg>
-                            Upgrade Plan
+                            Plan & AI
                           </button>
+
+                          {org.aiStatus && org.aiStatus.plan !== 'none' && org.aiStatus.status !== 'inactive' && !org.aiStatus.isBlockedByAdmin && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleQuickRevokeAi(e, org)}
+                              disabled={isProcessing}
+                              className="inline-flex items-center px-2.5 py-1.5 bg-rose-50 text-rose-700 rounded-lg hover:bg-rose-100 transition text-xs font-bold border border-rose-200 disabled:opacity-50"
+                              title="Immediately Take Back & Block Oviaan AI Agent for this clinic"
+                            >
+                              Block AI
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -725,141 +868,309 @@ const Organizations = () => {
             <div className="bg-white rounded-2xl shadow-2xl border border-white/20 overflow-hidden max-h-[92vh] flex flex-col">
               {/* Scrollable Content Container */}
               <div className="p-6 overflow-y-auto flex-1 space-y-4">
-                <div className="flex items-center gap-4 mb-2">
-                  <div className="flex-shrink-0 flex items-center justify-center h-10 w-10 rounded-xl bg-amber-50 shadow-inner">
-                    <svg className="h-5 w-5 text-amber-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                    </svg>
+                <div className="flex items-center justify-between gap-4 mb-2">
+                  <div className="flex items-center gap-3">
+                    <div className="flex-shrink-0 flex items-center justify-center h-10 w-10 rounded-xl bg-amber-50 shadow-inner">
+                      <svg className="h-5 w-5 text-amber-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                      </svg>
+                    </div>
+                    <div>
+                      <h3 className="text-xl font-extrabold text-gray-900 tracking-tight">
+                        SuperAdmin Plan & AI Control
+                      </h3>
+                      <p className="text-gray-500 font-medium text-xs">
+                        Managing <span className="text-amber-600 font-bold">{selectedOrg?.name}</span>
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-xl font-extrabold text-gray-900 tracking-tight">
-                      Manual Plan Upgrade
-                    </h3>
-                    <p className="text-gray-500 font-medium text-xs">
-                      Upgrading <span className="text-amber-600 font-bold">{selectedOrg?.name}</span>
-                    </p>
+                  {selectedOrg?.aiStatus && (
+                    <span
+                      className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                        selectedOrg.aiStatus.isBlockedByAdmin
+                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                          : selectedOrg.aiStatus.plan === 'none' || selectedOrg.aiStatus.status === 'inactive'
+                            ? 'bg-gray-50 border-gray-200 text-gray-600'
+                            : 'bg-cyan-50 border-cyan-200 text-cyan-800'
+                      }`}
+                    >
+                      AI: {selectedOrg.aiStatus.planName || 'None'}
+                      {selectedOrg.aiStatus.eligible ? ` (${selectedOrg.aiStatus.remainingMinutes ?? 0}m)` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {/* 5 Explicit SuperAdmin Control Modes */}
+                <div>
+                  <label className="block text-[10px] font-extrabold text-gray-500 mb-1.5 uppercase tracking-wider">
+                    Choose Action
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {[
+                      { id: 'simple_plan', label: 'Simple Plan', sub: 'Software Only' },
+                      { id: 'plan_with_ai', label: 'Plan + AI', sub: 'Both Together' },
+                      { id: 'ai_only', label: 'Only AI', sub: 'AI Model Only' },
+                      { id: 'extra_minutes', label: 'Extra Mins', sub: '+Voice Time' },
+                      { id: 'revoke_ai', label: 'Take Back AI', sub: 'Block AI' },
+                    ].map((mode) => {
+                      const active = controlMode === mode.id;
+                      const isDanger = mode.id === 'revoke_ai';
+                      return (
+                        <button
+                          type="button"
+                          key={mode.id}
+                          onClick={() => setControlMode(mode.id)}
+                          className={`py-2 px-2 rounded-xl border-2 text-center transition-all ${
+                            active
+                              ? isDanger
+                                ? 'border-rose-600 bg-rose-50 text-rose-800 ring-2 ring-rose-500/20'
+                                : 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-500/20'
+                              : isDanger
+                                ? 'border-rose-200 bg-white text-rose-600 hover:bg-rose-50/50'
+                                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          <div className="text-[11px] font-extrabold leading-tight">{mode.label}</div>
+                          <div className="text-[9px] opacity-75 mt-0.5">{mode.sub}</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
                 
                 <div className="space-y-4">
-                  {/* Step 1: Choose Plan */}
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
-                      1. Select Upgrade Plan
-                    </label>
-                    <div className="grid grid-cols-3 gap-3">
-                      {[
-                        { id: 'basic', name: 'Basic', price: '₹599/mo', color: 'border-emerald-500 text-emerald-700 bg-emerald-50/50', activeColor: 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50' },
-                        { id: 'pro', name: 'Standard', price: '₹799/mo', color: 'border-blue-500 text-blue-700 bg-blue-50/50', activeColor: 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50' },
-                        { id: 'enterprise', name: 'Premium', price: '₹1999/mo', color: 'border-purple-500 text-purple-700 bg-purple-50/50', activeColor: 'border-purple-500 ring-2 ring-purple-500/20 bg-purple-50' }
-                      ].map((plan) => {
-                        const isActive = selectedPlan === plan.id;
-                        return (
-                          <button
-                            type="button"
-                            key={plan.id}
-                            onClick={() => setSelectedPlan(plan.id)}
-                            className={`flex flex-col items-center justify-center py-2.5 px-4 rounded-xl border-2 transition-all duration-200 text-center ${
-                              isActive ? plan.activeColor : 'border-gray-100 bg-gray-50/50 hover:border-gray-200'
-                            }`}
-                          >
-                            <span className="text-sm font-bold text-gray-900">{plan.name}</span>
-                            <span className="text-[11px] text-gray-500 mt-0.5">{plan.price}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Step 2: Choose Duration */}
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
-                      2. Select Duration
-                    </label>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[1, 2, 3, 5].map((years) => {
-                        const isActive = selectedDuration === years;
-                        return (
-                          <button
-                            type="button"
-                            key={years}
-                            onClick={() => setSelectedDuration(years)}
-                            className={`py-2 px-3 rounded-lg font-bold transition-all text-center text-xs border-2 ${
-                              isActive 
-                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-100' 
-                                : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                            }`}
-                          >
-                            {years} {years === 1 ? 'Year' : 'Years'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Step 3: Choose Start Date */}
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
-                      3. Select Start Date
-                    </label>
-                    <div className="flex flex-col gap-2">
-                      <div className="flex gap-2">
+                  {/* Software Plan Section (Simple Plan & Plan + AI modes) */}
+                  {(controlMode === 'simple_plan' || controlMode === 'plan_with_ai') && (
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
+                        1. Select Software Plan
+                      </label>
+                      <div className="grid grid-cols-3 gap-3">
                         {[
-                          { id: 'today', name: 'Today' },
-                          { 
-                            id: 'current_end', 
-                            name: 'Current Expiry', 
-                            disabled: !selectedOrg?.subscriptionId?.endDate || new Date(selectedOrg.subscriptionId.endDate) <= new Date() 
-                          },
-                          { id: 'custom', name: 'Custom Date' }
-                        ].map((opt) => {
-                          const isActive = startDateOption === opt.id;
+                          { id: 'basic', name: 'Basic', price: '₹599/mo', activeColor: 'border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50' },
+                          { id: 'pro', name: 'Standard', price: '₹799/mo', activeColor: 'border-blue-500 ring-2 ring-blue-500/20 bg-blue-50' },
+                          { id: 'enterprise', name: 'Premium', price: '₹1,099/mo', activeColor: 'border-purple-500 ring-2 ring-purple-500/20 bg-purple-50' }
+                        ].map((plan) => {
+                          const isActive = selectedPlan === plan.id;
                           return (
                             <button
                               type="button"
-                              key={opt.id}
-                              disabled={opt.disabled}
-                              onClick={() => setStartDateOption(opt.id)}
-                              className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all text-center border-2 ${
-                                opt.disabled 
-                                  ? 'bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed opacity-55' 
-                                  : isActive 
-                                    ? 'bg-amber-500 border-amber-500 text-white shadow-sm' 
-                                    : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                              key={plan.id}
+                              onClick={() => setSelectedPlan(plan.id)}
+                              className={`flex flex-col items-center justify-center py-2.5 px-4 rounded-xl border-2 transition-all duration-200 text-center ${
+                                isActive ? plan.activeColor : 'border-gray-100 bg-gray-50/50 hover:border-gray-200'
                               }`}
                             >
-                              {opt.name}
+                              <span className="text-sm font-bold text-gray-900">{plan.name}</span>
+                              <span className="text-[11px] text-gray-500 mt-0.5">{plan.price}</span>
                             </button>
                           );
                         })}
                       </div>
-
-                      {/* Show current expiry date info if available */}
-                      {startDateOption === 'current_end' && selectedOrg?.subscriptionId?.endDate && (
-                        <div className="text-[11px] text-indigo-600 font-semibold px-1">
-                          Will start from current expiry: {formatDate(selectedOrg.subscriptionId.endDate)}
-                        </div>
-                      )}
-
-                      {/* Custom Date Input */}
-                      {startDateOption === 'custom' && (
-                        <input
-                          type="date"
-                          value={customStartDate}
-                          onChange={(e) => setCustomStartDate(e.target.value)}
-                          className="w-full px-3 py-2 bg-gray-50 border-2 border-gray-100 rounded-lg focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 transition-all outline-none font-semibold text-xs text-gray-900"
-                        />
-                      )}
                     </div>
-                  </div>
+                  )}
+
+                  {/* Duration & Start Date (Simple Plan, Plan + AI, and Only AI Upgrade) */}
+                  {(controlMode === 'simple_plan' || controlMode === 'plan_with_ai' || controlMode === 'ai_only') && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
+                          {controlMode === 'ai_only' ? '1. AI Validity Duration' : '2. Select Duration'}
+                        </label>
+                        <div className="grid grid-cols-4 gap-2">
+                          {[1, 2, 3, 5].map((years) => {
+                            const isActive = selectedDuration === years;
+                            return (
+                              <button
+                                type="button"
+                                key={years}
+                                onClick={() => setSelectedDuration(years)}
+                                className={`py-2 px-3 rounded-lg font-bold transition-all text-center text-xs border-2 ${
+                                  isActive 
+                                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-100' 
+                                    : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                                }`}
+                              >
+                                {years} {years === 1 ? 'Year' : 'Years'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-gray-700 mb-1.5 uppercase tracking-wider">
+                          {controlMode === 'ai_only' ? '2. Start Date' : '3. Select Start Date'}
+                        </label>
+                        <div className="flex flex-col gap-2">
+                          <div className="flex gap-2">
+                            {[
+                              { id: 'today', name: 'Today' },
+                              { 
+                                id: 'current_end', 
+                                name: 'Current Expiry', 
+                                disabled:
+                                  controlMode === 'ai_only'
+                                    ? !selectedOrg?.aiStatus?.expiresAt || new Date(selectedOrg.aiStatus.expiresAt) <= new Date()
+                                    : !selectedOrg?.subscriptionId?.endDate || new Date(selectedOrg.subscriptionId.endDate) <= new Date()
+                              },
+                              { id: 'custom', name: 'Custom Date' }
+                            ].map((opt) => {
+                              const isActive = startDateOption === opt.id;
+                              return (
+                                <button
+                                  type="button"
+                                  key={opt.id}
+                                  disabled={opt.disabled}
+                                  onClick={() => setStartDateOption(opt.id)}
+                                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all text-center border-2 ${
+                                    opt.disabled 
+                                      ? 'bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed opacity-55' 
+                                      : isActive 
+                                        ? 'bg-amber-500 border-amber-500 text-white shadow-sm' 
+                                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                  }`}
+                                >
+                                  {opt.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {startDateOption === 'custom' && (
+                            <input
+                              type="date"
+                              value={customStartDate}
+                              onChange={(e) => setCustomStartDate(e.target.value)}
+                              className="w-full px-3 py-2 bg-gray-50 border-2 border-gray-100 rounded-lg focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 transition-all outline-none font-semibold text-xs text-gray-900"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* AI Tier Section (Shown BELOW Software Plan in Plan + AI, or standalone in Only AI Upgrade) */}
+                  {(controlMode === 'plan_with_ai' || controlMode === 'ai_only') && (
+                    <div className="p-4 rounded-xl border-2 border-cyan-200 bg-cyan-50/40 space-y-3">
+                      <div>
+                        <label className="block text-xs font-extrabold text-cyan-900 uppercase tracking-wider">
+                          {controlMode === 'plan_with_ai'
+                            ? '4. Select Oviaan AI Agent Tier (Below Plan)'
+                            : '3. Select Oviaan AI Agent Tier (Software Plan Untouched)'}
+                        </label>
+                        <p className="text-[11px] text-cyan-700 mt-0.5">
+                          Choose which AI capabilities this clinic unlocks.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {[
+                          { id: 'ai_basic', name: 'AI Basic', sub: '45m/mo • Intake Only' },
+                          { id: 'ai_standard', name: 'AI Standard', sub: '150m/mo • OPD & Billing' },
+                          { id: 'ai_premium', name: 'AI Premium', sub: '450m/mo • Full Clinic + BI' },
+                        ].map((aiOpt) => {
+                          const isActive = selectedAiPlan === aiOpt.id;
+                          return (
+                            <button
+                              type="button"
+                              key={aiOpt.id}
+                              onClick={() => setSelectedAiPlan(aiOpt.id)}
+                              className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-lg border-2 transition-all text-center ${
+                                isActive
+                                  ? 'border-cyan-600 bg-white text-cyan-900 ring-2 ring-cyan-500/20 shadow-sm'
+                                  : 'border-gray-200 bg-white/70 text-gray-700 hover:border-cyan-300'
+                              }`}
+                            >
+                              <span className="text-xs font-bold">{aiOpt.name}</span>
+                              <span className="text-[10px] text-gray-500 mt-0.5">{aiOpt.sub}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extra Minutes Section (Plan + AI, Only AI, or dedicated Extra Minutes mode) */}
+                  {(controlMode === 'plan_with_ai' || controlMode === 'ai_only' || controlMode === 'extra_minutes') && (
+                    <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2.5">
+                      <label className="block text-xs font-extrabold text-emerald-900 uppercase tracking-wider">
+                        {controlMode === 'extra_minutes'
+                          ? 'Grant Extra AI Voice Minutes (Anytime — Active or Exhausted)'
+                          : 'Optional Bonus Extra AI Minutes'}
+                      </label>
+                      <p className="text-[11px] text-emerald-700">
+                        {controlMode === 'extra_minutes'
+                          ? `Current AI: ${selectedOrg?.aiStatus?.planName || 'None'} (${selectedOrg?.aiStatus?.remainingMinutes ?? 0} mins left). Extra minutes are added directly so AI works immediately.`
+                          : 'Extra minutes stack on top of monthly included minutes.'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          placeholder="e.g. 60 or 200"
+                          value={aiExtraMinutes}
+                          onChange={(e) => setAiExtraMinutes(e.target.value)}
+                          className="w-40 px-3 py-1.5 bg-white border-2 border-emerald-200 rounded-lg text-xs font-bold text-gray-900 focus:outline-none focus:border-emerald-500"
+                        />
+                        {[60, 120, 200, 500].map((mins) => (
+                          <button
+                            type="button"
+                            key={mins}
+                            onClick={() => setAiExtraMinutes(String((Number(aiExtraMinutes) || 0) + mins))}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 transition"
+                          >
+                            +{mins} min
+                          </button>
+                        ))}
+                        {Number(aiExtraMinutes) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setAiExtraMinutes('')}
+                            className="px-2 py-1 text-[11px] font-semibold text-gray-500 hover:text-rose-600"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Take Back / Block AI Mode */}
+                  {controlMode === 'revoke_ai' && (
+                    <div className="p-4 rounded-xl border-2 border-rose-200 bg-rose-50/70 space-y-2">
+                      <h4 className="text-sm font-extrabold text-rose-900">
+                        Take Back & Block Oviaan AI Agent
+                      </h4>
+                      <p className="text-xs text-rose-800 leading-relaxed">
+                        If you accidentally gave AI access or want to disable AI for <strong>{selectedOrg?.name}</strong>, this action immediately:
+                      </p>
+                      <ul className="text-xs text-rose-800 list-disc pl-5 space-y-1">
+                        <li>Reverts AI access to <strong>Blocked / Inactive</strong> and zeroes remaining AI minutes.</li>
+                        <li>Disconnects any active live AI voice session for this clinic immediately.</li>
+                        <li>Keeps their Software Plan (<strong>{selectedOrg?.subscriptionId?.planName || 'Trial'}</strong>) completely intact.</li>
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Summary Box */}
-                  {summary && (
+                  {summary && (controlMode === 'simple_plan' || controlMode === 'plan_with_ai' || controlMode === 'ai_only') && (
                     <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-100/50 space-y-1">
-                      <h4 className="text-[10px] font-black text-indigo-800 uppercase tracking-wider mb-0.5">Upgrade Summary</h4>
+                      <h4 className="text-[10px] font-black text-indigo-800 uppercase tracking-wider mb-0.5">Summary</h4>
                       <div className="grid grid-cols-2 gap-y-1 text-xs">
-                        <span className="text-gray-500 font-medium">Plan:</span>
-                        <span className="text-gray-900 font-bold">{summary.planName} Plan</span>
+                        {controlMode !== 'ai_only' && (
+                          <>
+                            <span className="text-gray-500 font-medium">Software Plan:</span>
+                            <span className="text-gray-900 font-bold">{summary.planName} Plan</span>
+                          </>
+                        )}
+                        <span className="text-gray-500 font-medium">Oviaan AI Agent:</span>
+                        <span className="text-cyan-700 font-bold">
+                          {controlMode === 'simple_plan'
+                            ? 'Untouched / Software Only'
+                            : `${summary.aiPlanLabel}${summary.extraMins > 0 ? ` (+${summary.extraMins} extra mins)` : ''}`}
+                        </span>
                         <span className="text-gray-500 font-medium">Duration:</span>
                         <span className="text-gray-900 font-bold">{selectedDuration} {selectedDuration === 1 ? 'Year' : 'Years'}</span>
                         <span className="text-gray-500 font-medium">Start Date:</span>
@@ -875,26 +1186,53 @@ const Organizations = () => {
                       !
                     </div>
                     <p className="text-amber-800 leading-relaxed font-medium">
-                      This manual upgrade will process with <span className="font-bold underline">₹0 charge</span> on the platform ledger.
+                      All SuperAdmin actions process with <span className="font-bold underline">₹0 charge</span> on the platform ledger and take effect immediately.
                     </p>
                   </div>
                 </div>
               </div>
               
               {/* Fixed Footer */}
-              <div className="bg-gray-50/80 px-6 py-4 flex flex-row-reverse gap-3 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={(e) => handleUpdatePlan(e)}
-                  disabled={isUpdatingPlan}
-                  className="inline-flex justify-center rounded-xl px-6 py-2.5 bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-700 shadow-lg shadow-indigo-100 transition-all disabled:opacity-50"
-                >
-                  {isUpdatingPlan ? 'Upgrading...' : 'Confirm Upgrade'}
-                </button>
+              <div className="bg-gray-50/80 px-6 py-4 flex flex-wrap flex-row-reverse gap-3 border-t border-gray-100">
+                {(controlMode === 'simple_plan' || controlMode === 'plan_with_ai') ? (
+                  <button
+                    type="button"
+                    onClick={(e) => handleUpdatePlan(e)}
+                    disabled={isUpdatingPlan || isUpdatingAiOnly}
+                    className="inline-flex justify-center rounded-xl px-5 py-2.5 bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-700 shadow-lg shadow-indigo-100 transition-all disabled:opacity-50"
+                  >
+                    {isUpdatingPlan
+                      ? 'Updating...'
+                      : controlMode === 'plan_with_ai'
+                        ? 'Confirm Plan + AI Upgrade'
+                        : 'Apply Simple Plan Only'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleUpdateAiOnly}
+                    disabled={isUpdatingPlan || isUpdatingAiOnly}
+                    className={`inline-flex justify-center rounded-xl px-5 py-2.5 text-xs font-bold text-white shadow-lg transition-all disabled:opacity-50 ${
+                      controlMode === 'revoke_ai'
+                        ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-100'
+                        : controlMode === 'extra_minutes'
+                          ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-100'
+                          : 'bg-cyan-600 hover:bg-cyan-700 shadow-cyan-100'
+                    }`}
+                  >
+                    {isUpdatingAiOnly
+                      ? 'Applying...'
+                      : controlMode === 'revoke_ai'
+                        ? 'Take Back & Block AI'
+                        : controlMode === 'extra_minutes'
+                          ? 'Add Extra AI Minutes'
+                          : 'Grant AI Upgrade Only'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowPlanModal(false)}
-                  className="inline-flex justify-center rounded-xl px-6 py-2.5 bg-white text-xs font-bold text-gray-700 border border-gray-200 hover:bg-gray-50 transition-colors"
+                  className="inline-flex justify-center rounded-xl px-5 py-2.5 bg-white text-xs font-bold text-gray-700 border border-gray-200 hover:bg-gray-50 transition-colors"
                 >
                   Cancel
                 </button>

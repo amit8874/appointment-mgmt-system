@@ -708,18 +708,6 @@ export default function NewAppointmentForm({ onClose, onSuccess, initialData, is
       )}
 
       <form onSubmit={handleSubmit} className={`${isDashboardIntegrated ? 'p-8 sm:p-10' : 'p-6'} space-y-6 relative`}>
-        {/* Header Action Row */}
-        <div className="flex justify-end mb-2">
-             <button
-               type="button"
-               onClick={startVoiceAgent}
-               className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-full font-bold shadow-lg shadow-purple-500/30 hover:shadow-xl hover:scale-105 transition-all text-sm animate-pulse"
-             >
-               <Mic className="w-5 h-5" />
-               Start Conversational AI Agent
-             </button>
-        </div>
-
         {/* Row 1: Patient ID, Designation, Name, Age */}
         <div className="grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
           <div className="flex flex-col">

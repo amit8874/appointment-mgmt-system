@@ -12,6 +12,14 @@ const notificationSchema = new mongoose.Schema({
     required: true,
     trim: true,
   },
+  title: {
+    type: String,
+    trim: true,
+  },
+  actorName: {
+    type: String,
+    trim: true,
+  },
   type: {
     type: String,
     enum: ['info', 'success', 'warning', 'error'],
@@ -35,7 +43,23 @@ const notificationSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ['user_registration', 'appointment_booking', 'appointment_update', 'system', 'subscription'],
+    enum: [
+      'user_registration',
+      'patient_update',
+      'appointment_booking',
+      'appointment_update',
+      'billing',
+      'expense',
+      'clinical_note',
+      'prescription',
+      'follow_up',
+      'dental_lab',
+      'pharmacy',
+      'doctor',
+      'clinic_activity',
+      'system',
+      'subscription',
+    ],
     required: true,
   },
 });

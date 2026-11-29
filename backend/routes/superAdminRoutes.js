@@ -16,6 +16,7 @@ import {
   updatePharmacyStatus,
   updateTrialPeriod,
   manualUpgradePlan,
+  updateOrganizationAiAccess,
   getOrganizationDoctors,
   verifyDoctorBySuperAdmin,
   rejectDoctorBySuperAdmin,
@@ -109,6 +110,13 @@ router.patch('/organizations/:id/trial', updateTrialPeriod);
  * @access  Super Admin
  */
 router.patch('/organizations/:id/plan', manualUpgradePlan);
+
+/**
+ * @route   PATCH /api/superadmin/organizations/:id/ai-access
+ * @desc    Grant/change Oviaan AI tier or add extra AI minutes without altering software plan
+ * @access  Super Admin
+ */
+router.patch('/organizations/:id/ai-access', updateOrganizationAiAccess);
 
 /**
  * @route   PUT /api/superadmin/organizations/:orgId/subscription/override

@@ -195,8 +195,12 @@ const PatientPanel = ({
   // Close menu when clicking outside
   useEffect(() => {
     const handleClickOutside = (event) => {
+      if (event.target.closest?.('[data-patient-menu-trigger]')) {
+        return;
+      }
       if (menuRef.current && !menuRef.current.contains(event.target)) {
         setOpenMenuId(null);
+        setActiveMenuPatient(null);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -795,10 +799,12 @@ const PatientPanel = ({
                         )}
                       </td>
                       <td className="px-6 py-4 text-sm relative">
-                        <div className="flex items-center gap-2" ref={menuRef}>
+                        <div className="flex items-center gap-2">
 
                           <button
+                            data-patient-menu-trigger="true"
                             onClick={(e) => handleMenuClick(e, p)}
+                            onMouseDown={(e) => e.stopPropagation()}
                             className="p-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 transition-colors cursor-pointer"
                             title="More options"
                           >
@@ -843,12 +849,14 @@ const PatientPanel = ({
       {/* FIXED VIEWPORT DOWNSIDE PATIENT ACTION MENU (NEVER CLIPPED, FULL VIEW) */}
       {openMenuId && activeMenuPatient && (
         <div
+          ref={menuRef}
           style={{
             position: 'fixed',
             top: `${menuPos.top}px`,
             right: `${menuPos.right}px`,
             zIndex: 9999,
           }}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           className="w-52 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 py-1.5 animate-in fade-in zoom-in-95 select-none"
         >

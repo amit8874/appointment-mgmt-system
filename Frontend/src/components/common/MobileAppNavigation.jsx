@@ -1,7 +1,7 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { Calendar, Activity, Users, Plus } from 'lucide-react';
+import { Calendar, Activity, Users } from 'lucide-react';
 
 const MobileAppNavigation = () => {
   const { user, isAuthenticated } = useAuth();
@@ -71,26 +71,8 @@ const MobileAppNavigation = () => {
     }
   };
 
-  const handleAddClick = () => {
-    if (isAdmin) {
-      navigate('/admin-dashboard?tab=New Appointment');
-      if (window.handleTabChange) window.handleTabChange('New Appointment');
-    } else {
-      navigate('/receptionist/new-appointment');
-    }
-  };
-
   return (
     <>
-      {/* Floating Action Button (FAB) */}
-      <button
-        onClick={handleAddClick}
-        className="md:hidden fixed bottom-15 right-4 w-12 h-12 bg-gradient-to-tr from-indigo-600 to-blue-600 text-white rounded-full flex items-center justify-center shadow-lg shadow-indigo-500/30 z-50 transition-transform active:scale-90 border border-indigo-400/20"
-        aria-label="New Appointment"
-      >
-        <Plus className="w-6 h-6" />
-      </button>
-
       {/* Bottom Navigation Bar - Compact App Height */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 h-13 bg-slate-900 text-white border-t border-slate-800 flex items-center z-40 pb-safe shadow-lg">
         {/* Calendar */}

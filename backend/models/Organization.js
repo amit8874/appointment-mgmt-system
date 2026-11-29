@@ -237,6 +237,38 @@ const organizationSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  // Oviaan Voice AI Add-On & Usage Metering
+  oviaanAi: {
+    plan: {
+      type: String,
+      enum: ['none', 'trial', 'ai_basic', 'ai_standard', 'ai_premium'],
+      default: 'trial',
+    },
+    billingCycle: {
+      type: String,
+      enum: ['monthly', 'yearly'],
+      default: 'monthly',
+    },
+    status: {
+      type: String,
+      enum: ['active', 'trial', 'expired', 'inactive'],
+      default: 'trial',
+    },
+    totalSecondsAvailable: { type: Number, default: 900 },
+    monthlyIncludedSeconds: { type: Number, default: 900 },
+    usedSecondsThisMonth: { type: Number, default: 0 },
+    purchasedTopupSeconds: { type: Number, default: 0 },
+    usedSecondsToday: { type: Number, default: 0 },
+    usageDateYMD: { type: String, default: '' },
+    activatedAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date },
+    lastResetAt: { type: Date, default: Date.now },
+    provisionedByAdmin: { type: Boolean, default: false },
+    isBlockedByAdmin: { type: Boolean, default: false },
+    blockedAt: { type: Date },
+    paymentId: { type: String },
+    orderId: { type: String },
+  },
   // Custom Prescription Template
   prescriptionTemplate: {
     enabled: {

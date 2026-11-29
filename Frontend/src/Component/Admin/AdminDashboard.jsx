@@ -64,6 +64,10 @@ const Admin = () => {
   // Expose tab change to window for Header/Notifications to use
   useEffect(() => {
     window.handleTabChange = (tabName) => {
+      if (patientsHook?.setSelectedPatient) patientsHook.setSelectedPatient(null);
+      if (doctorsHook?.setSelectedDoctor) doctorsHook.setSelectedDoctor(null);
+      setActiveModal(null);
+      setDashboardMode(pharmacyTabs.includes(tabName) ? 'pharmacy' : 'admin');
       setActiveTab(tabName);
     };
     return () => { delete window.handleTabChange; };

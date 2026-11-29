@@ -13,6 +13,13 @@ import MedicalRecord from '../models/MedicalRecord.js';
 import { createOrder, verifyPayment as rzpVerifyPayment } from '../utils/razorpay.js';
 import { sendWhatsAppMessage } from '../services/whatsappService.js';
 import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
+import {
+  OVIAAN_AI_PLANS,
+  OVIAAN_AI_TOPUPS,
+  getOviaanAiStatusForOrg,
+  activateOviaanAiPlan,
+  addOviaanTopupMinutes,
+} from '../services/oviaanPlanService.js';
 
 
 // Plan Configuration & Pricing (Single source of truth)
@@ -27,7 +34,7 @@ const PLAN_CONFIG = {
       patients: 500,
       storageGB: 1,
       messaging: true,
-      aiFeatures: 'Basic AI Module (Trial)',
+      aiFeatures: '15 Voice AI Trial Mins (Demo)',
     }
   },
   basic: {
@@ -40,7 +47,7 @@ const PLAN_CONFIG = {
       patients: 1000,
       storageGB: 5,
       messaging: false,
-      aiFeatures: 'Basic AI Module (Limited Tokens)',
+      aiFeatures: 'Oviaan AI Ready (Add-on from ₹199/mo)',
     }
   },
   pro: {
@@ -53,13 +60,13 @@ const PLAN_CONFIG = {
       patients: 5000,
       storageGB: 20,
       messaging: true,
-      aiFeatures: 'Advanced AI Assistant (Limited Tokens)',
+      aiFeatures: 'Oviaan AI Ready (Add-on from ₹199/mo)',
       advancedAnalytics: true,
     }
   },
   enterprise: {
     name: 'Premium Plan',
-    price: { monthly: 1999, yearly: 19999 },
+    price: { monthly: 1099, yearly: 10999 },
     features: {
       doctors: -1, // Unlimited
       receptionists: -1,
@@ -67,7 +74,7 @@ const PLAN_CONFIG = {
       patients: -1,
       storageGB: 100,
       messaging: true,
-      aiFeatures: 'Full AI Suite (Unlimited Tokens)',
+      aiFeatures: 'Full Oviaan AI Suite Add-on Eligible',
       advancedAnalytics: true,
       customBranding: true,
       apiAccess: true,
@@ -188,7 +195,10 @@ export const getMySubscription = async (req, res) => {
       lastResetDate: subscription.usage?.lastResetDate || new Date()
     };
 
-    res.json(subscription);
+    const subPayload = subscription.toObject ? subscription.toObject() : { ...subscription };
+    subPayload.oviaanAi = await getOviaanAiStatusForOrg(req.tenantId, req.user?.role);
+
+    res.json(subPayload);
   } catch (error) {
     console.error('Get subscription error:', error);
     res.status(500).json({ message: error.message });
@@ -398,11 +408,25 @@ export const verifyPayment = async (req, res) => {
       }
     );
 
-    // 5. Update organization status
-    await Organization.findByIdAndUpdate(req.tenantId, { 
-      status: 'active',
-      planType: 'PAID'
-    });
+    // 5. Update organization status (keep paid Software Plan independent of unpurchased AI trial)
+    const orgDoc = await Organization.findById(req.tenantId);
+    if (orgDoc) {
+      orgDoc.status = 'active';
+      orgDoc.planType = 'PAID';
+      orgDoc.isTrialActive = false;
+      if (
+        orgDoc.oviaanAi &&
+        orgDoc.oviaanAi.plan === 'trial' &&
+        !orgDoc.oviaanAi.provisionedByAdmin &&
+        (Number(orgDoc.oviaanAi.purchasedTopupSeconds) || 0) <= 0
+      ) {
+        orgDoc.oviaanAi.plan = 'none';
+        orgDoc.oviaanAi.status = 'inactive';
+        orgDoc.oviaanAi.totalSecondsAvailable = 0;
+        orgDoc.oviaanAi.monthlyIncludedSeconds = 0;
+      }
+      await orgDoc.save();
+    }
 
     // Send WhatsApp Notification
     notifyAdminOfUpgrade(req.tenantId, {
@@ -478,10 +502,24 @@ export const paymentWebhook = async (req, res) => {
           payment.razorpayPaymentId = payment_id;
           await payment.save();
 
-          await Organization.findByIdAndUpdate(subscription.organizationId, { 
-            status: 'active',
-            planType: 'PAID'
-          });
+          const orgDoc = await Organization.findById(subscription.organizationId);
+          if (orgDoc) {
+            orgDoc.status = 'active';
+            orgDoc.planType = 'PAID';
+            orgDoc.isTrialActive = false;
+            if (
+              orgDoc.oviaanAi &&
+              orgDoc.oviaanAi.plan === 'trial' &&
+              !orgDoc.oviaanAi.provisionedByAdmin &&
+              (Number(orgDoc.oviaanAi.purchasedTopupSeconds) || 0) <= 0
+            ) {
+              orgDoc.oviaanAi.plan = 'none';
+              orgDoc.oviaanAi.status = 'inactive';
+              orgDoc.oviaanAi.totalSecondsAvailable = 0;
+              orgDoc.oviaanAi.monthlyIncludedSeconds = 0;
+            }
+            await orgDoc.save();
+          }
 
           // Send WhatsApp Notification (Webhook fallback)
           const planData = PLAN_CONFIG[subscription.plan];
@@ -538,4 +576,156 @@ export const getPlans = (req, res) => {
   };
 
   res.json(plans);
+};
+
+// Get current clinic's Oviaan Voice AI subscription & remaining voice minutes
+export const getAiStatus = async (req, res) => {
+  try {
+    const aiStatus = await getOviaanAiStatusForOrg(req.tenantId, req.user?.role);
+    res.json({
+      success: true,
+      data: aiStatus,
+      plans: OVIAAN_AI_PLANS,
+      topups: OVIAAN_AI_TOPUPS,
+    });
+  } catch (error) {
+    console.error('Get AI status error:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to load AI subscription status' });
+  }
+};
+
+// Create Razorpay order for Oviaan Voice AI Add-On (Basic/Standard/Premium) or Minute Top-Up Pack
+export const createAiOrder = async (req, res) => {
+  try {
+    if (!['orgadmin', 'admin', 'superadmin'].includes(String(req.user?.role || '').toLowerCase())) {
+      return res.status(403).json({ success: false, message: 'Only Clinic Admin or Organization Admin can purchase AI plans.' });
+    }
+
+    const { itemType = 'addon', aiPlan, billingCycle = 'monthly', topupPackId } = req.body;
+    const subscription = await Subscription.findOne({ organizationId: req.tenantId });
+    if (!subscription) {
+      return res.status(404).json({ success: false, message: 'Subscription record not found.' });
+    }
+
+    let amount = 0;
+    let label = '';
+    let notes = { organizationId: req.tenantId.toString(), aiItemType: itemType };
+
+    if (itemType === 'topup') {
+      const pack = OVIAAN_AI_TOPUPS[topupPackId];
+      if (!pack) {
+        return res.status(400).json({ success: false, message: 'Invalid AI Top-Up pack.' });
+      }
+      amount = pack.price;
+      label = `Oviaan AI Top-Up (${pack.label})`;
+      notes = { ...notes, topupPackId };
+    } else {
+      const planMeta = OVIAAN_AI_PLANS[aiPlan];
+      if (!planMeta || aiPlan === 'trial') {
+        return res.status(400).json({ success: false, message: 'Invalid Oviaan AI Add-On plan.' });
+      }
+      if (!['monthly', 'yearly'].includes(billingCycle)) {
+        return res.status(400).json({ success: false, message: 'Invalid billing cycle.' });
+      }
+      amount = planMeta.price[billingCycle];
+      label = `${planMeta.name} (${billingCycle})`;
+      notes = { ...notes, aiPlan, billingCycle };
+    }
+
+    const razorpayOrder = await createOrder(amount, 'INR', notes);
+
+    await Payment.create({
+      organizationId: req.tenantId,
+      subscriptionId: subscription._id,
+      planName: label,
+      amount,
+      razorpayOrderId: razorpayOrder.id,
+      status: 'created',
+      notes,
+    });
+
+    res.json({
+      success: true,
+      order: {
+        id: razorpayOrder.id,
+        amount: razorpayOrder.amount,
+        currency: razorpayOrder.currency,
+        key: process.env.RAZORPAY_KEY_ID,
+      },
+      itemMeta: {
+        itemType,
+        label,
+        aiPlan: aiPlan || null,
+        billingCycle,
+        topupPackId: topupPackId || null,
+        amount,
+      },
+    });
+  } catch (error) {
+    console.error('Create AI order error:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to create AI order' });
+  }
+};
+
+// Verify Razorpay payment & activate Oviaan AI Add-On or Top-Up Pack
+export const verifyAiPayment = async (req, res) => {
+  try {
+    const { orderId, paymentId, signature, itemType = 'addon', aiPlan, billingCycle = 'monthly', topupPackId } = req.body;
+    if (!orderId || !paymentId || !signature) {
+      return res.status(400).json({ success: false, message: 'Missing Razorpay verification fields.' });
+    }
+
+    const isValid = rzpVerifyPayment(orderId, paymentId, signature);
+    if (!isValid) {
+      await Payment.findOneAndUpdate(
+        { razorpayOrderId: orderId },
+        { status: 'failed', notes: { error: 'Invalid signature', paymentId } }
+      );
+      return res.status(400).json({ success: false, message: 'Payment signature verification failed.' });
+    }
+
+    let aiStatus;
+    if (itemType === 'topup') {
+      aiStatus = await addOviaanTopupMinutes({
+        organizationId: req.tenantId,
+        topupPackId,
+        paymentId,
+        orderId,
+      });
+    } else {
+      aiStatus = await activateOviaanAiPlan({
+        organizationId: req.tenantId,
+        aiPlan,
+        billingCycle,
+        paymentId,
+        orderId,
+      });
+    }
+
+    await Payment.findOneAndUpdate(
+      { razorpayOrderId: orderId },
+      { status: 'paid', razorpayPaymentId: paymentId, paidAt: new Date() }
+    );
+
+    const io = req.app?.get('io');
+    if (io && req.tenantId) {
+      io.to(req.tenantId.toString()).emit('clinic-activity-notification', {
+        _id: `ai_upgrade_${Date.now()}`,
+        title: 'Oviaan AI Activated',
+        message: `${aiStatus.planName} is now active (${aiStatus.remainingMinutes} voice mins available).`,
+        category: 'subscription',
+        type: 'success',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `${aiStatus.planName} updated successfully!`,
+      aiStatus,
+    });
+  } catch (error) {
+    console.error('Verify AI payment error:', error);
+    res.status(500).json({ success: false, message: error.message || 'AI payment verification failed' });
+  }
 };

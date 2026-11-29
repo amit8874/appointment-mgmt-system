@@ -22,9 +22,11 @@ import {
 } from 'lucide-react';
 import { StatCardSkeleton } from '../../components/Shared/DashboardSkeletons';
 import Skeleton from '../../components/Shared/Skeleton';
+import PricingComparisonTables from '../../components/common/PricingComparisonTables';
 
 const SubscriptionManagement = () => {
   const [subscription, setSubscription] = useState(null);
+  const [aiStatus, setAiStatus] = useState(null);
   const [plans, setPlans] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -33,15 +35,22 @@ const SubscriptionManagement = () => {
 
   useEffect(() => {
     fetchData();
+    const onAiUpdated = (e) => {
+      if (e?.detail) setAiStatus(e.detail);
+    };
+    window.addEventListener('oviaan:ai-status-updated', onAiUpdated);
+    return () => window.removeEventListener('oviaan:ai-status-updated', onAiUpdated);
   }, []);
 
   const fetchData = async () => {
     try {
-      const [subData, plansData] = await Promise.all([
+      const [subData, plansData, aiRes] = await Promise.all([
         subscriptionApi.getMySubscription(),
         subscriptionApi.getPlans(),
+        subscriptionApi.getAiStatus().catch(() => null),
       ]);
       setSubscription(subData);
+      setAiStatus(aiRes?.data || subData?.oviaanAi || null);
       setPlans(plansData);
       if (subData?.billingCycle) setActiveBillingCycle(subData.billingCycle);
     } catch (err) {
@@ -149,6 +158,13 @@ const SubscriptionManagement = () => {
                 <div>
                   <p className="text-[10px] font-black text-indigo-300 uppercase tracking-widest">Current Plan</p>
                   <p className="text-xl font-black text-white uppercase italic">{subscription?.planName || 'Free Trial'}</p>
+                  <p className="text-[11px] font-bold text-cyan-300 mt-0.5">
+                    {aiStatus && aiStatus.plan && aiStatus.plan !== 'none' && aiStatus.status !== 'inactive' && aiStatus.status !== 'expired' && !aiStatus.isBlockedByAdmin
+                      ? `with ${aiStatus.planName} (${aiStatus.remainingMinutes ?? 0}m left)`
+                      : aiStatus?.isBlockedByAdmin
+                        ? 'AI Access Blocked by Admin'
+                        : 'No AI Plan Active (Optional Add-On)'}
+                  </p>
                 </div>
               </div>
               <div className="space-y-2 text-xs font-bold text-indigo-100/70 uppercase tracking-tight">
@@ -211,6 +227,10 @@ const SubscriptionManagement = () => {
                   status={subscription?.status}
                 />
               ))}
+          </div>
+
+          <div className="text-left">
+            <PricingComparisonTables theme="light" billingCycle={activeBillingCycle} enableCheckout />
           </div>
         </div>
 

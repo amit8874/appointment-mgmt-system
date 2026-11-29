@@ -48,6 +48,7 @@ import PublicFooter from '../components/Shared/PublicFooter';
 import TrialModal from '../Component/Shared/TrialModal';
 import ChatBot from '../Component/Shared/ChatBot';
 import Skeleton from '../components/Shared/Skeleton';
+import PricingComparisonTables from '../components/common/PricingComparisonTables';
 
 const SpecialtyCard = ({ image, name, onClick }) => (
   <motion.div 
@@ -733,6 +734,7 @@ const LandingPage = () => {
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showTrialModal, setShowTrialModal] = useState(false);
+  const [pricingCycle, setPricingCycle] = useState('monthly');
   // City autocomplete state
   const [cityInput, setCityInput] = useState("");
   const [citySuggestions, setCitySuggestions] = useState([]);
@@ -1993,9 +1995,37 @@ const LandingPage = () => {
       {/* Pricing Section */}
       <section id="pricing" className="py-24 bg-white relative overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 relative z-10">
-          <div className="text-center mb-16">
+          <div className="text-center mb-12">
             <h2 className="text-5xl font-black text-slate-900 mb-4 tracking-tight">Pricing Plans</h2>
-            <p className="text-xl text-slate-500 font-medium">Choose the plan that fits your clinic's needs</p>
+            <p className="text-xl text-slate-500 font-medium mb-8">
+              Simple, transparent Clinic Software & Optional Oviaan AI Agent plans
+            </p>
+
+            {/* Monthly / Yearly Toggle */}
+            <div className="inline-flex items-center gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setPricingCycle('monthly')}
+                className={`px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                  pricingCycle === 'monthly'
+                    ? 'bg-white shadow-md text-indigo-600'
+                    : 'text-slate-500 hover:text-indigo-600'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setPricingCycle('yearly')}
+                className={`px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2 ${
+                  pricingCycle === 'yearly'
+                    ? 'bg-white shadow-md text-indigo-600'
+                    : 'text-slate-500 hover:text-indigo-600'
+                }`}
+              >
+                Yearly <span className="text-[10px] bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-md">Save ~17%</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -2013,8 +2043,12 @@ const LandingPage = () => {
               
               <div className="border-t border-dashed border-slate-200 pt-8 mb-8">
                 <div className="flex items-baseline gap-1">
-                  <span className="text-4xl font-black text-slate-900">₹599</span>
-                  <span className="text-slate-400 font-medium font-sm">per month + GST</span>
+                  <span className="text-4xl font-black text-slate-900">
+                    {pricingCycle === 'yearly' ? '₹5,999' : '₹599'}
+                  </span>
+                  <span className="text-slate-400 font-medium font-sm">
+                    {pricingCycle === 'yearly' ? 'per year + GST' : 'per month + GST'}
+                  </span>
                 </div>
               </div>
 
@@ -2023,13 +2057,13 @@ const LandingPage = () => {
               </button>
 
               <ul className="space-y-4 flex-1">
-                <PricingFeature text="1 Doctor Access" />
-                <PricingFeature text="Basic AI Assistance" isPlus />
+                <PricingFeature text="1 Doctor & 1 Staff Login" />
                 <PricingFeature text="500 Monthly Appointments" />
                 <PricingFeature text="1,000 Patient Records" />
                 <PricingFeature text="Digital Prescriptions" />
                 <PricingFeature text="Basic Billing" />
                 <PricingFeature text="Secure Cloud Storage (5GB)" />
+                <PricingFeature text="Optional Oviaan AI Add-on (+₹199/mo)" isPlus />
                 <PricingFeature text="Email Support" />
               </ul>
             </motion.div>
@@ -2048,13 +2082,17 @@ const LandingPage = () => {
 
               <div className="mb-8">
                 <span className="text-blue-600 font-black text-sm uppercase tracking-widest block mb-1">Standard</span>
-                <span className="text-slate-900 font-bold text-lg">3 Doctors / Staff</span>
+                <span className="text-slate-900 font-bold text-lg">3 Doctors / 3 Staff</span>
               </div>
               
               <div className="border-t border-dashed border-blue-200 pt-8 mb-8">
                 <div className="flex items-baseline gap-1">
-                  <span className="text-4xl font-black text-slate-900">₹799</span>
-                  <span className="text-slate-400 font-medium font-sm">per month + GST</span>
+                  <span className="text-4xl font-black text-slate-900">
+                    {pricingCycle === 'yearly' ? '₹7,999' : '₹799'}
+                  </span>
+                  <span className="text-slate-400 font-medium font-sm">
+                    {pricingCycle === 'yearly' ? 'per year + GST' : 'per month + GST'}
+                  </span>
                 </div>
               </div>
 
@@ -2064,7 +2102,6 @@ const LandingPage = () => {
 
               <ul className="space-y-4 flex-1">
                 <PricingFeature text="Everything in Basic" isPlus />
-                <PricingFeature text="Advanced AI Assistant" isPlus />
                 <PricingFeature text="Direct Patient Messaging" isPlus />
                 <PricingFeature text="Up to 3 Doctor Logins" />
                 <PricingFeature text="3 Staff Logins" />
@@ -2073,10 +2110,11 @@ const LandingPage = () => {
                 <PricingFeature text="Advanced Analytics" />
                 <PricingFeature text="Dynamic QR Codes" />
                 <PricingFeature text="20GB Secure Storage" />
+                <PricingFeature text="Optional Oviaan AI Add-on (from ₹199/mo)" isPlus />
               </ul>
             </motion.div>
 
-            {/* Premium Plan (Most Valuable) */}
+            {/* Premium Plan (Best Value) */}
             <motion.div 
                initial={{ opacity: 0, y: 20 }}
                whileInView={{ opacity: 1, y: 0 }}
@@ -2085,7 +2123,7 @@ const LandingPage = () => {
                className="bg-white rounded-3xl p-8 border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 flex flex-col relative"
             >
                <div className="absolute -top-4 right-8 bg-orange-100/80 backdrop-blur-sm text-orange-600 px-4 py-1.5 rounded-full text-xs font-black shadow-lg border border-orange-200 flex items-center gap-1.5">
-                <Crown size={12} className="fill-orange-500" /> Most Valuable
+                <Crown size={12} className="fill-orange-500" /> Best Value
               </div>
 
               <div className="mb-8">
@@ -2095,8 +2133,12 @@ const LandingPage = () => {
               
               <div className="border-t border-dashed border-slate-200 pt-8 mb-8">
                 <div className="flex items-baseline gap-1">
-                  <span className="text-4xl font-black text-slate-900">₹1,999</span>
-                  <span className="text-slate-400 font-medium font-sm">per month + GST</span>
+                  <span className="text-4xl font-black text-slate-900">
+                    {pricingCycle === 'yearly' ? '₹10,999' : '₹1,099'}
+                  </span>
+                  <span className="text-slate-400 font-medium font-sm">
+                    {pricingCycle === 'yearly' ? 'per year + GST' : 'per month + GST'}
+                  </span>
                 </div>
               </div>
 
@@ -2106,15 +2148,13 @@ const LandingPage = () => {
 
               <ul className="space-y-4 flex-1">
                 <PricingFeature text="Everything in Standard" isPlus />
-                <PricingFeature text="Unlimited AI Tokens" isPlus />
-                <PricingFeature text="Direct Patient Messaging" isPlus />
-                <PricingFeature text="Unlimited Doctors & Staff" />
-                <PricingFeature text="Multi-Clinic Management" isPlus />
-                <PricingFeature text="Chain of Clinics Support" />
+                <PricingFeature text="Unlimited Doctors, Staff & Patients" />
+                <PricingFeature text="Multi-Clinic & Dental/Lab/Expenses" isPlus />
                 <PricingFeature text="Custom Branding (White Label)" />
                 <PricingFeature text="Priority 24/7 Support" />
                 <PricingFeature text="100GB Secure Storage" />
                 <PricingFeature text="Full API Access" />
+                <PricingFeature text="Optional Full Oviaan AI Add-on Eligible" isPlus />
               </ul>
             </motion.div>
 
@@ -2143,7 +2183,7 @@ const LandingPage = () => {
 
               <ul className="space-y-4 flex-1">
                 <PricingFeature text="Everything in Premium" isPlus />
-                <PricingFeature text="Custom AI Model Training" isPlus />
+                <PricingFeature text="Custom Pooled AI Voice Minutes" isPlus />
                 <PricingFeature text="On-Premise Deployment" />
                 <PricingFeature text="Dedicated Account Manager" />
                 <PricingFeature text="SLA Guaranteed Uptime" />
@@ -2152,6 +2192,12 @@ const LandingPage = () => {
               </ul>
             </motion.div>
           </div>
+
+          <PricingComparisonTables
+            theme="light"
+            billingCycle={pricingCycle}
+            onSelectAiAction={() => navigate('/register-organization')}
+          />
         </div>
       </section>
 

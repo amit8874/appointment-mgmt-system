@@ -8,7 +8,10 @@ import {
   cancelSubscription,
   verifyPayment,
   paymentWebhook,
-  getPlans
+  getPlans,
+  getAiStatus,
+  createAiOrder,
+  verifyAiPayment,
 } from '../controllers/subscriptionController.js';
 
 const router = express.Router();
@@ -61,5 +64,9 @@ router.post('/payment-webhook', paymentWebhook);
  * @access  Public
  */
 router.get('/plans', getPlans);
+
+router.get('/ai-status', authenticateToken, detectTenant, requireTenant, loadTenant, getAiStatus);
+router.post('/ai-addon/create-order', authenticateToken, detectTenant, requireTenant, loadTenant, createAiOrder);
+router.post('/ai-addon/verify', authenticateToken, detectTenant, requireTenant, loadTenant, verifyAiPayment);
 
 export default router;

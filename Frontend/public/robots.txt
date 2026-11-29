@@ -1,0 +1,20 @@
+User-agent: *
+Allow: /
+
+Disallow: /superadmin
+Disallow: /admin-dashboard
+Disallow: /admin-profile-page
+Disallow: /admin/
+Disallow: /organization-dashboard
+Disallow: /organization/
+Disallow: /receptionist
+Disallow: /patient-dashboard
+Disallow: /patient/orders
+Disallow: /pharmacy/
+Disallow: /whatsapp-credits
+Disallow: /booking/
+Disallow: /payment
+Disallow: /login
+Disallow: /api/
+
+Sitemap: https://www.oviaan.com/sitemap.xml

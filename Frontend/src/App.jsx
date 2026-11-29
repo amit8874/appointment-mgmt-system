@@ -116,6 +116,7 @@ const UsageTracker = () => {
 
 import SmartNotificationSystem from "./components/common/SmartNotificationSystem";
 import GlobalReminderWatcher from "./components/reminders/GlobalReminderWatcher";
+import OviaanJarvisHUD from "./components/voice/OviaanJarvisHUD";
 
 export default function App() {
   const { isAuthenticated, user, login, logout } = useAuth();
@@ -432,6 +433,7 @@ export default function App() {
           planName={user?.organization?.planName || 'Trial'}
           role={user?.role}
         />
+        <OviaanJarvisHUD />
       </Router>
     </>
   );

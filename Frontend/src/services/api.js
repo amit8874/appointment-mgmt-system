@@ -1,4 +1,4 @@
-import axios from 'axios';
+﻿import axios from 'axios';
 import { Capacitor } from '@capacitor/core';
 
 export const getBaseApiUrl = () => {
@@ -753,6 +753,19 @@ export const subscriptionApi = {
     const { data } = await api.post('/subscriptions/verify-payment', paymentData);
     return data;
   },
+
+  getAiStatus: async () => {
+    const { data } = await api.get('/subscriptions/ai-status');
+    return data;
+  },
+  createAiOrder: async (payload) => {
+    const { data } = await api.post('/subscriptions/ai-addon/create-order', payload);
+    return data;
+  },
+  verifyAiPayment: async (payload) => {
+    const { data } = await api.post('/subscriptions/ai-addon/verify', payload);
+    return data;
+  },
 };
 
 export const superAdminApi = {
@@ -823,6 +836,10 @@ export const superAdminApi = {
   updateOrganizationPlan: async (id, planData) => {
     const payload = typeof planData === 'string' ? { plan: planData } : planData;
     const { data } = await api.patch(`/superadmin/organizations/${id}/plan`, payload);
+    return data;
+  },
+  updateOrganizationAiAccess: async (id, aiPayload) => {
+    const { data } = await api.patch(`/superadmin/organizations/${id}/ai-access`, aiPayload);
     return data;
   },
   getOrganizationDoctors: async (orgId) => {
@@ -1236,7 +1253,7 @@ export const diagnosisApi = {
   }
 };
 
-// Global Medicine Database API — shared across all clinics
+// Global Medicine Database API â€” shared across all clinics
 export const medicineApi = {
   // Get recommendations from DB or AI
   getRecommendations: async (contextData) => {

@@ -18,6 +18,7 @@ import { subscriptionApi } from '../services/api';
 import Skeleton from '../components/Shared/Skeleton';
 import { useAuth } from '../context/AuthContext';
 import { getPaymentPrefillDetails, validatePaymentDetails } from '../utils/paymentUtils';
+import PricingComparisonTables from '../components/common/PricingComparisonTables';
 import toast from 'react-hot-toast';
 
 const ChoosePlan = () => {
@@ -423,6 +424,7 @@ const ChoosePlan = () => {
           )}
         </AnimatePresence>
 
+        <PricingComparisonTables theme="dark" billingCycle={billingCycle} />
       </div>
 
       {/* Back to Dashboard Confirmation Modal */}
@@ -555,7 +557,9 @@ const PlanCard = ({ planKey, plan, billingCycle, isSelected, onSelect }) => {
         <FeatureItem text={`${plan.features.receptionists === -1 ? 'Unlimited' : plan.features.receptionists} Staff Members`} />
         <FeatureItem text={`${plan.features.appointmentsPerMonth === -1 ? 'Unlimited' : plan.features.appointmentsPerMonth.toLocaleString()} Appointments/mo`} />
         <FeatureItem text={`${plan.features.patients === -1 ? 'Unlimited' : plan.features.patients.toLocaleString()} Patients`} />
-        <FeatureItem text={plan.aiFeatures} highlighted />
+        {(plan.features?.aiFeatures || plan.aiFeatures) && (
+          <FeatureItem text={plan.features?.aiFeatures || plan.aiFeatures} highlighted />
+        )}
         {plan.features.advancedAnalytics && <FeatureItem text="Advanced Clinical Analytics" />}
         {plan.features.customBranding && <FeatureItem text="Custom White-Label Branding" />}
       </ul>

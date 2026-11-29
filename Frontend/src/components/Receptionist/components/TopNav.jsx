@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Menu, Search, Bell, X, Menu as MenuIcon, User } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Menu, Search, Bell, Plus, X, Menu as MenuIcon, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import ClinicSwitcher from '../../common/ClinicSwitcher';
 
 const TopNav = ({ sidebarOpen, setSidebarOpen, notifications, unreadCount, onNotificationClick, onLogout }) => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -72,8 +74,19 @@ const TopNav = ({ sidebarOpen, setSidebarOpen, notifications, unreadCount, onNot
             <ClinicSwitcher />
           </div>
 
-          {/* Notifications */}
-          <div className="relative" ref={notificationRef}>
+          {/* Mobile/Android Header: New Appointment (+) replaces Bell */}
+          <button
+            type="button"
+            onClick={() => navigate('/receptionist/new-appointment')}
+            className="md:hidden p-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 shadow-sm transition active:scale-95"
+            aria-label="New Appointment"
+            title="New Appointment"
+          >
+            <Plus className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
+          </button>
+
+          {/* Desktop Header: Notifications */}
+          <div className="hidden md:block relative" ref={notificationRef}>
             <button
               onClick={() => setShowNotifications(!showNotifications)}
               className="p-2 rounded-full text-gray-400 hover:text-gray-500 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 relative"
@@ -87,7 +100,6 @@ const TopNav = ({ sidebarOpen, setSidebarOpen, notifications, unreadCount, onNot
               )}
             </button>
 
-            {/* Notification dropdown */}
             {showNotifications && (
               <div
                 className="origin-top-right fixed left-4 right-4 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-80 rounded-md shadow-lg bg-white ring-1 ring-black ring-opacity-5 focus:outline-none z-50"

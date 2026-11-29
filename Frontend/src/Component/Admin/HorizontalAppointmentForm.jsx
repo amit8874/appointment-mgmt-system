@@ -437,6 +437,62 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
     }
   }, [doctors]);
 
+  // Live-sync fields from "Hey Oviaan" Voice Agent into the New Appointment form
+  useEffect(() => {
+    const handleOviaanFormSync = (event) => {
+      const draft = event.detail;
+      if (!draft || draft.type !== 'patient_registration' || !draft.data) return;
+      const d = draft.data;
+
+      const matchedDoc = doctors.find(
+        (doc) =>
+          (d.doctorMongoId && doc._id === d.doctorMongoId) ||
+          (d.doctorName && doc.name?.toLowerCase().includes(d.doctorName.toLowerCase()))
+      );
+
+      setFormData((prev) => ({
+        ...prev,
+        designation: d.designation || prev.designation,
+        fullName: [d.firstName, d.lastName].filter(Boolean).join(' ').trim() || prev.fullName,
+        age: d.age !== undefined && d.age !== null ? String(d.age) : prev.age,
+        ageType: d.ageType || prev.ageType,
+        gender: d.gender || prev.gender,
+        phone: d.phone || prev.phone,
+        doctor: matchedDoc?._id || prev.doctor,
+        department: d.department || matchedDoc?.specialization || prev.department,
+        appointmentDate: d.appointmentDate || prev.appointmentDate,
+        appointmentTime: d.appointmentTime || prev.appointmentTime,
+        symptoms: d.symptoms || prev.symptoms,
+        notes: d.notes !== undefined ? d.notes : prev.notes,
+        noteTitle: d.noteTitle || prev.noteTitle,
+        notePriority: d.notePriority || prev.notePriority,
+        noteType: d.noteType || prev.noteType,
+      }));
+
+      if (d.skipBilling !== undefined) setSkipBilling(Boolean(d.skipBilling));
+      if (d.sendWhatsApp !== undefined) setSendWhatsApp(Boolean(d.sendWhatsApp));
+      if (d.sendWhatsAppToDoctor !== undefined) setSendWhatsAppToDoctor(Boolean(d.sendWhatsAppToDoctor));
+      if (d.paymentMode) {
+        const normalizedMode = d.skipBilling ? 'Pending' : d.paymentMode === 'N/A' ? 'Pending' : d.paymentMode;
+        setBillingData((prev) => ({ ...prev, paymentMode: normalizedMode }));
+      }
+    };
+
+    const handleOviaanDataUpdated = (event) => {
+      if (event.detail?.type === 'patient_registered') {
+        resetForm();
+        if (onSuccess) onSuccess();
+      }
+    };
+
+    window.addEventListener('oviaan:form-sync', handleOviaanFormSync);
+    window.addEventListener('oviaan:data-updated', handleOviaanDataUpdated);
+    return () => {
+      window.removeEventListener('oviaan:form-sync', handleOviaanFormSync);
+      window.removeEventListener('oviaan:data-updated', handleOviaanDataUpdated);
+    };
+  }, [doctors, onSuccess]);
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     
@@ -926,15 +982,6 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
               </span>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={startVoiceAgent}
-            className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-full font-bold shadow-lg shadow-purple-500/30 hover:shadow-xl hover:scale-105 transition-all text-sm animate-pulse w-full md:w-auto justify-center"
-          >
-            <Mic className="w-5 h-5" />
-            Start Conversational AI Agent
-          </button>
         </div>
 
         {/* Fields Grid */}

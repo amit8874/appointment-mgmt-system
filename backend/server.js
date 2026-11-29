@@ -64,6 +64,8 @@ import dentistRoutes from "./routes/dentistRoutes.js";
 import { detectTenant } from "./middleware/tenant.js";
 import expenseRoutes from "./routes/expenseRoutes.js";
 import dentalLabRoutes from "./routes/dentalLabRoutes.js";
+import { registerOviaanVoiceSocket } from "./socket/oviaanVoiceSocket.js";
+import { clinicActivityMiddleware } from "./utils/clinicActivityNotifier.js";
 
 // Load environment variables based on NODE_ENV (restarted)
 const nodeEnv = (process.env.NODE_ENV || 'development').toLowerCase();
@@ -115,6 +117,7 @@ const io = new Server(httpServer, {
 
 // Make io accessible to our routes
 app.set("io", io);
+registerOviaanVoiceSocket(io);
 
 io.on("connection", (socket) => {
   console.log("A user connected:", socket.id);
@@ -230,6 +233,8 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 /* --------------------------------------------------
 API Routes
 -------------------------------------------------- */
+
+app.use("/api", clinicActivityMiddleware);
 
 app.use("/api/users", userRoutes);
 app.use("/api/clinical-notes", clinicalNoteRoutes);
