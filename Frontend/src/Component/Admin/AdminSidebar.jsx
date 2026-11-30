@@ -121,14 +121,15 @@ const AdminSidebar = ({
   ];
 
   const expensesChildren = [
-    { name: 'Expense Dashboard', icon: LayoutDashboard },
-    { name: 'Expense Reports', icon: BarChart3 },
-    { name: 'Expense Analytics', icon: Activity },
-    { name: 'Dental Equipment', icon: Wallet },
-    { name: 'Dental Consumable Products', icon: Package },
-    { name: 'Dental Lab Expenses', icon: FileText },
-    { name: 'More Expenses', icon: Wallet },
-  ];
+        { name: 'Expense Dashboard', icon: LayoutDashboard },
+        { name: 'Expense Reports', icon: BarChart3 },
+        { name: 'Expense Analytics', icon: Activity },
+        { name: 'Dental Equipment', icon: Wallet },
+        { name: 'Dental Consumable Products', icon: Package },
+        { name: 'Dental Lab Expenses', icon: FileText },
+        { name: 'More Expenses', icon: Wallet },
+        { name: 'Consultation Visit', icon: Calendar },
+      ];
 
   return (
     <aside

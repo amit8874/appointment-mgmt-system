@@ -102,7 +102,7 @@ const resolveDoctorUserId = async (doctorIdStr, tenantId) => {
 };
 
 // Helper to sync payment status with Appointment across all collections
-const syncAppointmentStatus = async (appointmentId, billStatus) => {
+const syncAppointmentStatus = async (appointmentId, billStatus, organizationId = null) => {
   if (!appointmentId) return;
   
   // Map billing status to appointment paymentStatus enum: ['pending', 'paid', 'refunded']
@@ -112,12 +112,16 @@ const syncAppointmentStatus = async (appointmentId, billStatus) => {
   // 'Due' or 'Pending' bills map to 'pending' appointment paymentStatus
   
   try {
+    const filter = {
+      _id: appointmentId,
+      ...(organizationId ? { organizationId } : {})
+    };
     const updateData = { paymentStatus };
     await Promise.all([
-      PendingAppointment.findByIdAndUpdate(appointmentId, updateData),
-      ConfirmedAppointment.findByIdAndUpdate(appointmentId, updateData),
-      CancelledAppointment.findByIdAndUpdate(appointmentId, updateData),
-      Appointment.findByIdAndUpdate(appointmentId, updateData)
+      PendingAppointment.findOneAndUpdate(filter, updateData),
+      ConfirmedAppointment.findOneAndUpdate(filter, updateData),
+      CancelledAppointment.findOneAndUpdate(filter, updateData),
+      Appointment.findOneAndUpdate(filter, updateData)
     ]);
   } catch (error) {
     console.error(`Sync error for appointment ${appointmentId}:`, error);
@@ -659,7 +663,7 @@ export const createBill = async (req, res) => {
     }
 
     // Sync with Appointment paymentStatus
-    await syncAppointmentStatus(appointmentId, status);
+    await syncAppointmentStatus(appointmentId, status, req.tenantId || bill.organizationId);
 
     // Auto sync Doctor Visit expense
     if (bill.billType === 'DoctorVisit') {
@@ -690,7 +694,7 @@ export const updateBillStatus = async (req, res) => {
     // Sync with Appointment paymentStatus if appointmentId exists
     if (bill.appointmentId) {
       // Use bill.status as it was just updated above
-      await syncAppointmentStatus(bill.appointmentId, bill.status);
+      await syncAppointmentStatus(bill.appointmentId, bill.status, req.tenantId || bill.organizationId);
     }
 
     res.json(bill);
@@ -785,7 +789,7 @@ export const updateBill = async (req, res) => {
 
     // Sync with Appointment status
     if (bill.appointmentId) {
-      await syncAppointmentStatus(bill.appointmentId, bill.status);
+      await syncAppointmentStatus(bill.appointmentId, bill.status, req.tenantId || bill.organizationId);
     }
 
     res.json(bill);

@@ -22,8 +22,7 @@ const productSchema = new mongoose.Schema({
   },
   barcode: {
     type: String,
-    unique: true,
-    sparse: true,
+    trim: true,
   },
   manufacturer: {
     type: String,
@@ -44,8 +43,7 @@ const productSchema = new mongoose.Schema({
   },
   sku: {
     type: String,
-    unique: true,
-    sparse: true,
+    trim: true,
   },
   createdAt: {
     type: Date,
@@ -55,12 +53,19 @@ const productSchema = new mongoose.Schema({
   timestamps: true,
 });
 
-// Indexes for performance
+// Indexes for performance (scoped per organization)
 productSchema.index(
   { organizationId: 1, barcode: 1 }, 
   { 
     unique: true, 
     partialFilterExpression: { barcode: { $type: "string" } } 
+  }
+);
+productSchema.index(
+  { organizationId: 1, sku: 1 }, 
+  { 
+    unique: true, 
+    partialFilterExpression: { sku: { $type: "string" } } 
   }
 );
 productSchema.index({ organizationId: 1, name: 1 });

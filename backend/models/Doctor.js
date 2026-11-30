@@ -29,8 +29,6 @@ const doctorSchema = new mongoose.Schema({
   },
   username: {
     type: String,
-    unique: true,
-    sparse: true,
     trim: true,
   },
   clinicName: {
@@ -345,6 +343,7 @@ doctorSchema.pre('save', function(next) {
 
 // Create indexes for better query performance
 doctorSchema.index({ organizationId: 1, doctorId: 1 }, { unique: true });
+doctorSchema.index({ organizationId: 1, username: 1 }, { unique: true, partialFilterExpression: { username: { $type: "string" } } });
 doctorSchema.index({ organizationId: 1 });
 doctorSchema.index({ organizationId: 1, specialization: 1 });
 doctorSchema.index({ organizationId: 1, status: 1 });

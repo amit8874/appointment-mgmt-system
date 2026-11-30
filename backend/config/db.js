@@ -10,17 +10,25 @@ const connectDB = async () => {
 
     console.log(`MongoDB Connected: ${conn.connection.host}`);
 
-    // Drop legacy conflicting index on dentalproceduremasters if it exists
-    try {
-      const collection = conn.connection.collection('dentalproceduremasters');
-      const indexes = await collection.indexes();
-      const legacyIndex = indexes.find(i => i.name === 'name_1_organizationId_1');
-      if (legacyIndex) {
-        await collection.dropIndex('name_1_organizationId_1');
-        console.log('[MongoDB] Successfully dropped legacy conflicting index name_1_organizationId_1 on dentalproceduremasters');
+    // Drop legacy conflicting global unique indexes if they exist (safely without touching documents)
+    const legacyIndexesToDrop = [
+      { collection: 'dentalproceduremasters', index: 'name_1_organizationId_1' },
+      { collection: 'products', index: 'barcode_1' },
+      { collection: 'products', index: 'sku_1' },
+      { collection: 'investigationmasters', index: 'name_1' },
+      { collection: 'doctors', index: 'username_1' },
+    ];
+    for (const { collection: colName, index: idxName } of legacyIndexesToDrop) {
+      try {
+        const collection = conn.connection.collection(colName);
+        const indexes = await collection.indexes();
+        if (indexes.some(i => i.name === idxName)) {
+          await collection.dropIndex(idxName);
+          console.log(`[MongoDB] Successfully dropped legacy conflicting index ${idxName} on ${colName}`);
+        }
+      } catch (indexErr) {
+        // Ignore if collection does not exist yet or index is already removed
       }
-    } catch (indexErr) {
-      // Ignore if collection does not exist yet or index is already removed
     }
   } catch (error) {
     console.error(`MongoDB connection failed: ${error.message}`);

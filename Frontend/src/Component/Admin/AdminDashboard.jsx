@@ -25,6 +25,8 @@ import LogoutConfirmationModal from '../../components/common/LogoutConfirmationM
 import OnboardingTour from '../../components/common/OnboardingTour';
 import AddMedicine from './Pharmacy/AddMedicine.jsx';
 import MobileAppNavigation from '../../components/common/MobileAppNavigation';
+import QuickPatientSearchModal from './QuickPatientSearchModal.jsx';
+import EndOfDaySummaryModal from './EndOfDaySummaryModal.jsx';
 
 // Main App Component
 const Admin = () => {
@@ -32,10 +34,12 @@ const Admin = () => {
   const location = useLocation();
   const { logout, user, isAuthenticated } = useAuth();
 
-  // Initialize tab and mode from URL or fallback
+  // Initialize tab and mode from URL or fallback (Doctors land directly on Today's OPD Queue)
   const queryParams = new URLSearchParams(location.search);
+  const hasExplicitTab = Boolean(queryParams.get('tab'));
   const isMobile = window.innerWidth < 768;
-  const defaultTab = isMobile ? 'Patients' : 'New Appointment';
+  const isDoctorRole = user?.role?.toLowerCase() === 'doctor';
+  const defaultTab = isDoctorRole ? 'Today Appointment' : (isMobile ? 'Patients' : 'New Appointment');
   const initialTab = queryParams.get('tab') || defaultTab;
 
   // List of tabs that belong to pharmacy mode to help with auto-detection if mode param is missing
@@ -48,6 +52,17 @@ const Admin = () => {
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [dashboardMode, setDashboardMode] = useState(initialMode);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [eodModalOpen, setEodModalOpen] = useState(false);
+  const doctorDefaultAppliedRef = React.useRef(false);
+useEffect(() => {
+    if (!doctorDefaultAppliedRef.current && user?.role) {
+      doctorDefaultAppliedRef.current = true;
+      if (!hasExplicitTab && user.role.toLowerCase() === 'doctor') {
+        setActiveTab('Today Appointment');
+      }
+    }
+  }, [user?.role, hasExplicitTab]);
 
   // Handle mode switching
   const handleModeSwitch = (mode) => {
@@ -456,6 +471,8 @@ const Admin = () => {
             onDoctorAdd={doctorsHook.openDoctorForm}
             limits={trialStatus?.limits}
             totalDoctors={Math.max(doctorsHook.totalDoctors || 0, (doctorsHook.doctors || []).length)}
+            onOpenQuickSearch={() => setQuickSearchOpen(true)}
+            onOpenEodSummary={() => setEodModalOpen(true)}
           />
         </div>
         <div className="flex flex-grow h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)] overflow-hidden relative">
@@ -646,6 +663,42 @@ const Admin = () => {
           }}
         />
         <MobileAppNavigation />
+        <QuickPatientSearchModal
+          isOpen={quickSearchOpen}
+          onClose={() => setQuickSearchOpen(false)}
+          onSelectPatient={(p) => {
+            navigate(`/admin/patient/${p._id}`);
+          }}
+          onRebook={(p) => {
+            setDashboardMode('admin');
+            if (patientsHook?.setSelectedPatient) patientsHook.setSelectedPatient(null);
+            const fullNameVal = p.fullName || p.name || `${p.firstName || ''} ${p.lastName || ''}`.trim();
+            setRebookData({
+              fullName: fullNameVal,
+              patientName: fullNameVal,
+              firstName: p.firstName || '',
+              lastName: p.lastName || '',
+              phone: p.mobile || p.phone || '',
+              patientPhone: p.mobile || p.phone || '',
+              email: p.email || '',
+              patientEmail: p.email || '',
+              patientId: p.patientId,
+              gender: p.gender,
+              age: p.age,
+              patientAge: p.age,
+              ageType: p.ageType || 'Year',
+              designation: p.designation || '',
+            });
+            setActiveTab('New Appointment');
+          }}
+          onOpenBilling={(p) => {
+            navigate(`/admin/patient/${p._id}?tab=billing`);
+          }}
+        />
+        <EndOfDaySummaryModal
+          isOpen={eodModalOpen}
+          onClose={() => setEodModalOpen(false)}
+        />
       </div>
     </ErrorBoundary>
   );

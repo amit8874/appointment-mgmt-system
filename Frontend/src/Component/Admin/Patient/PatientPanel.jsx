@@ -1,9 +1,9 @@
-import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, CalendarPlus, Phone, MessageCircle, Download, MessageSquare, Upload } from "lucide-react";
+import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, CalendarPlus, Phone, Download, MessageSquare, Upload } from "lucide-react";
 import { exportPatientsToExcel } from "../../../utils/excelExport";
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import api from "../../../services/api";
+import api, { billingApi } from "../../../services/api";
 import { toast } from "react-toastify";
 import Pagination from "../../../components/common/Pagination";
 import PaymentModeModal from "../../../components/common/PaymentModeModal";
@@ -384,10 +384,11 @@ const PatientPanel = ({
     setIsPaymentModalOpen(false);
 
     try {
-      // Find pending bills for this patient and mark as paid
-      const response = await api.get('/billing');
-      const pendingBills = response.data.filter(bill =>
-        bill.patientId === patient.patientId && (bill.status === 'Pending' || bill.status === 'pending')
+      const pid = patient.patientId || patient._id;
+      const billsRes = await billingApi.getByPatient(pid, { limit: 100 });
+      const billsList = Array.isArray(billsRes) ? billsRes : (billsRes?.bills || []);
+      const pendingBills = billsList.filter((bill) =>
+        ['Pending', 'Due', 'Partial', 'pending', 'due', 'partial'].includes(bill.status)
       );
 
       if (pendingBills.length === 0) {
@@ -396,20 +397,21 @@ const PatientPanel = ({
       }
 
       for (const bill of pendingBills) {
+        const total = Number(bill.grandTotal || bill.netAmount || bill.amount || 0);
         await api.put(`/billing/${bill._id}`, {
           status: 'Paid',
+          paidAmount: total,
+          dueAmount: 0,
           paymentMethod: paymentMethod
         });
       }
-      toast.success(`Marked ${pendingBills.length} bill(s) as Paid via ${paymentMethod}`);
+      toast.success(`Collected payment for ${pendingBills.length} bill(s) via ${paymentMethod}`);
 
-      // Small delay and refresh to show updated status
-      setTimeout(() => {
-        if (onAddPatient) {
-          onAddPatient();
-        }
-        window.location.reload();
-      }, 500);
+      if (onRefresh) {
+        onRefresh();
+      } else {
+        setTimeout(() => window.location.reload(), 400);
+      }
     } catch (error) {
       console.error('Error marking as paid:', error);
       toast.error('Error updating billing status');

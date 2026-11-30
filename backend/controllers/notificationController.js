@@ -33,8 +33,18 @@ export const getPatientNotifications = async (req, res) => {
   try {
     const { limit = 50 } = req.query;
     const { patientId } = req.params;
+    const orgId = req.tenantId || req.user?.organizationId;
 
-    const notifications = await Notification.find({ userId: patientId })
+    if (req.user?.role === 'patient' && req.user._id?.toString() !== patientId) {
+      return res.status(403).json({ message: 'Not authorized to view these notifications' });
+    }
+
+    const query = { userId: patientId };
+    if (orgId && req.user?.role !== 'patient') {
+      query.organizationId = orgId;
+    }
+
+    const notifications = await Notification.find(query)
       .sort({ createdAt: -1 })
       .limit(parseInt(limit));
 
@@ -50,14 +60,23 @@ export const getDoctorNotifications = async (req, res) => {
   try {
     const { limit = 50 } = req.query;
     const { doctorId } = req.params;
+    const orgId = req.tenantId || req.user?.organizationId;
 
-    const notifications = await Notification.find({
+    if (!orgId && req.user?.role !== 'superadmin') {
+      return res.status(400).json({ message: 'Organization context is required' });
+    }
+
+    const escapedDoctorId = String(doctorId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const query = {
+      ...(orgId ? { organizationId: orgId } : {}),
       $or: [
         { userId: doctorId },
-        { message: { $regex: `Dr\\.\\s+\\w+|doctorId.*${doctorId}`, $options: 'i' } }
+        { message: { $regex: `Dr\\.\\s+\\w+|doctorId.*${escapedDoctorId}`, $options: 'i' } }
       ],
       category: 'appointment_booking'
-    })
+    };
+
+    const notifications = await Notification.find(query)
       .sort({ createdAt: -1 })
       .limit(parseInt(limit));
 
@@ -71,10 +90,20 @@ export const getDoctorNotifications = async (req, res) => {
 // Get unread count for a specific patient
 export const getPatientUnreadCount = async (req, res) => {
   try {
-    const count = await Notification.countDocuments({
+    const orgId = req.tenantId || req.user?.organizationId;
+    if (req.user?.role === 'patient' && req.user._id?.toString() !== req.params.patientId) {
+      return res.status(403).json({ message: 'Not authorized to view this unread count' });
+    }
+
+    const query = {
       userId: req.params.patientId,
       isRead: false,
-    });
+    };
+    if (orgId && req.user?.role !== 'patient') {
+      query.organizationId = orgId;
+    }
+
+    const count = await Notification.countDocuments(query);
     res.json({ count });
   } catch (error) {
     console.error('Error fetching patient unread count:', error);
@@ -147,9 +176,13 @@ export const markAllRead = async (req, res) => {
 // Mark all notifications as read for a specific patient
 export const markPatientAllRead = async (req, res) => {
   try {
-    // Build query - if no tenant, only match by userId
-    const query = req.tenantId 
-      ? { organizationId: req.tenantId, userId: req.params.patientId, isRead: false }
+    if (req.user?.role === 'patient' && req.user._id?.toString() !== req.params.patientId) {
+      return res.status(403).json({ message: 'Not authorized to modify these notifications' });
+    }
+
+    const orgId = req.tenantId || req.user?.organizationId;
+    const query = orgId && req.user?.role !== 'patient'
+      ? { organizationId: orgId, userId: req.params.patientId, isRead: false }
       : { userId: req.params.patientId, isRead: false };
     
     const result = await Notification.updateMany(query, { isRead: true });

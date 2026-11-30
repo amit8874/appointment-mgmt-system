@@ -696,7 +696,37 @@ export const superAdminLogin = async (req, res) => {
 // Update user profile
 export const updateUserProfile = async (req, res) => {
   try {
-    const { password, ...updateData } = req.body; // Exclude password from update
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const targetUser = await User.findById(req.params.id);
+    if (!targetUser) return res.status(404).json({ message: 'User not found' });
+
+    const isSelf = req.user._id.toString() === targetUser._id.toString();
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const isSameOrgAdmin =
+      ['admin', 'orgadmin'].includes(req.user.role) &&
+      req.tenantId &&
+      targetUser.organizationId &&
+      targetUser.organizationId.toString() === req.tenantId.toString();
+
+    if (!isSelf && !isSuperAdmin && !isSameOrgAdmin) {
+      return res.status(403).json({ message: 'Not authorized to update this user profile' });
+    }
+
+    const {
+      password,
+      plainPassword,
+      passwordLastChanged,
+      previousPasswordHashes,
+      role,
+      organizationId,
+      isVerified,
+      verificationOtp,
+      otpExpires,
+      ...updateData
+    } = req.body;
 
     // Filter out undefined values to avoid overwriting with undefined
     const filteredUpdateData = {};
@@ -704,6 +734,12 @@ export const updateUserProfile = async (req, res) => {
       if (value !== undefined && value !== null && value !== '') {
         filteredUpdateData[key] = value;
       }
+    }
+
+    // Only superadmin can change role or organizationId
+    if (isSuperAdmin) {
+      if (role !== undefined && role !== '') filteredUpdateData.role = role;
+      if (organizationId !== undefined && organizationId !== '') filteredUpdateData.organizationId = organizationId;
     }
 
     const updatedUser = await User.findByIdAndUpdate(
@@ -726,7 +762,7 @@ export const updateUserProfile = async (req, res) => {
     
     // Log the update
     await AuditLog.create({
-      adminId: req.user.id,
+      adminId: req.user._id || req.user.id,
       organizationId: updatedUser.organizationId?._id || updatedUser.organizationId,
       action: 'UPDATE_PROFILE',
       targetType: 'User',
@@ -746,9 +782,25 @@ export const updateUserProfile = async (req, res) => {
 // Update user password
 export const updateUserPassword = async (req, res) => {
   try {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
     const { currentPassword, newPassword } = req.body;
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const isSelf = req.user._id.toString() === user._id.toString();
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const isSameOrgAdmin =
+      ['admin', 'orgadmin'].includes(req.user.role) &&
+      req.tenantId &&
+      user.organizationId &&
+      user.organizationId.toString() === req.tenantId.toString();
+
+    if (!isSelf && !isSuperAdmin && !isSameOrgAdmin) {
+      return res.status(403).json({ message: 'Not authorized to change this user password' });
+    }
 
     const isMatch = await bcrypt.compare(currentPassword, user.password);
     if (!isMatch) return res.status(400).json({ message: 'Current password is incorrect' });
@@ -1069,7 +1121,14 @@ export const deleteUser = async (req, res) => {
         await Receptionist.deleteOne({ $or: [{ receptionistId: userId }, { _id: userId }, { phone: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
       } else if (userToDeleteRole === 'patient') {
         const Patient = mongoose.model('Patient');
-        await Patient.deleteOne({ $or: [{ patientId: userId }, { _id: userId }, { mobile: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
+        const patientOr = [{ patientId: userId }, { _id: userId }];
+        if (userToDelete.mobile && userToDelete.organizationId) {
+          patientOr.push({ mobile: userToDelete.mobile, organizationId: userToDelete.organizationId });
+        }
+        await Patient.deleteOne({
+          ...(userToDelete.organizationId ? { organizationId: userToDelete.organizationId } : {}),
+          $or: patientOr
+        });
       }
     } catch (profileDelError) {
       console.warn('[DeleteUser] Associated profile deletion failed or not found:', profileDelError.message);

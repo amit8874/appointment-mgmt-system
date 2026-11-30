@@ -455,6 +455,7 @@ export const getPatientById = async (req, res) => {
       // Create patient record from user data
       patient = new Patient({
         _id: user._id,
+        organizationId: req.tenantId || user.organizationId,
         patientId: patientId,
         fullName: user.name || '',
         firstName: firstName,
@@ -559,6 +560,7 @@ export const updatePatient = async (req, res) => {
       // Filter out empty values for enum fields when creating
       const patientData = {
         _id: user._id,
+        organizationId: req.tenantId || user.organizationId,
         patientId: patientId,
         fullName: user.name || '',
         firstName: firstName,
@@ -631,29 +633,55 @@ export const updatePatient = async (req, res) => {
 // Delete patient by ID
 export const deletePatient = async (req, res) => {
   try {
-    // First get the patient to find their patientId
-    const patient = await Patient.findOne({ organizationId: req.tenantId, _id: req.params.id });
+    const tenantId = req.tenantId;
+    if (!tenantId && req.user?.role !== 'superadmin') {
+      return res.status(400).json({ message: 'Organization context is required' });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: 'Patient not found' });
+    }
+
+    // First get the patient scoped to the organization (superadmin without tenant header can target by _id)
+    const patientQuery = tenantId
+      ? { organizationId: tenantId, _id: req.params.id }
+      : { _id: req.params.id };
+    const patient = await Patient.findOne(patientQuery);
     if (!patient) {
       return res.status(404).json({ message: 'Patient not found' });
     }
-    
-    const patientIdString = patient.patientId;
-    
-    // Delete from all appointment collections
-    await Appointment.deleteMany({ patientId: patientIdString });
-    await PendingAppointment.deleteMany({ patientId: patientIdString });
-    await ConfirmedAppointment.deleteMany({ patientId: patientIdString });
-    await CancelledAppointment.deleteMany({ patientId: patientIdString });
-    
-    // Delete billing records associated with this patient
-    await Billing.deleteMany({ patientId: patientIdString });
-    
-    // Delete notifications associated with this patient
-    await Notification.deleteMany({ patientId: patientIdString });
-    
-    // Delete the patient
-    await Patient.findByIdAndDelete(req.params.id);
-    
+
+    const orgId = patient.organizationId || tenantId;
+    const patientIdsToDelete = [...new Set([
+      patient.patientId,
+      patient._id ? patient._id.toString() : null
+    ].filter(Boolean))];
+
+    // Strictly scope cascading deletes to THIS patient's organizationId only
+    if (orgId && patientIdsToDelete.length > 0) {
+      const scopedFilter = {
+        organizationId: orgId,
+        patientId: { $in: patientIdsToDelete }
+      };
+
+      // Delete from all appointment collections within this organization
+      await Appointment.deleteMany(scopedFilter);
+      await PendingAppointment.deleteMany(scopedFilter);
+      await ConfirmedAppointment.deleteMany(scopedFilter);
+      await CancelledAppointment.deleteMany(scopedFilter);
+
+      // Delete billing records associated with this patient within this organization
+      await Billing.deleteMany(scopedFilter);
+
+      // Delete notifications associated with this patient within this organization
+      await Notification.deleteMany(scopedFilter);
+    }
+
+    // Delete the patient document itself (scoped to organization when present)
+    await Patient.findOneAndDelete(
+      orgId ? { _id: patient._id, organizationId: orgId } : { _id: patient._id }
+    );
+
     res.json({ message: 'Patient and all associated records deleted successfully' });
   } catch (error) {
     console.error('Error deleting patient:', error);
@@ -687,19 +715,25 @@ export const getPatientAISummary = async (req, res) => {
     }
     if (!patient) return res.status(404).json({ message: 'Patient not found' });
     
-    // Fetch recent medical records
-    const records = await MedicalRecord.find({ patientId: patient._id })
+    const patientOrgId = patient.organizationId || req.tenantId;
+
+    // Fetch recent medical records scoped to this patient's organization
+    const records = await MedicalRecord.find({
+      ...(patientOrgId ? { organizationId: patientOrgId } : {}),
+      patientId: patient._id
+    })
       .sort({ createdAt: -1 })
       .limit(5)
       .lean();
     
-    // Fetch recent past appointments with visitNotes
+    // Fetch recent past appointments with visitNotes scoped to this patient's organization
     const pastAppointments = await Appointment.find({
-        $or: [
-          { patientId: patient.patientId },
-          { _id: patient._id }
-        ],
-        visitNotes: { $exists: true, $ne: '' }
+      ...(patientOrgId ? { organizationId: patientOrgId } : {}),
+      $or: [
+        { patientId: patient.patientId },
+        { _id: patient._id }
+      ],
+      visitNotes: { $exists: true, $ne: '' }
     })
       .sort({ createdAt: -1 })
       .limit(3)

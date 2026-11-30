@@ -36,6 +36,7 @@ import MoreExpenses from './Expenses/MoreExpenses.jsx';
 import ExpenseDashboard from './Expenses/ExpenseDashboard.jsx';
 import ExpenseReports from './Expenses/ExpenseReports.jsx';
 import ExpenseAnalytics from './Expenses/ExpenseAnalytics.jsx';
+import ConsultationVisits from './Expenses/ConsultationVisits.jsx';
 import FollowUpReminderPanel from './FollowUpReminderPanel.jsx';
 import DentistDashboard from './DentistDashboard.jsx';
 import LabWorkDashboard from './LabWork/LabWorkDashboard.jsx';
@@ -292,6 +293,8 @@ const MainContent = ({
       case 'Dental Lab Expenses':
         if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <DentalLabExpenses />;
+      case 'Consultation Visit':
+        return <ConsultationVisits />;
       case 'More Expenses':
         if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <MoreExpenses />;

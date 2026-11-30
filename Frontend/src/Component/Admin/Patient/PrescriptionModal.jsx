@@ -725,6 +725,14 @@ const PrescriptionModal = ({ isOpen, onClose, patient, onSaveSuccess, editData, 
 
   // Prescription Templates State
   const [templates, setTemplates] = useState([]);
+  const [favoriteTemplateIds, setFavoriteTemplateIds] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('favorite_rx_templates') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [repeatingLastRx, setRepeatingLastRx] = useState(false);
   const [showTemplateDeleteList, setShowTemplateDeleteList] = useState(false);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [newTemplateName, setNewTemplateName] = useState('');
@@ -1152,6 +1160,85 @@ setDiagnosis(newArr);
     setMedications(updated);
   };
 
+  const toggleFavoriteTemplate = (templateId) => {
+    setFavoriteTemplateIds((prev) => {
+      const next = prev.includes(templateId)
+        ? prev.filter((id) => id !== templateId)
+        : [templateId, ...prev];
+      try {
+        localStorage.setItem('favorite_rx_templates', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const handleRepeatLastRx = async () => {
+    if (!patient?._id && !patient?.patientId) return;
+    setRepeatingLastRx(true);
+    try {
+      const records = await medicalRecordApi.getByPatient(patient._id || patient.patientId);
+      const list = Array.isArray(records) ? records : [];
+      const lastRx = list.find(
+        (r) => r.type === 'Prescription' && r._id !== editData?.id && r.description
+      );
+      if (!lastRx) {
+        toast.info('No previous prescription found for this patient.');
+        return;
+      }
+      let parsed = null;
+      try {
+        parsed = JSON.parse(lastRx.description);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || (!Array.isArray(parsed.medications) && !parsed.advice && !Array.isArray(parsed.complaints))) {
+        toast.info('Previous prescription has no repeatable structured data.');
+        return;
+      }
+      if (Array.isArray(parsed.medications) && parsed.medications.length > 0) {
+        setMedications(parsed.medications.map((m) => ({
+          name: m.name || '',
+          composition: m.composition || '',
+          genericName: m.genericName || '',
+          form: m.form || '',
+          strength: m.strength || '',
+          dose: m.dose || '',
+          when: m.when || 'After Food',
+          frequency: m.frequency || 'Daily',
+          duration: m.duration || '',
+          instructions: m.instructions || '',
+        })));
+      }
+      if (Array.isArray(parsed.complaints) && parsed.complaints.length > 0) {
+        setComplaints(parsed.complaints.map((c) => ({
+          name: c.name || '',
+          frequency: c.frequency || 'daily',
+          severity: c.severity || 'mild',
+          duration: c.duration || '',
+          durationUnit: c.durationUnit || 'days',
+        })));
+      }
+      if (Array.isArray(parsed.diagnosis) && parsed.diagnosis.length > 0) {
+        setDiagnosis(parsed.diagnosis.map((d) => ({
+          name: d.name || '',
+          duration: d.duration || '',
+          durationUnit: d.durationUnit || 'days',
+          date: new Date().toISOString().split('T')[0],
+        })));
+      }
+      if (parsed.advice) setAdvice(parsed.advice);
+      if (Array.isArray(parsed.testsRequested) && parsed.testsRequested.length > 0) {
+        setTestsRequested(parsed.testsRequested);
+      }
+      toast.success(`Loaded last Rx (${new Date(lastRx.date || lastRx.createdAt).toLocaleDateString()})`);
+    } catch (err) {
+      console.error('Repeat Last Rx error:', err);
+      toast.error('Failed to load previous prescription');
+    } finally {
+      setRepeatingLastRx(false);
+    }
+  };
+
   const fetchContentTemplates = async () => {
     try {
       const res = await prescriptionContentTemplateApi.list();
@@ -1475,15 +1562,26 @@ setDiagnosis(newArr);
           {/* Scrollable Content */}
           <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-[#f8fafc] dark:bg-slate-950/50">
             
-            {/* Prescription Templates Load Bar */}
-            <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <BookOpen className="text-indigo-600 w-4 h-4" />
-                <span className="text-xs font-black text-indigo-950 dark:text-white uppercase tracking-wider">
-                  Prescription Templates
-                </span>
-              </div>
-              <div className="flex items-center gap-2 flex-1 max-w-md w-full relative" ref={deleteMenuRef}>
+            {/* Prescription Templates & 1-Click Repeat / Favorite Combos Bar */}
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <BookOpen className="text-indigo-600 w-4 h-4" />
+                  <span className="text-xs font-black text-indigo-950 dark:text-white uppercase tracking-wider">
+                    Prescription Templates
+                  </span>
+                  <button
+                    type="button"
+                    disabled={repeatingLastRx}
+                    onClick={handleRepeatLastRx}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold shadow-sm transition disabled:opacity-60"
+                    title="Load this patient's previous prescription in 1 click"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${repeatingLastRx ? 'animate-spin' : ''}`} />
+                    {repeatingLastRx ? 'Loading...' : 'Repeat Last Rx'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 flex-1 max-w-md w-full relative" ref={deleteMenuRef}>
                 <select
                   value=""
                   onChange={(e) => {
@@ -1539,6 +1637,53 @@ setDiagnosis(newArr);
                   </div>
                 )}
               </div>
+              </div>
+
+              {/* 1-Click Favorite Combos Chips */}
+              {templates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">
+                    Quick Combos:
+                  </span>
+                  {[...templates]
+                    .sort((a, b) => {
+                      const af = favoriteTemplateIds.includes(a._id) ? 1 : 0;
+                      const bf = favoriteTemplateIds.includes(b._id) ? 1 : 0;
+                      return bf - af;
+                    })
+                    .slice(0, 6)
+                    .map((t) => {
+                      const isFav = favoriteTemplateIds.includes(t._id);
+                      return (
+                        <div
+                          key={t._id}
+                          className={`inline-flex items-center rounded-xl border text-[11px] font-bold transition ${
+                            isFav
+                              ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-200'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleLoadTemplate(t)}
+                            className="px-2.5 py-1 hover:text-indigo-600 transition"
+                            title={`Load "${t.templateName}"`}
+                          >
+                            {t.templateName}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFavoriteTemplate(t._id)}
+                            className="pr-2 py-1 text-xs hover:scale-110 transition"
+                            title={isFav ? 'Unpin Favorite' : 'Pin as Favorite'}
+                          >
+                            {isFav ? '★' : '☆'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </div>
             
             {/* 1. VITALS */}

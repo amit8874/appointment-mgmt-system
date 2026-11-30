@@ -132,9 +132,10 @@ export const saveTemplate = async (req, res) => {
 
 export const listTemplates = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.params.organizationId) || 
-                           extractObjectId(req.tenantId) || 
-                           extractObjectId(req.user?.organizationId);
+    const callerOrgId = extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId);
+    const organizationId = req.user?.role === 'superadmin'
+      ? (extractObjectId(req.params.organizationId) || callerOrgId)
+      : callerOrgId;
     
     if (!organizationId || !mongoose.Types.ObjectId.isValid(organizationId)) {
       return res.status(400).json({ success: false, message: "Valid organizationId is required" });
@@ -153,9 +154,10 @@ export const listTemplates = async (req, res) => {
 
 export const getDefaultTemplate = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.params.organizationId) || 
-                           extractObjectId(req.tenantId) || 
-                           extractObjectId(req.user?.organizationId);
+    const callerOrgId = extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId);
+    const organizationId = req.user?.role === 'superadmin'
+      ? (extractObjectId(req.params.organizationId) || callerOrgId)
+      : callerOrgId;
 
     if (!organizationId || !mongoose.Types.ObjectId.isValid(organizationId)) {
       return res.status(400).json({ success: false, message: "Valid organizationId is required" });
@@ -201,7 +203,7 @@ export const generatePdf = async (req, res) => {
       console.log("[generatePdf] Explicitly requested global A4 blank letterhead pad (data only).");
       template = { _id: 'global_a4_blank', headerType: 'a4', layoutType: 'a4', printBackground: false };
     } else if (templateId && mongoose.Types.ObjectId.isValid(templateId)) {
-      template = await PrescriptionTemplate.findById(templateId);
+      template = await PrescriptionTemplate.findOne({ _id: templateId, organizationId });
       console.log("[generatePdf] Found template by ID:", template ? template._id : "Not Found");
     } else {
       template = { _id: 'default', templateName: 'Oviaan Default Template' };
@@ -253,12 +255,17 @@ export const generatePdf = async (req, res) => {
 export const deleteTemplate = async (req, res) => {
   try {
     const { id } = req.params;
+    const organizationId = extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId);
     
     if (!id || !mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: "Valid template ID is required" });
     }
 
-    const template = await PrescriptionTemplate.findById(id);
+    const filter = {
+      _id: id,
+      ...(req.user?.role !== 'superadmin' && organizationId ? { organizationId } : {})
+    };
+    const template = await PrescriptionTemplate.findOne(filter);
     if (!template) {
       return res.status(404).json({ success: false, message: "Template not found" });
     }
@@ -274,7 +281,7 @@ export const deleteTemplate = async (req, res) => {
       }
     }
 
-    await PrescriptionTemplate.findByIdAndDelete(id);
+    await PrescriptionTemplate.findOneAndDelete(filter);
     
     res.status(200).json({
       success: true,

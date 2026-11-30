@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import {
   Search, PlusCircle, Edit2, Trash2, Eye, Calendar, Filter,
   FileSpreadsheet, FileDown, X, Upload, CheckCircle2, AlertCircle,
-  Clock, RefreshCw, ChevronLeft, ChevronRight, Info, IndianRupee, FileText
+  Clock, RefreshCw, ChevronLeft, ChevronRight, Info, IndianRupee, FileText,
+  PieChart as PieChartIcon, List
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
@@ -10,8 +11,13 @@ import * as XLSX from 'xlsx';
 import { expenseApi, commonApi } from '../../../services/api';
 import RecordVault from './RecordVault';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
+import MoreExpensesDashboard from './MoreExpensesDashboard';
 
 const MoreExpenses = () => {
+  // Page toggle: 'list' (existing More Expenses view) or 'dashboard' (dedicated More Expenses Dashboard)
+  const [pageView, setPageView] = useState('list');
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+
   // Lists and loading states
   const [expenses, setExpenses] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -231,6 +237,7 @@ const MoreExpenses = () => {
       }
       setIsModalOpen(false);
       fetchExpenses();
+      setDashboardRefreshKey((k) => k + 1);
     } catch (error) {
       console.error('Error saving expense:', error);
       toast.error('Failed to save expense details.');
@@ -322,8 +329,36 @@ const MoreExpenses = () => {
           </p>
         </div>
 
-        {/* Action buttons */}
+        {/* Action buttons & Page Toggle */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Page View Toggle: Expenses List vs Dashboard */}
+          <div className="inline-flex items-center bg-slate-200/80 dark:bg-gray-800 p-1 rounded-xl border border-slate-200 dark:border-gray-700">
+            <button
+              type="button"
+              onClick={() => setPageView('list')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                pageView === 'list'
+                  ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                  : 'text-slate-600 dark:text-gray-300 hover:text-slate-900'
+              }`}
+            >
+              <List size={14} />
+              <span>Expenses List</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPageView('dashboard')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                pageView === 'dashboard'
+                  ? 'bg-white dark:bg-gray-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                  : 'text-slate-600 dark:text-gray-300 hover:text-slate-900'
+              }`}
+            >
+              <PieChartIcon size={14} />
+              <span>Dashboard</span>
+            </button>
+          </div>
+
           <button
             onClick={() => openModal('add')}
             className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-xl text-xs font-medium shadow-sm transition-all active:scale-95"
@@ -331,23 +366,31 @@ const MoreExpenses = () => {
             <PlusCircle size={15} />
             <span>Add Clinic Expense</span>
           </button>
-          <button
-            onClick={handleExportExcel}
-            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 dark:bg-gray-800 dark:hover:bg-gray-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-normal transition-all"
-          >
-            <FileSpreadsheet size={15} className="text-green-600" />
-            <span>Excel</span>
-          </button>
-          <button
-            onClick={handleExportPDF}
-            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 dark:bg-gray-800 dark:hover:bg-gray-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-normal transition-all"
-          >
-            <FileDown size={15} className="text-rose-600" />
-            <span>PDF Report</span>
-          </button>
+          {pageView === 'list' && (
+            <>
+              <button
+                onClick={handleExportExcel}
+                className="flex items-center gap-1.5 bg-white hover:bg-slate-50 dark:bg-gray-800 dark:hover:bg-gray-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-normal transition-all"
+              >
+                <FileSpreadsheet size={15} className="text-green-600" />
+                <span>Excel</span>
+              </button>
+              <button
+                onClick={handleExportPDF}
+                className="flex items-center gap-1.5 bg-white hover:bg-slate-50 dark:bg-gray-800 dark:hover:bg-gray-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-gray-700 px-3 py-2 rounded-xl text-xs font-normal transition-all"
+              >
+                <FileDown size={15} className="text-rose-600" />
+                <span>PDF Report</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
+      {pageView === 'dashboard' ? (
+        <MoreExpensesDashboard key={dashboardRefreshKey} />
+      ) : (
+        <>
       {/* Quick stats KPI widgets */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-4 rounded-2xl shadow-sm flex items-center gap-3.5">
@@ -608,6 +651,8 @@ const MoreExpenses = () => {
 
       {/* Record Vault segment at the bottom */}
       <RecordVault expenseType="More Expenses" />
+        </>
+      )}
 
       {/* Add / Edit / View Modal */}
       <AnimatePresence>

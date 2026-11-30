@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { LogOut, UserCircle, Bell, Plus, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet } from 'lucide-react';
+import { LogOut, UserCircle, Bell, Plus, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet, Search, Calculator } from 'lucide-react';
 import { getNotifications, markAllAsRead, markAsRead } from '../../api/notificationApi';
 import { organizationApi } from '../../services/api';
 import ClinicSwitcher from '../../components/common/ClinicSwitcher';
@@ -17,7 +17,9 @@ const Header = ({
   setActiveTab,
   onDoctorAdd,
   limits,
-  totalDoctors
+  totalDoctors,
+  onOpenQuickSearch,
+  onOpenEodSummary
 }) => {
   const navigate = useNavigate();
   const { user, isDentistClinic } = useAuth();
@@ -371,7 +373,7 @@ const Header = ({
                     setShowApptDropdown(false);
                   }}
                   className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                    ['Expense Dashboard', 'Expense Reports', 'Expense Analytics', 'Dental Equipment', 'Dental Consumable Products', 'Dental Lab Expenses', 'More Expenses'].includes(activeTab)
+                    ['Expense Dashboard', 'Expense Reports', 'Expense Analytics', 'Dental Equipment', 'Dental Consumable Products', 'Dental Lab Expenses', 'More Expenses', 'Consultation Visit'].includes(activeTab)
                       ? 'bg-rose-900 border-rose-700 text-white ring-2 ring-rose-400 shadow-md scale-[1.02]'
                       : 'bg-rose-900/90 border-rose-800 text-white hover:bg-rose-900 hover:scale-[1.02]'
                   }`}
@@ -467,6 +469,18 @@ const Header = ({
                       <span className="text-gray-400">💸</span>
                       More Expenses
                     </button>
+                    <button
+                      onClick={() => {
+                        setActiveTab('Consultation Visit');
+                        setShowExpensesDropdown(false);
+                      }}
+                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider border-t border-gray-100 dark:border-gray-700 ${
+                        activeTab === 'Consultation Visit' ? 'text-teal-600 bg-teal-50/60 dark:bg-teal-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      <span className="text-teal-500">🩺</span>
+                      Consultation Visit
+                    </button>
                   </div>
                 )}
               </div>
@@ -476,8 +490,31 @@ const Header = ({
       </div>
 
       {/* Right: Compact action icons + Profile avatar */}
-      <div className="flex items-center gap-2">
-        
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        {/* Global Quick Search */}
+        {onOpenQuickSearch && (
+          <button
+            onClick={onOpenQuickSearch}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-gray-600 bg-slate-50 hover:bg-slate-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 text-xs font-bold transition shadow-sm"
+            title="Quick Patient Search"
+          >
+            <Search className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span className="hidden lg:inline">Search</span>
+          </button>
+        )}
+
+        {/* End-of-Day Summary Button */}
+        {onOpenEodSummary && (
+          <button
+            onClick={onOpenEodSummary}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition shadow-sm"
+            title="End-of-Day Summary"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Day Summary</span>
+          </button>
+        )}
+
         {/* Clinic Switcher (Desktop view only, shown in sidebar on mobile) */}
         <div className="hidden md:block">
           <ClinicSwitcher />

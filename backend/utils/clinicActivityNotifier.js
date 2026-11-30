@@ -10,6 +10,7 @@ const IGNORED_PATH_PREFIXES = [
   '/api/webhook',
   '/api/contact',
   '/api/dev',
+  '/api/consultation-visits',
 ];
 
 const formatActorLabel = (user) => {

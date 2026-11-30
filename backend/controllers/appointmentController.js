@@ -1301,18 +1301,19 @@ export const updateAppointmentStatus = async (req, res) => {
 
     if (!status) return res.status(400).json({ message: 'Status is required' });
 
-    let appointment = await PendingAppointment.findById(appointmentId);
+    const orgScope = req.tenantId ? { organizationId: req.tenantId } : {};
+    let appointment = await PendingAppointment.findOne({ _id: appointmentId, ...orgScope });
     let currentModel = PendingAppointment;
     if (!appointment) {
-      appointment = await ConfirmedAppointment.findById(appointmentId);
+      appointment = await ConfirmedAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = ConfirmedAppointment;
     }
     if (!appointment) {
-      appointment = await CancelledAppointment.findById(appointmentId);
+      appointment = await CancelledAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = CancelledAppointment;
     }
     if (!appointment) {
-      appointment = await OldAppointment.findById(appointmentId);
+      appointment = await OldAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = OldAppointment;
     }
 
@@ -1442,9 +1443,10 @@ export const updateAppointmentStatus = async (req, res) => {
             console.error('[WhatsApp] Failed to send appointment cancellation:', waError.message);
           }
 
-          // Use a more flexible query to ensure we find the bill
+          // Use a more flexible query to ensure we find the bill within this appointment's organization
           const updatedBill = await Billing.findOneAndUpdate(
-            { 
+            {
+              organizationId: appointment.organizationId,
               $or: [
                 { appointmentId: appointmentId },
                 { appointmentId: appointmentId.toString() }
@@ -1491,27 +1493,29 @@ export const updateAppointment = async (req, res) => {
     const { date, time, reason, symptoms, status, cancellationReason } = req.body;
     const appointmentId = req.params.id;
 
-    let appointment = await PendingAppointment.findById(appointmentId);
+    const orgScope = req.tenantId ? { organizationId: req.tenantId } : {};
+    let appointment = await PendingAppointment.findOne({ _id: appointmentId, ...orgScope });
     let currentModel = PendingAppointment;
     if (!appointment) {
-      appointment = await ConfirmedAppointment.findById(appointmentId);
+      appointment = await ConfirmedAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = ConfirmedAppointment;
     }
     if (!appointment) {
-      appointment = await CancelledAppointment.findById(appointmentId);
+      appointment = await CancelledAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = CancelledAppointment;
     }
     if (!appointment) {
-      appointment = await OldAppointment.findById(appointmentId);
+      appointment = await OldAppointment.findOne({ _id: appointmentId, ...orgScope });
       currentModel = OldAppointment;
     }
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
     if (date && time) {
+      const slotScope = appointment.organizationId ? { organizationId: appointment.organizationId } : orgScope;
       const [pending, confirmed] = await Promise.all([
-        PendingAppointment.findOne({ _id: { $ne: appointmentId }, doctorId: appointment.doctorId, date, time }),
-        ConfirmedAppointment.findOne({ _id: { $ne: appointmentId }, doctorId: appointment.doctorId, date, time })
+        PendingAppointment.findOne({ _id: { $ne: appointmentId }, ...slotScope, doctorId: appointment.doctorId, date, time }),
+        ConfirmedAppointment.findOne({ _id: { $ne: appointmentId }, ...slotScope, doctorId: appointment.doctorId, date, time })
       ]);
 
       if (pending || confirmed) {
@@ -1726,10 +1730,14 @@ export const updateAppointment = async (req, res) => {
 
 export const deleteAppointment = async (req, res) => {
   try {
-    let appointment = await PendingAppointment.findByIdAndDelete(req.params.id);
-    if (!appointment) appointment = await ConfirmedAppointment.findByIdAndDelete(req.params.id);
-    if (!appointment) appointment = await CancelledAppointment.findByIdAndDelete(req.params.id);
-    if (!appointment) appointment = await OldAppointment.findByIdAndDelete(req.params.id);
+    const deleteFilter = {
+      _id: req.params.id,
+      ...(req.tenantId ? { organizationId: req.tenantId } : {})
+    };
+    let appointment = await PendingAppointment.findOneAndDelete(deleteFilter);
+    if (!appointment) appointment = await ConfirmedAppointment.findOneAndDelete(deleteFilter);
+    if (!appointment) appointment = await CancelledAppointment.findOneAndDelete(deleteFilter);
+    if (!appointment) appointment = await OldAppointment.findOneAndDelete(deleteFilter);
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
@@ -2230,7 +2238,7 @@ export const cancelPublicAppointment = async (req, res) => {
     // 5. Sync with Billing: If appointment is cancelled, cancel the bill too
     try {
       await Billing.findOneAndUpdate(
-        { appointmentId: pendingApp._id.toString() },
+        { organizationId: pendingApp.organizationId, appointmentId: pendingApp._id.toString() },
         { $set: { status: 'Cancelled' } }
       );
     } catch (billingSyncError) {
@@ -2333,7 +2341,7 @@ export const patchAppointmentStatus = async (req, res) => {
     
     const models = [PendingAppointment, ConfirmedAppointment, OldAppointment, CancelledAppointment];
     for (const model of models) {
-      appointment = await model.findById(id);
+      appointment = await model.findOne({ _id: id, ...(organizationId ? { organizationId } : {}) });
       if (appointment) {
         oldModel = model;
         break;
@@ -2417,18 +2425,19 @@ export const patchReschedule = async (req, res) => {
       return res.status(400).json({ message: 'Appointment date and time are required for rescheduling' });
     }
 
-    let appointment = await ConfirmedAppointment.findById(id);
+    const orgScope = organizationId ? { organizationId } : {};
+    let appointment = await ConfirmedAppointment.findOne({ _id: id, ...orgScope });
     let currentModel = ConfirmedAppointment;
     if (!appointment) {
-      appointment = await PendingAppointment.findById(id);
+      appointment = await PendingAppointment.findOne({ _id: id, ...orgScope });
       currentModel = PendingAppointment;
     }
     if (!appointment) {
-      appointment = await CancelledAppointment.findById(id);
+      appointment = await CancelledAppointment.findOne({ _id: id, ...orgScope });
       currentModel = CancelledAppointment;
     }
     if (!appointment) {
-      appointment = await OldAppointment.findById(id);
+      appointment = await OldAppointment.findOne({ _id: id, ...orgScope });
       currentModel = OldAppointment;
     }
 
@@ -2671,8 +2680,9 @@ export const deleteAppointmentV2 = async (req, res) => {
     const { id } = req.params;
     const organizationId = req.tenantId;
 
-    let appointment = await PendingAppointment.findById(id) || 
-                      await ConfirmedAppointment.findById(id);
+    const apptFilter = { _id: id, ...(organizationId ? { organizationId } : {}) };
+    let appointment = await PendingAppointment.findOne(apptFilter) || 
+                      await ConfirmedAppointment.findOne(apptFilter);
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
@@ -2683,7 +2693,7 @@ export const deleteAppointmentV2 = async (req, res) => {
     });
 
     await cancelledApp.save();
-    await appointment.constructor.findByIdAndDelete(id);
+    await appointment.constructor.findOneAndDelete(apptFilter);
 
     const io = req.app.get("io");
     const orgIdStr = organizationId?._id?.toString() || organizationId?.toString();

@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { format, isSameDay, parse, subMinutes, addMinutes, isAfter, isBefore } from 'date-fns';
-import { getSocketUrl } from '../../services/api';
+import { getSocketUrl, consultationVisitApi } from '../../services/api';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
@@ -33,6 +33,7 @@ const SmartNotificationSystem = () => {
   const [insufficientCreditError, setInsufficientCreditError] = useState(null);
   const [subscriptionUpgradePopup, setSubscriptionUpgradePopup] = useState(null);
   const [broadcastCampaign, setBroadcastCampaign] = useState(null);
+  const [consultationPopups, setConsultationPopups] = useState([]);
 
   const triggerUpgradePopup = (msg) => {
     setSubscriptionUpgradePopup(msg);
@@ -346,6 +347,73 @@ const SmartNotificationSystem = () => {
     };
   }, [user?.id || user?._id, canSeeNotifications]);
 
+  useEffect(() => {
+    if (!canSeeNotifications || !user) return;
+    const hasOrg = Boolean(user.organizationId || user.organization || localStorage.getItem('tenantSlug'));
+    if (!hasOrg) return;
+
+    const getTodayLocalStr = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    };
+
+    const getDismissedSet = () => {
+      try {
+        const raw = sessionStorage.getItem('dismissedConsultationReminders');
+        return new Set(raw ? JSON.parse(raw) : []);
+      } catch {
+        return new Set();
+      }
+    };
+
+    const checkConsultationVisitReminders = async () => {
+      try {
+        const todayStr = getTodayLocalStr();
+        const res = await consultationVisitApi.getReminders(todayStr);
+        const dismissed = getDismissedSet();
+        const todayItems = (res?.todayReminders || []).map((v) => ({ ...v, isToday: true }));
+        const upcomingItems = (res?.upcomingReminders || []).slice(0, 2).map((v) => ({ ...v, isToday: false }));
+        const combined = [...todayItems, ...upcomingItems].filter(
+          (v) => !dismissed.has(`${v._id}_${todayStr}`)
+        );
+        setConsultationPopups(combined);
+      } catch (err) {
+        // Silent fail so superadmin / non-tenant views are unaffected
+      }
+    };
+
+    checkConsultationVisitReminders();
+    const interval = setInterval(checkConsultationVisitReminders, 5 * 60 * 1000);
+    const onUpdated = () => checkConsultationVisitReminders();
+    window.addEventListener('consultation-visit-updated', onUpdated);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('consultation-visit-updated', onUpdated);
+    };
+  }, [user?.id || user?._id, canSeeNotifications]);
+
+  const dismissConsultationPopup = (visitId) => {
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    try {
+      const raw = sessionStorage.getItem('dismissedConsultationReminders');
+      const arr = raw ? JSON.parse(raw) : [];
+      const key = `${visitId}_${todayStr}`;
+      if (!arr.includes(key)) arr.push(key);
+      sessionStorage.setItem('dismissedConsultationReminders', JSON.stringify(arr));
+    } catch {}
+    setConsultationPopups((prev) => prev.filter((v) => v._id !== visitId));
+  };
+
+  const completeConsultationFromPopup = async (visitId) => {
+    try {
+      await consultationVisitApi.updateStatus(visitId, { status: 'Completed' });
+      setConsultationPopups((prev) => prev.filter((v) => v._id !== visitId));
+      window.dispatchEvent(new CustomEvent('consultation-visit-updated'));
+    } catch (err) {}
+  };
+
   // Check unread subscription notifications on mount
   useEffect(() => {
     if (!canSeeNotifications || !user) return;
@@ -497,6 +565,79 @@ const SmartNotificationSystem = () => {
               </div>
             </motion.div>
           )}
+
+          {/* Consultation Visit Calendar Top Reminder Popups */}
+          {consultationPopups.map((visit) => (
+            <motion.div
+              key={`cv_${visit._id}`}
+              initial={{ opacity: 0, x: 200, scale: 0.92, y: -12 }}
+              animate={{ opacity: 1, x: 0, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.85, x: 100, transition: { duration: 0.2 } }}
+              className={`p-5 w-full sm:w-96 rounded-3xl shadow-2xl border pointer-events-auto bg-white/95 backdrop-blur-2xl relative overflow-hidden ${
+                visit.isToday ? 'border-teal-300 shadow-teal-200/40' : 'border-amber-200 shadow-amber-200/40'
+              }`}
+            >
+              <div className="flex justify-between items-start gap-3 mb-3">
+                <div className="flex items-center gap-3">
+                  <div className={`p-2 rounded-xl text-white ${visit.isToday ? 'bg-teal-600' : 'bg-amber-500'}`}>
+                    <Calendar size={18} />
+                  </div>
+                  <div>
+                    <h3 className={`text-xs font-black uppercase tracking-wider ${visit.isToday ? 'text-teal-700' : 'text-amber-700'}`}>
+                      {visit.isToday ? 'Consultation Visit Today' : 'Upcoming Consultation Visit'}
+                    </h3>
+                    <p className="text-[11px] font-bold text-slate-500">
+                      {visit.visitDate}{visit.visitTime ? ` • ${visit.visitTime}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => dismissConsultationPopup(visit._id)}
+                  className="p-1.5 hover:bg-slate-100 rounded-full text-slate-400 hover:text-slate-600 transition-all"
+                  title="Dismiss"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-1 mb-4">
+                <p className="text-sm font-black text-slate-900">{visit.clinicName}</p>
+                <p className="text-xs text-slate-600 font-medium">
+                  Expected Fee: ₹{Number(visit.amountPaid || 0).toLocaleString('en-IN')} ({visit.paymentStatus})
+                  {Number(visit.expenseAmount || 0) > 0 ? ` • Exp: ₹${Number(visit.expenseAmount).toLocaleString('en-IN')}` : ''}
+                </p>
+                {visit.notes && <p className="text-xs text-slate-500 italic line-clamp-2">{visit.notes}</p>}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => completeConsultationFromPopup(visit._id)}
+                  className="flex-1 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition"
+                >
+                  Mark Completed
+                </button>
+                <button
+                  onClick={() => {
+                    if (window.handleTabChange) {
+                      window.handleTabChange('Consultation Visit');
+                    } else {
+                      window.location.href = '/admin-dashboard?tab=Consultation%20Visit';
+                    }
+                    dismissConsultationPopup(visit._id);
+                  }}
+                  className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition"
+                >
+                  Open Calendar
+                </button>
+                <button
+                  onClick={() => dismissConsultationPopup(visit._id)}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </motion.div>
+          ))}
 
           {/* Real-time Clinic Activity & Public Booking Popups */}
           {realTimePopups.map((popup) => {

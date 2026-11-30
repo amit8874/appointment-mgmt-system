@@ -1794,3 +1794,36 @@ export const productApi = {
     return res.data;
   }
 };
+
+export const consultationVisitApi = {
+  getVisits: async (params = {}) => {
+    const { data } = await api.get('/consultation-visits', { params });
+    return data;
+  },
+  getDashboard: async (params = {}) => {
+    const { data } = await api.get('/consultation-visits/dashboard', { params });
+    return data;
+  },
+  getReminders: async (clientDate) => {
+    const { data } = await api.get('/consultation-visits/reminders', {
+      params: clientDate ? { clientDate } : {},
+    });
+    return data;
+  },
+  createVisit: async (visitData) => {
+    const { data } = await api.post('/consultation-visits', visitData);
+    return data;
+  },
+  updateVisit: async (id, visitData) => {
+    const { data } = await api.put(`/consultation-visits/${id}`, visitData);
+    return data;
+  },
+  updateStatus: async (id, payload) => {
+    const { data } = await api.patch(`/consultation-visits/${id}/status`, payload);
+    return data;
+  },
+  deleteVisit: async (id) => {
+    const { data } = await api.delete(`/consultation-visits/${id}`);
+    return data;
+  },
+};

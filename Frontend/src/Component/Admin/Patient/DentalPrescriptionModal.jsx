@@ -1339,12 +1339,51 @@ const DentalPrescriptionModal = ({
                 </div>
               </div>
 
-              {/* 1-Click Dental Presets */}
+              {/* 1-Click Dental Presets + Repeat Last Rx */}
               <div className="p-3 bg-[#121824] rounded-2xl border border-slate-800 space-y-2">
-                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider flex items-center gap-1.5">
-                  <Star size={11} className="text-teal-400 fill-teal-400" />
-                  Quick Presets & Doctor's Clinic Pad:
-                </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider flex items-center gap-1.5">
+                    <Star size={11} className="text-teal-400 fill-teal-400" />
+                    Quick Presets & Doctor's Clinic Pad:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!patient?._id && !patient?.patientId) return;
+                      try {
+                        const records = await medicalRecordApi.getByPatient(patient._id || patient.patientId);
+                        const list = Array.isArray(records) ? records : [];
+                        const lastRx = list.find(
+                          (r) => r.type === 'Prescription' && r._id !== editData?.id && r.description
+                        );
+                        if (!lastRx) {
+                          toast.info('No previous prescription found for this patient.');
+                          return;
+                        }
+                        const parsed = JSON.parse(lastRx.description);
+                        if (Array.isArray(parsed?.medications) && parsed.medications.length > 0) {
+                          setMedications(parsed.medications.map((m) => ({
+                            name: m.name || '',
+                            form: m.form || 'Tab',
+                            dose: m.dose || '',
+                            when: m.when || 'After Food',
+                            frequency: m.frequency || '',
+                            duration: m.duration || '',
+                            instructions: m.instructions || '',
+                          })));
+                        }
+                        if (parsed?.chiefComplaint) setChiefComplaint(parsed.chiefComplaint);
+                        if (parsed?.advice) setAdvice(parsed.advice);
+                        toast.success('Loaded previous prescription!');
+                      } catch (err) {
+                        toast.info('Could not load previous prescription.');
+                      }
+                    }}
+                    className="text-xs font-bold px-3 py-1 rounded-xl bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center gap-1.5 shadow-sm"
+                  >
+                    ↻ Repeat Last Rx
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

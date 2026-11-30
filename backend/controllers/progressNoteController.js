@@ -3,7 +3,10 @@ import mongoose from 'mongoose';
 
 export const saveNote = async (req, res) => {
   try {
-    const { note, noteType, organizationId, doctorId } = req.body;
+    const { note, noteType, organizationId: bodyOrgId, doctorId } = req.body;
+    const organizationId = req.user?.role === 'superadmin'
+      ? (bodyOrgId || req.tenantId)
+      : (req.tenantId || req.user?.organizationId?._id || req.user?.organizationId || bodyOrgId);
 
     if (!note || !organizationId) {
       return res.status(400).json({ success: false, message: 'Note and organizationId are required' });
@@ -45,8 +48,16 @@ export const saveNote = async (req, res) => {
 
 export const listNotes = async (req, res) => {
   try {
-    const { organizationId } = req.params;
+    const { organizationId: paramOrgId } = req.params;
     const { noteType } = req.query;
+    const callerOrgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const organizationId = req.user?.role === 'superadmin'
+      ? (paramOrgId || callerOrgId)
+      : callerOrgId;
+
+    if (!organizationId) {
+      return res.status(400).json({ success: false, message: 'Organization context is required' });
+    }
 
     const query = { organizationId, isActive: true };
     if (noteType) query.noteType = noteType;
@@ -63,9 +74,14 @@ export const updateNote = async (req, res) => {
   try {
     const { id } = req.params;
     const { note, noteType } = req.body;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(req.user?.role !== 'superadmin' && organizationId ? { organizationId } : {})
+    };
 
-    const updatedNote = await ProgressNoteMaster.findByIdAndUpdate(
-      id,
+    const updatedNote = await ProgressNoteMaster.findOneAndUpdate(
+      filter,
       { note: note.trim(), noteType },
       { new: true }
     );
@@ -83,7 +99,15 @@ export const updateNote = async (req, res) => {
 export const deleteNote = async (req, res) => {
   try {
     const { id } = req.params;
-    await ProgressNoteMaster.findByIdAndDelete(id);
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(req.user?.role !== 'superadmin' && organizationId ? { organizationId } : {})
+    };
+    const deleted = await ProgressNoteMaster.findOneAndDelete(filter);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Note not found' });
+    }
     res.status(200).json({ success: true, message: 'Note deleted' });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Error deleting note', error: error.message });
@@ -93,7 +117,12 @@ export const deleteNote = async (req, res) => {
 export const incrementUsage = async (req, res) => {
   try {
     const { id } = req.params;
-    await ProgressNoteMaster.findByIdAndUpdate(id, { $inc: { usageCount: 1 } });
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(req.user?.role !== 'superadmin' && organizationId ? { organizationId } : {})
+    };
+    await ProgressNoteMaster.findOneAndUpdate(filter, { $inc: { usageCount: 1 } });
     res.status(200).json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false });

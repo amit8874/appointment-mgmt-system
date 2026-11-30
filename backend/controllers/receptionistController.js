@@ -251,7 +251,7 @@ export const updateReceptionist = async (req, res) => {
     }
 
     const receptionist = await Receptionist.findOneAndUpdate(
-      { receptionistId: id },
+      { receptionistId: id, organizationId: req.tenantId },
       { ...updates, updatedAt: new Date() },
       { new: true }
     );
@@ -292,7 +292,7 @@ export const updateReceptionist = async (req, res) => {
 export const deleteReceptionist = async (req, res) => {
   try {
     const { id } = req.params;
-    const receptionist = await Receptionist.findOneAndDelete({ receptionistId: id });
+    const receptionist = await Receptionist.findOneAndDelete({ receptionistId: id, organizationId: req.tenantId });
 
     if (!receptionist) {
       return res.status(404).json({ message: 'Receptionist not found' });

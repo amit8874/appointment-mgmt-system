@@ -4,14 +4,10 @@ import Product from '../models/Product.js';
 export const getProducts = async (req, res) => {
   try {
     const orgId = req.tenantId || req.user?.organizationId;
-    const filter = orgId ? {
-      $or: [
-        { organizationId: orgId },
-        { organizationId: orgId.toString() },
-        { organizationId: { $exists: false } }
-      ]
-    } : {};
-    const products = await Product.find(filter).sort({ name: 1 });
+    if (!orgId) {
+      return res.status(400).json({ message: 'Organization context is required' });
+    }
+    const products = await Product.find({ organizationId: orgId }).sort({ name: 1 });
     res.json(products);
   } catch (error) {
     res.status(500).json({ message: error.message });

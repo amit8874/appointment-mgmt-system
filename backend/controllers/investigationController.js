@@ -6,7 +6,11 @@ import InvestigationMaster from '../models/InvestigationMaster.js';
  */
 export const getInvestigationMaster = async (req, res) => {
   try {
-    const investigations = await InvestigationMaster.find().sort({ name: 1 });
+    const orgId = req.tenantId || req.user?.organizationId;
+    const query = orgId
+      ? { $or: [{ organizationId: null }, { organizationId: { $exists: false } }, { organizationId: orgId }] }
+      : { $or: [{ organizationId: null }, { organizationId: { $exists: false } }] };
+    const investigations = await InvestigationMaster.find(query).sort({ name: 1 });
     res.json(investigations);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -20,14 +24,24 @@ export const getInvestigationMaster = async (req, res) => {
 export const searchInvestigations = async (req, res) => {
   try {
     const { q } = req.query;
-    const query = q 
-      ? { 
-          $or: [
-            { name: { $regex: q, $options: 'i' } },
-            { keywords: { $in: [new RegExp(q, 'i')] } }
-          ] 
-        } 
-      : {};
+    const orgId = req.tenantId || req.user?.organizationId;
+    const orgFilter = orgId
+      ? { $or: [{ organizationId: null }, { organizationId: { $exists: false } }, { organizationId: orgId }] }
+      : { $or: [{ organizationId: null }, { organizationId: { $exists: false } }] };
+
+    const query = q
+      ? {
+          $and: [
+            orgFilter,
+            {
+              $or: [
+                { name: { $regex: q, $options: 'i' } },
+                { keywords: { $in: [new RegExp(q, 'i')] } }
+              ]
+            }
+          ]
+        }
+      : orgFilter;
     
     const investigations = await InvestigationMaster.find(query).limit(20);
     res.json(investigations);
@@ -43,9 +57,13 @@ export const searchInvestigations = async (req, res) => {
 export const addInvestigationMaster = async (req, res) => {
   try {
     const { name, category, keywords } = req.body;
+    const orgId = req.tenantId || req.user?.organizationId || null;
     
-    // Case-insensitive check
-    const existing = await InvestigationMaster.findOne({ name: { $regex: new RegExp(`^${name}$`, 'i') } });
+    // Case-insensitive check scoped to global + current organization
+    const existing = await InvestigationMaster.findOne({
+      name: { $regex: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+      $or: [{ organizationId: null }, { organizationId: { $exists: false } }, ...(orgId ? [{ organizationId: orgId }] : [])]
+    });
     if (existing) {
       return res.json(existing); // Return existing instead of error to avoid frontend break
     }
@@ -54,7 +72,7 @@ export const addInvestigationMaster = async (req, res) => {
       name,
       category,
       keywords,
-      organizationId: req.tenantId || req.user?.organizationId
+      organizationId: orgId
     });
 
     res.status(201).json(newInvestigation);

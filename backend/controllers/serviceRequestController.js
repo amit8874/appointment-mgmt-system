@@ -4,7 +4,15 @@ import ServiceRequest from '../models/ServiceRequest.js';
 export const getPatientRequests = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const requests = await ServiceRequest.find({ patientId }).sort({ createdAt: -1 });
+    const orgId = req.tenantId || req.user?.organizationId;
+    if (req.user?.role === 'patient' && req.user._id?.toString() !== patientId) {
+      return res.status(403).json({ message: 'Not authorized to view these service requests' });
+    }
+    const query = {
+      patientId,
+      ...(orgId && req.user?.role !== 'patient' ? { organizationId: orgId } : {})
+    };
+    const requests = await ServiceRequest.find(query).sort({ createdAt: -1 });
     res.status(200).json(requests);
   } catch (error) {
     console.error('Error fetching service requests:', error);
@@ -44,9 +52,16 @@ export const updateRequestStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    const orgId = req.tenantId || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(req.user?.role === 'patient'
+        ? { patientId: req.user._id }
+        : (orgId && req.user?.role !== 'superadmin' ? { organizationId: orgId } : {}))
+    };
 
-    const updatedRequest = await ServiceRequest.findByIdAndUpdate(
-      id, 
+    const updatedRequest = await ServiceRequest.findOneAndUpdate(
+      filter, 
       { status }, 
       { new: true, runValidators: true }
     );
@@ -66,7 +81,14 @@ export const updateRequestStatus = async (req, res) => {
 export const deleteRequest = async (req, res) => {
   try {
     const { id } = req.params;
-    const deletedRequest = await ServiceRequest.findByIdAndDelete(id);
+    const orgId = req.tenantId || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(req.user?.role === 'patient'
+        ? { patientId: req.user._id }
+        : (orgId && req.user?.role !== 'superadmin' ? { organizationId: orgId } : {}))
+    };
+    const deletedRequest = await ServiceRequest.findOneAndDelete(filter);
 
     if (!deletedRequest) {
       return res.status(404).json({ message: 'Request not found' });

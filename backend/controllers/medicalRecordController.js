@@ -7,7 +7,12 @@ export const getPatientRecords = async (req, res) => {
   try {
     const { patientId } = req.params;
 
-    const organizationId = req.tenantId;
+    const organizationId = req.tenantId || req.user?.organizationId;
+    const isIndependentPatient = !organizationId && req.user?.role === 'patient';
+
+    if (!organizationId && req.user?.role !== 'superadmin' && !isIndependentPatient) {
+      return res.status(400).json({ message: 'Organization context is required' });
+    }
 
     let patientDoc = null;
     if (mongoose.Types.ObjectId.isValid(patientId)) {
@@ -22,12 +27,6 @@ export const getPatientRecords = async (req, res) => {
         ...(organizationId ? { organizationId } : {})
       }).lean();
     }
-    if (!patientDoc && mongoose.Types.ObjectId.isValid(patientId)) {
-      patientDoc = await Patient.findById(patientId).lean();
-    }
-    if (!patientDoc) {
-      patientDoc = await Patient.findOne({ patientId: patientId }).lean();
-    }
 
     const matchIds = [patientId];
     if (patientDoc) {
@@ -41,6 +40,7 @@ export const getPatientRecords = async (req, res) => {
     }
 
     const records = await MedicalRecord.find({
+      ...(organizationId ? { organizationId } : {}),
       patientId: { $in: matchIds }
     }).sort({ date: -1 }).lean();
 
@@ -138,8 +138,13 @@ export const updateRecord = async (req, res) => {
   try {
     const { id } = req.params;
     const updateData = req.body;
+    const organizationId = req.tenantId || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(organizationId && req.user?.role !== 'superadmin' ? { organizationId } : {})
+    };
 
-    const updatedRecord = await MedicalRecord.findByIdAndUpdate(id, updateData, { new: true });
+    const updatedRecord = await MedicalRecord.findOneAndUpdate(filter, updateData, { new: true });
     
     if (!updatedRecord) {
       return res.status(404).json({ message: 'Record not found' });
@@ -156,7 +161,12 @@ export const updateRecord = async (req, res) => {
 export const deleteRecord = async (req, res) => {
   try {
     const { id } = req.params;
-    const deletedRecord = await MedicalRecord.findByIdAndDelete(id);
+    const organizationId = req.tenantId || req.user?.organizationId;
+    const filter = {
+      _id: id,
+      ...(organizationId && req.user?.role !== 'superadmin' ? { organizationId } : {})
+    };
+    const deletedRecord = await MedicalRecord.findOneAndDelete(filter);
 
     if (!deletedRecord) {
       return res.status(404).json({ message: 'Record not found' });

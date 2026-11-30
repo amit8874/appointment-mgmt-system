@@ -19,11 +19,13 @@ import {
   updateMedicineBatch
 } from '../controllers/InternalPharmacyController.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { requireTenant } from '../middleware/tenant.js';
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
 
 router.use(authenticateToken);
+router.use(requireTenant);
 
 router.get('/dashboard', getPharmacyDashboard);
 router.get('/medicines/all', getAllMedicines);

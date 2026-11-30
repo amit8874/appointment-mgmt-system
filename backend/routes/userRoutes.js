@@ -61,12 +61,12 @@ router.post('/superadmin-login', superAdminLogin);
 
 // @desc    Update user profile
 // @route   PUT /api/users/:id
-router.put('/:id', updateUserProfile);
+router.put('/:id', authenticateToken, updateUserProfile);
 
 
 // @desc    Update user password
 // @route   PUT /api/users/:id/password
-router.put('/:id/password', updateUserPassword);
+router.put('/:id/password', authenticateToken, updateUserPassword);
 
 // @desc    Create admin user (only for superadmin)
 // @route   POST /api/users/create-admin

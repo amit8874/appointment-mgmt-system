@@ -880,7 +880,7 @@ export const createDoctor = async (req, res) => {
           { new: true, upsert: true }
         );
         const candidate = `DOC${String(counter.value).padStart(3, '0')}`;
-        const existing = await Doctor.findOne({ doctorId: candidate });
+        const existing = await Doctor.findOne({ organizationId: req.tenantId, doctorId: candidate });
         if (!existing) {
           uniqueDocId = candidate;
           isUnique = true;
@@ -966,8 +966,8 @@ export const getDoctorProfileMe = async (req, res) => {
       ]
     });
 
-    if (!doctor) {
-      // Fallback: If no doctor is found for this tenant, try to search globally by email/phone
+    if (!doctor && !req.tenantId) {
+      // Fallback only when no tenant context is present
       doctor = await Doctor.findOne({
         $or: [
           { email: req.user.email },

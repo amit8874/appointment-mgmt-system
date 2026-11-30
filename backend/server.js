@@ -63,6 +63,7 @@ import followUpReminderRoutes from "./routes/followUpReminderRoutes.js";
 import dentistRoutes from "./routes/dentistRoutes.js";
 import { detectTenant } from "./middleware/tenant.js";
 import expenseRoutes from "./routes/expenseRoutes.js";
+import consultationVisitRoutes from "./routes/consultationVisitRoutes.js";
 import dentalLabRoutes from "./routes/dentalLabRoutes.js";
 import { registerOviaanVoiceSocket } from "./socket/oviaanVoiceSocket.js";
 import { clinicActivityMiddleware } from "./utils/clinicActivityNotifier.js";
@@ -251,6 +252,7 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/webhook", webhookRoutes);
 app.use("/api/expenses", expenseRoutes);
+app.use("/api/consultation-visits", consultationVisitRoutes);
 app.use("/api/dental-labs", dentalLabRoutes);
 
 app.use("/api/organizations", organizationRoutes);
