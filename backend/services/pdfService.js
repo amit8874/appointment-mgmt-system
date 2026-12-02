@@ -3315,55 +3315,164 @@ function getDailyCaseRegisterHtml(bills, options, org) {
   `;
 }
 
-export const generateExpenseReportPDF = async (expenses, typeLabel, org) => {
+export const generateExpenseReportPDF = async (expenses = [], typeLabel = 'Clinic Expenses', org = {}, options = {}) => {
   let browser = null;
   let page = null;
   try {
-    const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(val || 0);
-    const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-GB') : '-';
-    
-    // Logo loading
-    const logoBase64 = org.branding?.logo ? await getBase64Image(org.branding.logo) : null;
-    const clinicName = org.branding?.clinicName || org.clinicName || org.name || 'Clinic';
-    const clinicAddress = formatAddress(org.address || org.location);
+    const safeExpenses = Array.isArray(expenses) ? expenses : [];
+    const safeOrg = org || {};
 
-    let rowsHtml = expenses.map((exp, idx) => {
+    const escapeHtml = (val) => {
+      if (val === null || val === undefined) return '';
+      return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    };
+
+    const formatCurrency = (val) => new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    }).format(Number(val) || 0);
+
+    const formatDate = (d) => {
+      if (!d) return '-';
+      const parsed = new Date(d);
+      return isNaN(parsed.getTime()) ? '-' : parsed.toLocaleDateString('en-GB');
+    };
+
+    const formatFilterLabel = () => {
+      const { filterType, startDate, endDate, month, year, search } = options || {};
+      const parts = [];
+      switch (filterType) {
+        case 'today': parts.push('Today'); break;
+        case 'yesterday': parts.push('Yesterday'); break;
+        case 'week': parts.push('This Week'); break;
+        case 'month': parts.push('This Month'); break;
+        case 'lastMonth': parts.push('Last Month'); break;
+        case 'specificMonth': parts.push(`Month ${month || '-'}/${year || '-'}`); break;
+        case 'year': parts.push(`Year ${year || new Date().getFullYear()}`); break;
+        case 'lastYear': parts.push(`Year ${year || (new Date().getFullYear() - 1)}`); break;
+        case 'specificYear': parts.push(`Year ${year || '-'}`); break;
+        case 'custom':
+          if (startDate || endDate) parts.push(`${startDate || '...'} to ${endDate || '...'}`);
+          else parts.push('Custom Range');
+          break;
+        default:
+          parts.push('All Time');
+          break;
+      }
+      if (search && String(search).trim()) {
+        parts.push(`Search: "${String(search).trim()}"`);
+      }
+      return parts.join(' | ');
+    };
+
+    // Logo & clinic metadata
+    const logoBase64 = safeOrg.branding?.logo ? await getBase64Image(safeOrg.branding.logo) : null;
+    const clinicName = safeOrg.branding?.clinicName || safeOrg.clinicName || safeOrg.name || 'Clinic';
+    const clinicAddress = formatAddress(safeOrg.address || safeOrg.location || safeOrg.clinicAddress || safeOrg.branding?.address);
+    const clinicPhone = safeOrg.phone || safeOrg.contactNumber || safeOrg.branding?.phone || '';
+    const clinicEmail = safeOrg.email || safeOrg.branding?.email || '';
+
+    const isUnified = String(typeLabel).toLowerCase().includes('unified') || safeExpenses.some(e => Boolean(e?.expenseType));
+
+    let totalQty = 0;
+    let totalGst = 0;
+    let totalExp = 0;
+    let paidTotal = 0;
+    let pendingTotal = 0;
+    const categoryTotals = {
+      'Equipment': 0,
+      'Consumer Products': 0,
+      'Lab Expenses': 0,
+      'More Expenses': 0
+    };
+
+    let rowsHtml = safeExpenses.map((exp, idx) => {
       const name = exp.expenseName || exp.equipmentName || exp.productName || exp.labName || 'Expense';
-      const detail = exp.brand ? `${exp.brand} ${exp.modelNumber || ''}`.trim() : (exp.category || exp.workType || '-');
-      const vendorName = exp.vendor || exp.labName || '-';
-      const date = exp.purchaseDate || exp.sentDate;
-      const unitCost = exp.unitPrice || exp.cost || 0;
-      const qty = exp.quantity || 1;
-      const gst = exp.gstAmount || 0;
-      const total = exp.totalAmount;
+      const detailParts = [];
+      if (exp.brand) {
+        detailParts.push(`${exp.brand} ${exp.modelNumber || ''}`.trim());
+      } else if (exp.treatmentType || exp.workType || exp.category) {
+        detailParts.push(exp.treatmentType || exp.workType || exp.category);
+      }
+      if (exp.patientName && !detailParts.includes(exp.patientName)) {
+        detailParts.push(`Pt: ${exp.patientName}`);
+      }
+      const detail = detailParts.filter(Boolean).join(' • ') || '-';
+
+      const vendorName = exp.vendor || exp.supplier || exp.labName || '-';
+      const date = exp.purchaseDate || exp.sentDate || exp.createdAt;
+      const qty = Number(exp.quantityPurchased ?? exp.quantity ?? 1) || 1;
+      const unitCost = Number(exp.unitPrice ?? exp.labCharges ?? exp.cost ?? 0) || 0;
+      const gst = Number(exp.gstAmount || 0) || 0;
+      const total = Number(exp.totalAmount ?? ((qty * unitCost) + gst)) || 0;
+      const status = exp.paymentStatus || 'Paid';
+
+      totalQty += qty;
+      totalGst += gst;
+      totalExp += total;
+      if (status === 'Paid') paidTotal += total;
+      else pendingTotal += total;
+
+      if (exp.expenseType && Object.prototype.hasOwnProperty.call(categoryTotals, exp.expenseType)) {
+        categoryTotals[exp.expenseType] += total;
+      }
+
+      const statusBg = status === 'Paid' ? '#dcfce7' : status === 'Partially Paid' ? '#fef3c7' : '#fee2e2';
+      const statusColor = status === 'Paid' ? '#166534' : status === 'Partially Paid' ? '#92400e' : '#991b1b';
 
       return `
-        <tr style="border-bottom: 1px solid #e5e7eb;">
-          <td style="padding: 10px 8px; text-align: center;">${idx + 1}</td>
-          <td style="padding: 10px 8px; font-weight: bold; color: #1f2937;">${name}</td>
-          <td style="padding: 10px 8px; color: #4b5563;">${detail}</td>
-          <td style="padding: 10px 8px; color: #4b5563;">${vendorName}</td>
-          <td style="padding: 10px 8px; text-align: center; color: #4b5563;">${formatDate(date)}</td>
-          <td style="padding: 10px 8px; text-align: right; color: #4b5563;">${formatCurrency(unitCost)}</td>
-          <td style="padding: 10px 8px; text-align: center; color: #4b5563;">${qty}</td>
-          <td style="padding: 10px 8px; text-align: right; color: #4b5563;">${formatCurrency(gst)}</td>
-          <td style="padding: 10px 8px; text-align: right; font-weight: bold; color: #111827;">${formatCurrency(total)}</td>
-          <td style="padding: 10px 8px; text-align: center;">
-            <span style="display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 10px; font-weight: bold; background-color: ${exp.paymentStatus === 'Paid' ? '#d1fae5' : exp.paymentStatus === 'Partially Paid' ? '#fef3c7' : '#fee2e2'}; color: ${exp.paymentStatus === 'Paid' ? '#065f46' : exp.paymentStatus === 'Partially Paid' ? '#d97706' : '#991b1b'}; text-transform: uppercase;">
-              ${exp.paymentStatus}
+        <tr>
+          <td class="col-center muted">${idx + 1}</td>
+          ${isUnified ? `<td><span class="type-pill">${escapeHtml(exp.expenseType || 'Expense')}</span></td>` : ''}
+          <td class="item-name">${escapeHtml(name)}</td>
+          <td class="muted">${escapeHtml(detail)}</td>
+          <td>${escapeHtml(vendorName)}</td>
+          <td class="col-center">${escapeHtml(formatDate(date))}</td>
+          <td class="col-right num">${escapeHtml(formatCurrency(unitCost))}</td>
+          <td class="col-center num">${qty}</td>
+          <td class="col-right num">${escapeHtml(formatCurrency(gst))}</td>
+          <td class="col-right num total-cell">${escapeHtml(formatCurrency(total))}</td>
+          <td class="col-center">
+            <span class="status-badge" style="background-color: ${statusBg}; color: ${statusColor};">
+              ${escapeHtml(status)}
             </span>
           </td>
         </tr>
       `;
     }).join('');
 
-    if (expenses.length === 0) {
-      rowsHtml = `<tr><td colspan="10" style="text-align: center; padding: 20px; color: #9ca3af; font-style: italic;">No expenses found.</td></tr>`;
+    const colSpan = isUnified ? 11 : 10;
+    if (safeExpenses.length === 0) {
+      rowsHtml = `<tr><td colspan="${colSpan}" class="empty-row">No expense records found for the selected filter criteria.</td></tr>`;
     }
 
-    const totalQty = expenses.reduce((acc, curr) => acc + (curr.quantity || 1), 0);
-    const totalGst = expenses.reduce((acc, curr) => acc + (curr.gstAmount || 0), 0);
-    const totalExp = expenses.reduce((acc, curr) => acc + (curr.totalAmount || 0), 0);
+    const categoryBreakdownHtml = isUnified ? `
+      <div class="category-grid">
+        <div class="cat-card">
+          <div class="cat-label">Equipment</div>
+          <div class="cat-val">${escapeHtml(formatCurrency(categoryTotals['Equipment']))}</div>
+        </div>
+        <div class="cat-card">
+          <div class="cat-label">Consumables</div>
+          <div class="cat-val">${escapeHtml(formatCurrency(categoryTotals['Consumer Products']))}</div>
+        </div>
+        <div class="cat-card">
+          <div class="cat-label">Lab Cases</div>
+          <div class="cat-val">${escapeHtml(formatCurrency(categoryTotals['Lab Expenses']))}</div>
+        </div>
+        <div class="cat-card">
+          <div class="cat-label">More Expenses</div>
+          <div class="cat-val">${escapeHtml(formatCurrency(categoryTotals['More Expenses']))}</div>
+        </div>
+      </div>
+    ` : '';
 
     const html = `
       <!DOCTYPE html>
@@ -3371,66 +3480,232 @@ export const generateExpenseReportPDF = async (expenses, typeLabel, org) => {
       <head>
         <meta charset="UTF-8">
         <style>
-          body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; margin: 0; padding: 20px; color: #374151; background: #ffffff; }
-          .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e5e7eb; padding-bottom: 15px; margin-bottom: 20px; }
-          .clinic-logo { height: 60px; max-width: 150px; object-fit: contain; }
-          .clinic-info { text-align: right; }
-          .clinic-name { font-size: 18px; font-weight: bold; color: #111827; margin: 0; text-transform: uppercase; }
-          .clinic-address { font-size: 11px; color: #6b7280; margin: 4px 0 0 0; max-width: 250px; line-height: 1.3; }
-          .report-title { font-size: 18px; font-weight: bold; color: #111827; text-transform: uppercase; margin-bottom: 5px; }
-          .report-meta { font-size: 11px; color: #6b7280; margin-bottom: 20px; }
-          table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 11px; }
-          th { background-color: #f9fafb; color: #374151; padding: 10px 8px; border-bottom: 2px solid #e5e7eb; font-weight: bold; text-align: left; text-transform: uppercase; font-size: 9px; letter-spacing: 0.5px; }
-          td { padding: 10px 8px; border-bottom: 1px solid #f3f4f6; }
-          .summary-card { float: right; width: 250px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; background-color: #f9fafb; margin-top: 10px; font-size: 12px; }
-          .summary-row { display: flex; justify-content: space-between; margin-bottom: 6px; }
-          .summary-row:last-child { margin-bottom: 0; padding-top: 6px; border-top: 1px dashed #d1d5db; font-weight: bold; color: #111827; }
+          * { box-sizing: border-box; }
+          body {
+            font-family: 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 18px 20px;
+            color: #1e293b;
+            background: #ffffff;
+            font-size: 11px;
+            line-height: 1.4;
+          }
+          .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px solid #1e293b;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+          }
+          .clinic-brand { display: flex; align-items: center; gap: 12px; }
+          .clinic-logo { height: 52px; max-width: 150px; object-fit: contain; }
+          .clinic-info { text-align: right; max-width: 300px; }
+          .clinic-name { font-size: 16px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase; letter-spacing: 0.3px; }
+          .clinic-sub { font-size: 10px; color: #475569; margin: 2px 0 0 0; }
+
+          .title-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid #4f46e5;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+          }
+          .report-title { font-size: 15px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.4px; margin: 0; }
+          .report-subtitle { font-size: 10px; color: #475569; margin-top: 2px; }
+          .report-meta { text-align: right; font-size: 10px; color: #475569; }
+          .report-meta strong { color: #0f172a; }
+
+          .category-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+            margin-bottom: 14px;
+          }
+          .cat-card {
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+            border-radius: 6px;
+            padding: 8px 10px;
+          }
+          .cat-label { font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; font-weight: 700; }
+          .cat-val { font-size: 12px; font-weight: 800; color: #0f172a; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            margin-bottom: 16px;
+            font-size: 10px;
+          }
+          thead { display: table-header-group; }
+          tr { page-break-inside: avoid; break-inside: avoid; }
+          th {
+            background-color: #0f172a;
+            color: #ffffff;
+            padding: 8px 6px;
+            font-weight: 700;
+            text-align: left;
+            text-transform: uppercase;
+            font-size: 8.5px;
+            letter-spacing: 0.4px;
+            border: 1px solid #0f172a;
+          }
+          td {
+            padding: 7px 6px;
+            border-bottom: 1px solid #e2e8f0;
+            border-left: 1px solid #f1f5f9;
+            border-right: 1px solid #f1f5f9;
+            vertical-align: middle;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+          }
+          tbody tr:nth-child(even) { background-color: #f8fafc; }
+          .col-center { text-align: center; }
+          .col-right { text-align: right; }
+          .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+          .item-name { font-weight: 700; color: #0f172a; }
+          .total-cell { font-weight: 700; color: #0f172a; }
+          .muted { color: #475569; }
+          .type-pill {
+            display: inline-block;
+            padding: 2px 5px;
+            border-radius: 4px;
+            background: #eef2ff;
+            color: #3730a3;
+            font-size: 8px;
+            font-weight: 700;
+            text-transform: uppercase;
+          }
+          .status-badge {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 9999px;
+            font-size: 8px;
+            font-weight: 700;
+            text-transform: uppercase;
+            white-space: nowrap;
+          }
+          .empty-row { text-align: center; padding: 24px; color: #64748b; font-style: italic; }
+
+          .summary-wrap {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 16px;
+            page-break-inside: avoid;
+            break-inside: avoid;
+            margin-top: 8px;
+          }
+          .summary-notes {
+            flex: 1;
+            font-size: 9.5px;
+            color: #64748b;
+            padding-top: 6px;
+          }
+          .summary-card {
+            width: 270px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 10px 14px;
+            background-color: #f8fafc;
+            font-size: 10.5px;
+          }
+          .summary-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 5px;
+            font-variant-numeric: tabular-nums;
+          }
+          .summary-row.paid { color: #166534; }
+          .summary-row.pending { color: #991b1b; }
+          .summary-row.grand {
+            margin-bottom: 0;
+            margin-top: 6px;
+            padding-top: 7px;
+            border-top: 1.5px solid #94a3b8;
+            font-size: 12px;
+            font-weight: 800;
+            color: #0f172a;
+          }
         </style>
       </head>
       <body>
         <div class="header">
-          <div>
-            ${logoBase64 ? `<img src="${logoBase64}" class="clinic-logo" />` : `<h2 style="margin:0; color:#3b82f6;">${clinicName}</h2>`}
+          <div class="clinic-brand">
+            ${logoBase64 ? `<img src="${logoBase64}" class="clinic-logo" />` : ''}
+            <div>
+              <div class="clinic-name">${escapeHtml(clinicName)}</div>
+              ${clinicAddress ? `<div class="clinic-sub">${escapeHtml(clinicAddress)}</div>` : ''}
+            </div>
           </div>
           <div class="clinic-info">
-            <div class="clinic-name">${clinicName}</div>
-            <div class="clinic-address">${clinicAddress}</div>
+            ${clinicPhone ? `<div class="clinic-sub">Phone: ${escapeHtml(clinicPhone)}</div>` : ''}
+            ${clinicEmail ? `<div class="clinic-sub">Email: ${escapeHtml(clinicEmail)}</div>` : ''}
           </div>
         </div>
-        <div class="report-title">${typeLabel} Report</div>
-        <div class="report-meta">Generated on: ${formatDate(new Date())}</div>
+
+        <div class="title-bar">
+          <div>
+            <h1 class="report-title">${escapeHtml(typeLabel)} Report</h1>
+            <div class="report-subtitle">Filter: ${escapeHtml(formatFilterLabel())} &bull; Total Entries: ${safeExpenses.length}</div>
+          </div>
+          <div class="report-meta">
+            <div>Generated On: <strong>${escapeHtml(formatDate(new Date()))}</strong></div>
+          </div>
+        </div>
+
+        ${categoryBreakdownHtml}
+
         <table>
           <thead>
             <tr>
-              <th style="width: 5%; text-align: center;">Sr.No</th>
-              <th style="width: 20%;">Item Name</th>
-              <th style="width: 15%;">Details</th>
-              <th style="width: 15%;">Vendor/Lab</th>
-              <th style="width: 10%; text-align: center;">Date</th>
-              <th style="width: 10%; text-align: right;">Unit Price</th>
+              <th style="width: ${isUnified ? '5%' : '5%'}; text-align: center;">#</th>
+              ${isUnified ? '<th style="width: 11%;">Category</th>' : ''}
+              <th style="width: ${isUnified ? '16%' : '19%'};">Item / Expense</th>
+              <th style="width: ${isUnified ? '13%' : '15%'};">Details</th>
+              <th style="width: ${isUnified ? '12%' : '14%'};">Vendor / Lab</th>
+              <th style="width: 9%; text-align: center;">Date</th>
+              <th style="width: 10%; text-align: right;">Unit Cost</th>
               <th style="width: 5%; text-align: center;">Qty</th>
-              <th style="width: 10%; text-align: right;">GST</th>
-              <th style="width: 10%; text-align: right;">Total</th>
-              <th style="width: 10%; text-align: center;">Status</th>
+              <th style="width: 8%; text-align: right;">GST</th>
+              <th style="width: ${isUnified ? '11%' : '12%'}; text-align: right;">Total</th>
+              <th style="width: ${isUnified ? '10%' : '11%'}; text-align: center;">Status</th>
             </tr>
           </thead>
           <tbody>
             ${rowsHtml}
           </tbody>
         </table>
-        <div style="width: 100%; display: flow-root;">
+
+        <div class="summary-wrap">
+          <div class="summary-notes">
+            This is a system-generated expense statement from ${escapeHtml(clinicName)}.
+          </div>
           <div class="summary-card">
             <div class="summary-row">
               <span>Total Quantity:</span>
               <span>${totalQty}</span>
             </div>
-            <div class="summary-row">
-              <span>Total GST:</span>
-              <span>${formatCurrency(totalGst)}</span>
+            <div class="summary-row paid">
+              <span>Paid Amount:</span>
+              <span>${escapeHtml(formatCurrency(paidTotal))}</span>
+            </div>
+            <div class="summary-row pending">
+              <span>Pending / Partial:</span>
+              <span>${escapeHtml(formatCurrency(pendingTotal))}</span>
             </div>
             <div class="summary-row">
+              <span>Total GST:</span>
+              <span>${escapeHtml(formatCurrency(totalGst))}</span>
+            </div>
+            <div class="summary-row grand">
               <span>Grand Total:</span>
-              <span>${formatCurrency(totalExp)}</span>
+              <span>${escapeHtml(formatCurrency(totalExp))}</span>
             </div>
           </div>
         </div>
@@ -3442,12 +3717,15 @@ export const generateExpenseReportPDF = async (expenses, typeLabel, org) => {
     page = await browser.newPage();
     await page.setViewport({ width: 794, height: 1123 });
     await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    const pdfBuffer = await page.pdf({
+    const pdfData = await page.pdf({
       format: 'A4',
       printBackground: true,
-      margin: { top: '10mm', right: '10mm', bottom: '10mm', left: '10mm' }
+      displayHeaderFooter: true,
+      headerTemplate: '<div></div>',
+      footerTemplate: '<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;"><span>Expense Report</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>',
+      margin: { top: '10mm', right: '10mm', bottom: '14mm', left: '10mm' }
     });
-    return pdfBuffer;
+    return Buffer.isBuffer(pdfData) ? pdfData : Buffer.from(pdfData);
   } catch (err) {
     console.error("PDF generation failed in generateExpenseReportPDF:", err);
     throw err;

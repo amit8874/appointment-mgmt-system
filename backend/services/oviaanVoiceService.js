@@ -1,6 +1,12 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 import { oviaanToolDeclarations, executeOviaanTool, getTodayISTDate } from './oviaanTools.js';
 import { filterDeclarationsForTier } from './oviaanPlanService.js';
+import {
+  getOrderedGeminiCandidateKeys,
+  isGeminiFailoverError,
+  markGeminiKeyFailed,
+  markGeminiKeyHealthy,
+} from '../utils/geminiKeyPool.js';
 
 const getPlanAccessPromptBlock = (aiStatus) => {
   const tier = aiStatus?.capabilityTier || 'ai_basic';
@@ -118,21 +124,36 @@ STRICT CLINICAL SAFETY WORKFLOW (DRAFT -> READ-BACK -> CONFIRM -> SAVE):
 export const createOviaanLiveSession = async ({ user, organizationId, clinicName, emitToClient, io = null, aiStatus = null }) => {
   const capabilityTier = aiStatus?.capabilityTier || 'ai_basic';
   const allowedDeclarations = filterDeclarationsForTier(oviaanToolDeclarations, capabilityTier);
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in backend/.env');
+  const initialCandidates = getOrderedGeminiCandidateKeys();
+  if (initialCandidates.length === 0) {
+    throw new Error('GEMINI_API_KEY / GEMINI_API_KEYS is not configured in backend/.env');
   }
 
   const model = process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live';
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { apiVersion: 'v1beta' },
-  });
 
   const sessionState = {
     pendingDraft: null,
     activePatient: null,
+    recentTurns: [],
     closed: false,
+    manuallyClosed: false,
+    reconnecting: false,
+    activeKey: null,
+    activeKeyLabel: null,
+  };
+
+  const pushRecentTurn = (role, text) => {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const last = sessionState.recentTurns[sessionState.recentTurns.length - 1];
+    if (last && last.role === role) {
+      last.text = `${last.text} ${clean}`.trim().slice(-400);
+    } else {
+      sessionState.recentTurns.push({ role, text: clean.slice(0, 400) });
+      if (sessionState.recentTurns.length > 8) {
+        sessionState.recentTurns.shift();
+      }
+    }
   };
 
   const doctorName =
@@ -140,160 +161,317 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
     [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() ||
     'Doctor';
 
-  const config = {
-    responseModalities: [Modality.AUDIO],
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-    systemInstruction: {
-      parts: [
-        {
-          text: buildSystemInstruction({
-            doctorName,
-            clinicName,
-            role: user?.role,
-            aiStatus,
-          }),
-        },
-      ],
-    },
-    tools: [{ functionDeclarations: allowedDeclarations }],
-  };
+  const buildLiveConfig = (isResume = false) => {
+    let instructionText = buildSystemInstruction({
+      doctorName,
+      clinicName,
+      role: user?.role,
+      aiStatus,
+    });
 
-  if (process.env.GEMINI_VOICE_NAME) {
-    config.speechConfig = {
-      voiceConfig: {
-        prebuiltVoiceConfig: {
-          voiceName: process.env.GEMINI_VOICE_NAME,
-        },
+    if (isResume) {
+      const resumeParts = [];
+      if (sessionState.activePatient) {
+        resumeParts.push(`Active patient in context: ${JSON.stringify(sessionState.activePatient)}`);
+      }
+      if (sessionState.pendingDraft) {
+        resumeParts.push(`Pending draft awaiting confirmation: ${JSON.stringify(sessionState.pendingDraft)}`);
+      }
+      if (sessionState.recentTurns.length > 0) {
+        const transcriptSummary = sessionState.recentTurns
+          .map((t) => `${t.role === 'user' ? 'Doctor' : 'Oviaan'}: ${t.text}`)
+          .join('\n');
+        resumeParts.push(`Recent conversation:\n${transcriptSummary}`);
+      }
+      if (resumeParts.length > 0) {
+        instructionText += `\n\n[SEAMLESS SESSION RESUME - DO NOT RE-GREET OR REPEAT INTRO]\nContinue helping the doctor naturally from the prior state:\n${resumeParts.join('\n')}`;
+      }
+    }
+
+    const config = {
+      responseModalities: [Modality.AUDIO],
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      systemInstruction: {
+        parts: [{ text: instructionText }],
       },
+      tools: [{ functionDeclarations: allowedDeclarations }],
     };
-  }
+
+    if (process.env.GEMINI_VOICE_NAME) {
+      config.speechConfig = {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: process.env.GEMINI_VOICE_NAME,
+          },
+        },
+      };
+    }
+
+    return config;
+  };
 
   let session = null;
 
-  session = await ai.live.connect({
-    model,
-    config,
-    callbacks: {
-      onopen: () => {
-        emitToClient('oviaan:status', { state: 'connected', model });
-      },
-      onmessage: async (message) => {
-        if (sessionState.closed) return;
+  const connectWithCandidate = async ({ key, label }, { isResume = false } = {}) => {
+    const ai = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
 
-        try {
-          const content = message.serverContent;
-          if (content) {
-            if (content.interrupted) {
-              emitToClient('oviaan:interrupted', {});
-            }
+    return await new Promise((resolve, reject) => {
+      let opened = false;
+      let settled = false;
+      let localSession = null;
 
-            if (content.modelTurn?.parts?.length) {
-              for (const part of content.modelTurn.parts) {
-                if (part.inlineData?.data) {
-                  emitToClient('oviaan:audio_out', {
-                    data: part.inlineData.data,
-                    mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
-                  });
-                }
-              }
-            }
-
-            if (content.inputTranscription?.text) {
-              emitToClient('oviaan:transcript', {
-                role: 'user',
-                text: content.inputTranscription.text,
-              });
-            }
-
-            if (content.outputTranscription?.text) {
-              emitToClient('oviaan:transcript', {
-                role: 'assistant',
-                text: content.outputTranscription.text,
-              });
-            }
-
-            if (content.turnComplete) {
-              emitToClient('oviaan:turn_complete', {});
-            }
-          }
-
-          if (message.toolCall?.functionCalls?.length) {
-            const functionResponses = [];
-
-            for (const call of message.toolCall.functionCalls) {
-              emitToClient('oviaan:tool_status', {
-                name: call.name,
-                status: 'running',
-              });
-
-              let result;
-              try {
-                result = await executeOviaanTool({
-                  name: call.name,
-                  args: call.args || {},
-                  context: {
-                    organizationId,
-                    user,
-                    sessionState,
-                    emitToClient,
-                    io,
-                    aiCapabilityTier: capabilityTier,
-                  },
-                });
-              } catch (toolErr) {
-                console.error(`[OviaanVoice] Tool ${call.name} failed:`, toolErr);
-                result = { error: toolErr.message || 'Tool execution failed' };
-              }
-
-              emitToClient('oviaan:tool_status', {
-                name: call.name,
-                status: result?.error ? 'error' : 'done',
-              });
-
-              functionResponses.push({
-                id: call.id,
-                name: call.name,
-                response: { result },
-              });
-            }
-
-            if (!sessionState.closed && session) {
-              session.sendToolResponse({ functionResponses });
-            }
-          }
-        } catch (err) {
-          console.error('[OviaanVoice] Error handling Gemini message:', err);
-          emitToClient('oviaan:error', { message: err.message || 'Voice processing error' });
+      const handshakeTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { localSession?.close(); } catch {}
+          reject(new Error(`Connection timeout using ${label}`));
         }
-      },
-      onerror: (err) => {
-        console.error('[OviaanVoice] Live session error:', err?.message || err);
-        emitToClient('oviaan:error', {
-          message: err?.message || 'Oviaan voice connection error',
-        });
-      },
-      onclose: (event) => {
+      }, 15000);
+
+      const tryResolve = () => {
+        if (opened && localSession && !settled) {
+          settled = true;
+          clearTimeout(handshakeTimer);
+          resolve(localSession);
+        }
+      };
+
+      const failHandshake = (err) => {
+        clearTimeout(handshakeTimer);
+        if (!settled) {
+          settled = true;
+          try { localSession?.close(); } catch {}
+          reject(err instanceof Error ? err : new Error(String(err || 'Connection failed')));
+        }
+      };
+
+      const handlePostOpenDisconnect = async (errOrEvent, kind) => {
+        if (sessionState.closed || sessionState.manuallyClosed || sessionState.reconnecting) return;
+        if (session !== localSession) return;
+
+        const reasonText = errOrEvent?.reason || errOrEvent?.message || '';
+        const shouldFailover = isGeminiFailoverError(errOrEvent);
+
+        if (shouldFailover) {
+          console.warn(`[OviaanVoice] ${label} hit ${kind} failover error mid-session: ${reasonText}`);
+          markGeminiKeyFailed(key, reasonText || `Mid-session ${kind}`);
+
+          const remaining = getOrderedGeminiCandidateKeys(new Set([key]));
+          if (remaining.length > 0) {
+            sessionState.reconnecting = true;
+            session = null;
+            try { localSession?.close(); } catch {}
+            try {
+              const nextConnected = await connectWithFailover(new Set([key]), { isResume: true });
+              session = nextConnected;
+              sessionState.reconnecting = false;
+              return;
+            } catch (failoverErr) {
+              sessionState.reconnecting = false;
+              sessionState.closed = true;
+              emitToClient('oviaan:error', {
+                message: failoverErr?.message || 'All Gemini API keys exhausted',
+              });
+              emitToClient('oviaan:status', {
+                state: 'closed',
+                reason: failoverErr?.message || 'All Gemini API keys exhausted',
+              });
+              return;
+            }
+          }
+        }
+
         sessionState.closed = true;
+        if (kind === 'error') {
+          emitToClient('oviaan:error', {
+            message: reasonText || 'Oviaan voice connection error',
+          });
+        }
         emitToClient('oviaan:status', {
           state: 'closed',
-          reason: event?.reason || 'Session closed',
+          reason: reasonText || 'Session closed',
         });
-      },
-    },
-  });
+      };
+
+      ai.live
+        .connect({
+          model,
+          config: buildLiveConfig(isResume),
+          callbacks: {
+            onopen: () => {
+              clearTimeout(handshakeTimer);
+              opened = true;
+              markGeminiKeyHealthy(key);
+              sessionState.activeKey = key;
+              sessionState.activeKeyLabel = label;
+              emitToClient('oviaan:status', { state: 'connected', model });
+              tryResolve();
+            },
+            onmessage: async (message) => {
+              if (sessionState.closed || session !== localSession) return;
+
+              try {
+                const content = message.serverContent;
+                if (content) {
+                  if (content.interrupted) {
+                    emitToClient('oviaan:interrupted', {});
+                  }
+
+                  if (content.modelTurn?.parts?.length) {
+                    for (const part of content.modelTurn.parts) {
+                      if (part.inlineData?.data) {
+                        emitToClient('oviaan:audio_out', {
+                          data: part.inlineData.data,
+                          mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
+                        });
+                      }
+                    }
+                  }
+
+                  if (content.inputTranscription?.text) {
+                    pushRecentTurn('user', content.inputTranscription.text);
+                    emitToClient('oviaan:transcript', {
+                      role: 'user',
+                      text: content.inputTranscription.text,
+                    });
+                  }
+
+                  if (content.outputTranscription?.text) {
+                    pushRecentTurn('assistant', content.outputTranscription.text);
+                    emitToClient('oviaan:transcript', {
+                      role: 'assistant',
+                      text: content.outputTranscription.text,
+                    });
+                  }
+
+                  if (content.turnComplete) {
+                    emitToClient('oviaan:turn_complete', {});
+                  }
+                }
+
+                if (message.toolCall?.functionCalls?.length) {
+                  const functionResponses = [];
+
+                  for (const call of message.toolCall.functionCalls) {
+                    emitToClient('oviaan:tool_status', {
+                      name: call.name,
+                      status: 'running',
+                    });
+
+                    let result;
+                    try {
+                      result = await executeOviaanTool({
+                        name: call.name,
+                        args: call.args || {},
+                        context: {
+                          organizationId,
+                          user,
+                          sessionState,
+                          emitToClient,
+                          io,
+                          aiCapabilityTier: capabilityTier,
+                        },
+                      });
+                    } catch (toolErr) {
+                      console.error(`[OviaanVoice] Tool ${call.name} failed:`, toolErr);
+                      result = { error: toolErr.message || 'Tool execution failed' };
+                    }
+
+                    emitToClient('oviaan:tool_status', {
+                      name: call.name,
+                      status: result?.error ? 'error' : 'done',
+                    });
+
+                    functionResponses.push({
+                      id: call.id,
+                      name: call.name,
+                      response: { result },
+                    });
+                  }
+
+                  if (!sessionState.closed && localSession && session === localSession) {
+                    localSession.sendToolResponse({ functionResponses });
+                  }
+                }
+              } catch (err) {
+                console.error('[OviaanVoice] Error handling Gemini message:', err);
+                emitToClient('oviaan:error', { message: err.message || 'Voice processing error' });
+              }
+            },
+            onerror: (err) => {
+              console.error(`[OviaanVoice] Live session error (${label}):`, err?.message || err);
+              if (!opened) {
+                failHandshake(err);
+                return;
+              }
+              handlePostOpenDisconnect(err, 'error');
+            },
+            onclose: (event) => {
+              if (!opened) {
+                const closeErr = new Error(event?.reason || `WebSocket closed before open (code ${event?.code || 'unknown'})`);
+                closeErr.code = event?.code;
+                closeErr.reason = event?.reason;
+                failHandshake(closeErr);
+                return;
+              }
+              handlePostOpenDisconnect(event, 'close');
+            },
+          },
+        })
+        .then((connectedSession) => {
+          localSession = connectedSession;
+          tryResolve();
+        })
+        .catch(failHandshake);
+    });
+  };
+
+  const connectWithFailover = async (excludeKeys = new Set(), { isResume = false } = {}) => {
+    const candidates = getOrderedGeminiCandidateKeys(excludeKeys);
+    if (candidates.length === 0) {
+      throw new Error('No Gemini API keys available');
+    }
+
+    let lastError = null;
+    for (const candidate of candidates) {
+      try {
+        console.log(`[OviaanVoice] Connecting Gemini Live (${model}) using ${candidate.label}...`);
+        const connectedSession = await connectWithCandidate(candidate, { isResume });
+        console.log(`[OviaanVoice] Connected successfully using ${candidate.label}`);
+        return connectedSession;
+      } catch (err) {
+        lastError = err;
+        const msg = err?.reason || err?.message || String(err);
+        console.warn(`[OviaanVoice] ${candidate.label} failed: ${msg}`);
+
+        if (isGeminiFailoverError(err) || candidates.length > 1) {
+          markGeminiKeyFailed(candidate.key, msg);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw lastError || new Error('All configured Gemini API keys failed or exhausted quota.');
+  };
+
+  session = await connectWithFailover();
 
   return {
     sessionState,
     greet: () => {
-      if (sessionState.closed || !session) return;
+      if (sessionState.closed || sessionState.reconnecting || !session) return;
       session.sendClientContent({
         turns: 'Doctor just opened Oviaan and said "Hey Oviaan". Greet them warmly as instructed.',
         turnComplete: true,
       });
     },
     sendAudioChunk: (base64Pcm) => {
-      if (sessionState.closed || !session || !base64Pcm) return;
+      if (sessionState.closed || sessionState.reconnecting || !session || !base64Pcm) return;
       session.sendRealtimeInput({
         audio: {
           data: base64Pcm,
@@ -302,11 +480,12 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
       });
     },
     sendAudioStreamEnd: () => {
-      if (sessionState.closed || !session) return;
+      if (sessionState.closed || sessionState.reconnecting || !session) return;
       session.sendRealtimeInput({ audioStreamEnd: true });
     },
     sendText: (text) => {
-      if (sessionState.closed || !session || !text) return;
+      if (sessionState.closed || sessionState.reconnecting || !session || !text) return;
+      pushRecentTurn('user', text);
       session.sendRealtimeInput({ text });
     },
     confirmPendingDraftFromUI: async () => {
@@ -329,7 +508,7 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
         context: { organizationId, user, sessionState, emitToClient, io, aiCapabilityTier: capabilityTier },
       });
 
-      if (!sessionState.closed && session) {
+      if (!sessionState.closed && !sessionState.reconnecting && session) {
         session.sendClientContent({
           turns: `The doctor confirmed the ${draft.type} on screen. Result: ${JSON.stringify(result)}. Acknowledge briefly in 1 short sentence.`,
           turnComplete: true,
@@ -343,7 +522,7 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
         args: {},
         context: { organizationId, user, sessionState, emitToClient },
       });
-      if (!sessionState.closed && session) {
+      if (!sessionState.closed && !sessionState.reconnecting && session) {
         session.sendClientContent({
           turns: 'The doctor cancelled the pending draft on screen. Acknowledge briefly.',
           turnComplete: true,
@@ -352,7 +531,8 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
       return result;
     },
     close: () => {
-      if (sessionState.closed) return;
+      if (sessionState.closed && sessionState.manuallyClosed) return;
+      sessionState.manuallyClosed = true;
       sessionState.closed = true;
       try {
         session?.close();

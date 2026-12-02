@@ -4,6 +4,7 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
 import { billingApi, dentistApi } from '../../../services/api';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import { createPortal } from 'react-dom';
 import { STANDARD_DENTAL_PROCEDURES } from './dentalUtils';
 
@@ -39,6 +40,8 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
     }
   });
   const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
   const [overallDiscount, setOverallDiscount] = useState(0);
   const [discountType, setDiscountType] = useState('percentage'); // 'percentage' or 'fixed'
   const [taxRate, setTaxRate] = useState(0);
@@ -286,15 +289,20 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
       transactionId: transactionId.trim() || null,
       billType: 'Dental',
       status,
+      ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {}),
       installments: (() => {
+        if (paid <= 0) return [];
         const instList = [];
         const baseRcpt = `RCPT-${String(Date.now()).slice(-4)}`;
+        let remainingToAllocate = Math.round(paid * 100) / 100;
         items.forEach((it, idx) => {
+          if (remainingToAllocate <= 0) return;
           const itPaid = parseFloat(it.paidAmount) || 0;
           if (itPaid > 0) {
+            const alloc = Math.min(itPaid, remainingToAllocate);
             instList.push({
               date: billDate ? new Date(billDate) : new Date(),
-              amount: itPaid,
+              amount: Math.round(alloc * 100) / 100,
               paymentMethod: it.paymentMode || paymentMode || 'UPI',
               procedureName: it.description || 'Procedure',
               transactionId: transactionId.trim() || '',
@@ -303,8 +311,24 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                 ? `Full payment for ${it.description || 'Procedure'}` 
                 : `Part payment for ${it.description || 'Procedure'} (Pending: ₹${it.dueAmount})`
             });
+            remainingToAllocate = Math.round((remainingToAllocate - alloc) * 100) / 100;
           }
         });
+        if (remainingToAllocate > 0) {
+          if (instList.length > 0) {
+            instList[instList.length - 1].amount = Math.round((instList[instList.length - 1].amount + remainingToAllocate) * 100) / 100;
+          } else {
+            instList.push({
+              date: billDate ? new Date(billDate) : new Date(),
+              amount: remainingToAllocate,
+              paymentMethod: paymentMode || 'UPI',
+              procedureName: items[0]?.description || 'Procedure',
+              transactionId: transactionId.trim() || '',
+              receiptNumber: baseRcpt,
+              notes: 'Payment'
+            });
+          }
+        }
         return instList;
       })(),
       items: items.map(item => {
@@ -453,6 +477,15 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
               />
             </div>
           </div>
+
+          {allowCustomBillNumbers && (
+            <CustomBillNumberInputs
+              billId={customNumbers.billId}
+              invoiceNumber={customNumbers.invoiceNumber}
+              receiptNumber={customNumbers.receiptNumber}
+              onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+            />
+          )}
 
           {/* Items / Procedures List */}
           <div className="space-y-3">

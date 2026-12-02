@@ -5,8 +5,11 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'react-toastify';
-import * as XLSX from 'xlsx';
 import { expenseApi } from '../../../services/api';
+import {
+  exportUnifiedExpensesExcel,
+  downloadExpensePdfResponse
+} from '../../../utils/expenseExport';
 
 const ExpenseReports = () => {
   const [expenses, setExpenses] = useState([]);
@@ -60,65 +63,13 @@ const ExpenseReports = () => {
       toast.warning('No report data available to export.');
       return;
     }
-
-    const workbook = XLSX.utils.book_new();
-
-    // 1. Summary Sheet
-    const summaryData = [
-      { 'Expense Category': 'Dental Equipment Expenses', 'Total Amount (INR)': summary.equipmentTotal },
-      { 'Expense Category': 'Dental Consumer Product Expenses', 'Total Amount (INR)': summary.consumerTotal },
-      { 'Expense Category': 'Dental Lab Expenses', 'Total Amount (INR)': summary.labTotal },
-      { 'Expense Category': 'More Expenses', 'Total Amount (INR)': summary.otherTotal },
-      { 'Expense Category': 'Grand Total', 'Total Amount (INR)': summary.grandTotal }
-    ];
-    const summarySheet = XLSX.utils.json_to_sheet(summaryData);
-    XLSX.utils.book_append_sheet(workbook, summarySheet, 'Summary');
-
-    // Helper to map category items
-    const formatItemsForSheet = (list) => list.map((e, idx) => ({
-      'S.No': idx + 1,
-      'Name / Detail': e.equipmentName || e.productName || e.labName || 'Expense',
-      'Detail': e.brand ? `${e.brand} ${e.modelNumber || ''}`.trim() : (e.category || e.treatmentType || e.workType || '-'),
-      'Vendor / Supplier / Lab': e.vendor || e.supplier || e.labName || '-',
-      'Quantity': e.quantity || 1,
-      'Unit Price (INR)': e.unitPrice || e.cost || 0,
-      'GST Amount (INR)': e.gstAmount || 0,
-      'Total Amount (INR)': e.totalAmount,
-      'Payment Status': e.paymentStatus,
-      'Transaction Date': e.purchaseDate ? new Date(e.purchaseDate).toLocaleDateString() : e.sentDate ? new Date(e.sentDate).toLocaleDateString() : new Date(e.createdAt).toLocaleDateString()
-    }));
-
-    // 2. Equipment sheet
-    const eqList = expenses.filter(e => e.expenseType === 'Equipment');
-    if (eqList.length > 0) {
-      const eqSheet = XLSX.utils.json_to_sheet(formatItemsForSheet(eqList));
-      XLSX.utils.book_append_sheet(workbook, eqSheet, 'Equipment');
+    try {
+      exportUnifiedExpensesExcel({ expenses, summary });
+      toast.success('Multi-sheet Excel report exported successfully!');
+    } catch (error) {
+      console.error('Error exporting Excel:', error);
+      toast.error('Failed to export Excel report.');
     }
-
-    // 3. Consumer Products sheet
-    const consList = expenses.filter(e => e.expenseType === 'Consumer Products');
-    if (consList.length > 0) {
-      const consSheet = XLSX.utils.json_to_sheet(formatItemsForSheet(consList));
-      XLSX.utils.book_append_sheet(workbook, consSheet, 'Consumables');
-    }
-
-    // 4. Lab Expenses sheet
-    const labList = expenses.filter(e => e.expenseType === 'Lab Expenses');
-    if (labList.length > 0) {
-      const labSheet = XLSX.utils.json_to_sheet(formatItemsForSheet(labList));
-      XLSX.utils.book_append_sheet(workbook, labSheet, 'Lab Expenses');
-    }
-
-    // 5. More Expenses sheet
-    const otherList = expenses.filter(e => e.expenseType === 'More Expenses');
-    if (otherList.length > 0) {
-      const otherSheet = XLSX.utils.json_to_sheet(formatItemsForSheet(otherList));
-      XLSX.utils.book_append_sheet(workbook, otherSheet, 'More Expenses');
-    }
-
-    const dateStr = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(workbook, `Unified_Expense_Reports_${dateStr}.xlsx`);
-    toast.success('Multi-sheet Excel report exported successfully!');
   };
 
   // PDF Export via backend Puppeteer
@@ -131,18 +82,11 @@ const ExpenseReports = () => {
       };
       toast.info('Generating Unified PDF Report...');
       const response = await expenseApi.downloadUnifiedPdf(params);
-      const blob = new Blob([response.data], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `Unified_Expense_Reports_${Date.now()}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode.removeChild(link);
+      await downloadExpensePdfResponse(response, 'Unified_Expense_Reports');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
-      toast.error('Failed to generate unified PDF report.');
+      toast.error(error?.message || 'Failed to generate unified PDF report.');
     }
   };
 
@@ -203,6 +147,7 @@ const ExpenseReports = () => {
             onChange={(e) => setFilterType(e.target.value)}
             className="px-3 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200 outline-none bg-slate-50/50 dark:bg-gray-900/50"
           >
+            <option value="all">All Time</option>
             <option value="today">Today</option>
             <option value="yesterday">Yesterday</option>
             <option value="week">This Week</option>
@@ -333,10 +278,12 @@ const ExpenseReports = () => {
                 ))
               ) : expenses.length > 0 ? (
                 expenses.map((exp, idx) => {
-                  const name = exp.equipmentName || exp.productName || exp.labName || 'Expense';
-                  const detail = exp.brand ? `${exp.brand} ${exp.modelNumber || ''}`.trim() : (exp.category || exp.treatmentType || exp.workType || '-');
+                  const name = exp.expenseName || exp.equipmentName || exp.productName || exp.labName || 'Expense';
+                  const detail = exp.brand ? `${exp.brand} ${exp.modelNumber || ''}`.trim() : (exp.treatmentType || exp.workType || exp.category || '-');
                   const vendorName = exp.vendor || exp.supplier || exp.labName || '-';
                   const date = exp.purchaseDate || exp.sentDate || exp.createdAt;
+                  const qty = exp.quantityPurchased ?? exp.quantity ?? 1;
+                  const totalAmt = Number(exp.totalAmount || 0);
 
                   return (
                     <tr key={exp._id} className="hover:bg-slate-50/50 dark:hover:bg-gray-700/30 transition-colors">
@@ -358,8 +305,8 @@ const ExpenseReports = () => {
                       <td className="p-4 font-medium text-slate-500">{detail}</td>
                       <td className="p-4 font-medium">{vendorName}</td>
                       <td className="p-4 font-semibold text-slate-500">{date ? new Date(date).toLocaleDateString('en-GB') : '-'}</td>
-                      <td className="p-4 font-bold text-center">{exp.quantity || 1}</td>
-                      <td className="p-4 font-extrabold text-right text-slate-800 dark:text-white">₹{exp.totalAmount.toLocaleString('en-IN')}</td>
+                      <td className="p-4 font-bold text-center">{qty}</td>
+                      <td className="p-4 font-extrabold text-right text-slate-800 dark:text-white">₹{totalAmt.toLocaleString('en-IN')}</td>
                       <td className="p-4 text-center">
                         <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider ${
                           exp.paymentStatus === 'Paid'

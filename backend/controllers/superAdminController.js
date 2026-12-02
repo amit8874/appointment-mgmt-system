@@ -2059,5 +2059,60 @@ export const toggleDoctorBookingVisibility = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Grant or revoke clinic permission to edit Bill No., Invoice No., and Receipt No.
+ * @route   PATCH /api/superadmin/organizations/:id/billing-access
+ * @access  Super Admin
+ */
+export const updateOrganizationBillingAccess = async (req, res) => {
+  try {
+    const { allowCustomBillNumbers } = req.body;
+    const organization = await Organization.findById(req.params.id);
+    if (!organization) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    const enabled = typeof allowCustomBillNumbers === 'boolean'
+      ? allowCustomBillNumbers
+      : !Boolean(organization.features?.allowCustomBillNumbers);
+
+    organization.features = {
+      ...(organization.features?.toObject ? organization.features.toObject() : (organization.features || {})),
+      allowCustomBillNumbers: enabled,
+    };
+    await organization.save();
+
+    // Sync child branches when toggling a parent clinic so branch receptionists inherit consistently
+    await Organization.updateMany(
+      { parentOrganizationId: organization._id },
+      { $set: { 'features.allowCustomBillNumbers': enabled } }
+    );
+
+    await AuditLog.create({
+      adminId: req.user.id,
+      action: 'SUPERADMIN_BILLING_NUMBER_ACCESS_UPDATE',
+      targetType: 'Organization',
+      targetId: organization._id,
+      details: {
+        organizationName: organization.name,
+        allowCustomBillNumbers: enabled,
+      },
+      ipAddress: req.ip,
+    }).catch(e => console.error('Audit log failed:', e.message));
+
+    res.json({
+      success: true,
+      allowCustomBillNumbers: enabled,
+      organization,
+      message: enabled
+        ? `Editable Bill/Invoice/Receipt No. access GRANTED to ${organization.name}.`
+        : `Editable Bill/Invoice/Receipt No. access REVOKED from ${organization.name}.`,
+    });
+  } catch (error) {
+    console.error('Update billing access error:', error);
+    res.status(500).json({ message: error.message || 'Failed to update billing number access' });
+  }
+};
+
 
 

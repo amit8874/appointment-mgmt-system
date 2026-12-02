@@ -3,6 +3,7 @@ import { X, Plus, Minus, Trash2, Download, Printer, Phone, Loader2, Search } fro
 import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
 import api, { billingApi, centralDoctorApi, medicineApi } from '../../../services/api';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 
 const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onComplete, onPrint, onDownload, onWhatsApp }) => {
   const { user } = useAuth();
@@ -11,6 +12,8 @@ const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onCom
   const [doctors, setDoctors] = useState([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(Boolean(isOpen));
+  const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
   const [items, setItems] = useState([
     { description: '', qty: 1, price: 0, subtotal: 0 }
   ]);
@@ -286,7 +289,8 @@ const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onCom
         notes: notes || 'Pharmacy Invoice',
         paidAmount: parseFloat(amountPaid) || 0,
         dueAmount: calculateDue(),
-        date: date
+        date: date,
+        ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {})
       };
 
       // Create invoice
@@ -393,6 +397,15 @@ const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onCom
               )}
             </div>
           </div>
+
+          {allowCustomBillNumbers && (
+            <CustomBillNumberInputs
+              billId={customNumbers.billId}
+              invoiceNumber={customNumbers.invoiceNumber}
+              receiptNumber={customNumbers.receiptNumber}
+              onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+            />
+          )}
 
           {/* Grid Layout: Medicines List (Left) & Summary/Checkout (Right) */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

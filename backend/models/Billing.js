@@ -201,14 +201,21 @@ const billingSchema = new mongoose.Schema({
 
 // Auto recalculate paidAmount, dueAmount, and status on save when installments are present
 billingSchema.pre('save', function (next) {
+  if (this.status === 'Cancelled' || this.status === 'Dead') {
+    return next();
+  }
   if (this.installments && this.installments.length > 0) {
-    this.paidAmount = this.installments.reduce((sum, inst) => sum + (inst.amount || 0), 0);
-    this.dueAmount = Math.max(0, (this.amount || this.grandTotal || 0) - this.paidAmount);
+    const r = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
+    const totalAmount = r(this.amount || this.grandTotal || 0);
+    this.paidAmount = r(this.installments.reduce((sum, inst) => sum + (Number(inst.amount) || 0), 0));
+    this.dueAmount = r(Math.max(0, totalAmount - this.paidAmount));
     
-    if (this.dueAmount === 0) {
+    if (this.dueAmount === 0 && (totalAmount > 0 || this.paidAmount > 0)) {
       this.status = 'Paid';
     } else if (this.paidAmount > 0) {
       this.status = 'Due';
+    } else {
+      this.status = 'Pending';
     }
   }
   next();

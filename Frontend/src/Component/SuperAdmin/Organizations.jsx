@@ -212,6 +212,36 @@ const Organizations = () => {
     }
   };
 
+  const handleToggleBillingAccess = async (e, org) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    const currentlyAllowed = Boolean(org.features?.allowCustomBillNumbers);
+    const nextAllowed = !currentlyAllowed;
+    const confirmMsg = nextAllowed
+      ? `Grant permission to "${org.name}" to edit & save custom Bill No., Invoice No., and Receipt No.?\n\nUse this if the clinic needs to recreate a deleted bill with its old Bill/Receipt numbers.`
+      : `Revoke custom Bill No., Invoice No., and Receipt No. editing access from "${org.name}"?\n\nAlready saved bills will stay intact, and staff will no longer be able to edit Bill/Invoice/Receipt numbers.`;
+
+    if (!window.confirm(confirmMsg)) {
+      return;
+    }
+
+    try {
+      setProcessingId(org._id);
+      const res = await superAdminApi.updateOrganizationBillingAccess(org._id, nextAllowed);
+      setOrganizations(prev =>
+        prev.map(item =>
+          item._id === org._id
+            ? { ...item, features: { ...(item.features || {}), allowCustomBillNumbers: nextAllowed } }
+            : item
+        )
+      );
+      alert(res?.message || (nextAllowed ? 'Bill ID editing enabled.' : 'Bill ID editing revoked.'));
+    } catch (err) {
+      alert('Failed to update bill editing access: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const getUpgradeSummary = () => {
     let start = new Date();
     if (startDateOption === 'current_end') {
@@ -721,6 +751,24 @@ const Organizations = () => {
                               Block AI
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleBillingAccess(e, org)}
+                            disabled={isProcessing}
+                            className={`inline-flex items-center px-2.5 py-1.5 rounded-lg transition text-xs font-bold border disabled:opacity-50 ${
+                              org.features?.allowCustomBillNumbers
+                                ? 'bg-teal-50 text-teal-800 border-teal-300 hover:bg-teal-100'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                            title={
+                              org.features?.allowCustomBillNumbers
+                                ? 'Bill/Invoice/Receipt No. editing is ON for this clinic. Click to REVOKE access.'
+                                : 'Grant this clinic permission to edit Bill No., Invoice No., and Receipt No.'
+                            }
+                          >
+                            {org.features?.allowCustomBillNumbers ? 'Bill ID Edit: ON' : 'Allow Bill Edit'}
+                          </button>
 
                           <button
                             type="button"

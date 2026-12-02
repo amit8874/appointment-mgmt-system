@@ -6,8 +6,11 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
-import * as XLSX from 'xlsx';
 import { expenseApi, commonApi } from '../../../services/api';
+import {
+  exportLabExpensesExcel,
+  downloadExpensePdfResponse
+} from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
 
 const DentalLabExpenses = () => {
@@ -257,40 +260,33 @@ const DentalLabExpenses = () => {
     }
   };
 
-  // Export to Excel
-  const handleExportExcel = () => {
-    if (expenses.length === 0) {
-      toast.warning('No data available to export.');
-      return;
+  // Export to Excel (Client-side, fetches full filtered set)
+  const handleExportExcel = async () => {
+    try {
+      let exportList = expenses;
+      if (totalItems > expenses.length) {
+        const res = await expenseApi.getLabExpenses({
+          search: searchTerm,
+          filterType,
+          startDate: filterType === 'custom' ? customStartDate : undefined,
+          endDate: filterType === 'custom' ? customEndDate : undefined,
+          page: 1,
+          limit: 5000
+        });
+        exportList = res?.expenses || expenses;
+      }
+
+      if (!exportList || exportList.length === 0) {
+        toast.warning('No data available to export.');
+        return;
+      }
+
+      exportLabExpensesExcel(exportList);
+      toast.success('Excel file exported successfully!');
+    } catch (error) {
+      console.error('Error exporting Excel:', error);
+      toast.error('Failed to export Excel file.');
     }
-
-    const exportData = expenses.map((e, idx) => ({
-      'S.No': idx + 1,
-      'Lab Name': e.labName,
-      'Patient Name': e.patientName || '-',
-      'Patient ID': e.patientId || '-',
-      'Lab Technician': e.labTechnician || '-',
-      'Treatment Type': e.treatmentType || e.workType || '-',
-      'Work Description': e.workDescription || '-',
-      'Date Sent': e.sentDate ? new Date(e.sentDate).toLocaleDateString() : '-',
-      'Expected Delivery Date': e.expectedDeliveryDate ? new Date(e.expectedDeliveryDate).toLocaleDateString() : '-',
-      'Received Date': e.receivedDate ? new Date(e.receivedDate).toLocaleDateString() : '-',
-      'Quantity': e.quantity,
-      'Lab Charges (INR)': e.labCharges || e.cost,
-      'GST Amount (INR)': e.gstAmount,
-      'Total Amount (INR)': e.totalAmount,
-      'Payment Status': e.paymentStatus,
-      'Payment Date': e.paymentDate ? new Date(e.paymentDate).toLocaleDateString() : '-',
-      'Notes': e.notes || '-'
-    }));
-
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Lab Expenses');
-
-    const dateStr = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(workbook, `Dental_Lab_Expenses_${dateStr}.xlsx`);
-    toast.success('Excel file exported successfully!');
   };
 
   // Export to PDF
@@ -304,18 +300,11 @@ const DentalLabExpenses = () => {
       };
       toast.info('Generating PDF Report...');
       const response = await expenseApi.downloadLabPdf(params);
-      const blob = new Blob([response.data], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `Dental_Lab_Expenses_${Date.now()}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode.removeChild(link);
+      await downloadExpensePdfResponse(response, 'Dental_Lab_Expenses');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
-      toast.error('Failed to generate PDF report.');
+      toast.error(error?.message || 'Failed to generate PDF report.');
     }
   };
 

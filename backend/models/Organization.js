@@ -209,6 +209,7 @@ const organizationSchema = new mongoose.Schema({
     apiAccess: { type: Boolean, default: false },
     smsNotifications: { type: Boolean, default: false },
     emailNotifications: { type: Boolean, default: true },
+    allowCustomBillNumbers: { type: Boolean, default: false },
   },
   // WhatsApp Credits System
   whatsappCredits: {

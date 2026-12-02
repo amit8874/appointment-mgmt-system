@@ -568,6 +568,10 @@ export const billingApi = {
     const { data } = await api.get('/billing/stats');
     return data;
   },
+  getPermissions: async () => {
+    const { data } = await api.get('/billing/permissions');
+    return data;
+  },
   getAll: async (params = {}) => {
     const { data } = await api.get('/billing', { params });
     return data;
@@ -840,6 +844,10 @@ export const superAdminApi = {
   },
   updateOrganizationAiAccess: async (id, aiPayload) => {
     const { data } = await api.patch(`/superadmin/organizations/${id}/ai-access`, aiPayload);
+    return data;
+  },
+  updateOrganizationBillingAccess: async (id, allowCustomBillNumbers) => {
+    const { data } = await api.patch(`/superadmin/organizations/${id}/billing-access`, { allowCustomBillNumbers });
     return data;
   },
   getOrganizationDoctors: async (orgId) => {

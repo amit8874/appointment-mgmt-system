@@ -227,20 +227,29 @@ export const getCharts = async (req, res) => {
       { $sort: { day: 1 } }
     ]);
 
-    // 2. Revenue by Doctor
+    const paidAmountExprCharts = {
+      $cond: [
+        { $eq: ['$status', 'Paid'] },
+        { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+        { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+      ]
+    };
+
+    // 2. Revenue by Doctor (collected paid amounts, including partial payments)
     const revenueByDoctor = await Billing.aggregate([
-      { 
-        $match: { 
+      {
+        $match: {
           organizationId: new mongoose.Types.ObjectId(organizationId),
-          status: 'Paid'
-        } 
+          status: { $nin: ['Cancelled', 'Dead'] }
+        }
       },
       {
         $group: {
           _id: "$doctorName",
-          revenue: { $sum: "$amount" }
+          revenue: { $sum: paidAmountExprCharts }
         }
       },
+      { $match: { revenue: { $gt: 0 } } },
       { $sort: { revenue: -1 } },
       { $project: { name: "$_id", value: "$revenue", _id: 0 } }
     ]);
@@ -249,17 +258,17 @@ export const getCharts = async (req, res) => {
     // For now, let's aggregate monthly income
     const currentYear = new Date().getFullYear();
     const incomeExpense = await Billing.aggregate([
-      { 
-        $match: { 
+      {
+        $match: {
           organizationId: new mongoose.Types.ObjectId(organizationId),
-          status: 'Paid',
+          status: { $nin: ['Cancelled', 'Dead'] },
           createdAt: { $gte: new Date(`${currentYear}-01-01`) }
-        } 
+        }
       },
       {
         $group: {
           _id: { $month: "$createdAt" },
-          income: { $sum: "$amount" }
+          income: { $sum: paidAmountExprCharts }
         }
       },
       { $sort: { _id: 1 } },
@@ -339,16 +348,28 @@ export const getDashboard = async (req, res) => {
       CancelledAppointment.countDocuments({ organizationId, createdAt: { $gte: monthStart } }),
 
       Billing.aggregate([
-        { $match: { 
-            organizationId: new mongoose.Types.ObjectId(organizationId), 
-            status: 'Paid',
+        { $match: {
+            organizationId: new mongoose.Types.ObjectId(organizationId),
+            status: { $nin: ['Cancelled', 'Dead'] },
             createdAt: { $gte: monthStart }
         } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
+        { $group: { _id: null, total: { $sum: {
+      $cond: [
+        { $eq: ['$status', 'Paid'] },
+        { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+        { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+      ]
+    } } } }
       ]),
       Billing.aggregate([
-        { $match: { organizationId: new mongoose.Types.ObjectId(organizationId), status: 'Paid' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
+        { $match: { organizationId: new mongoose.Types.ObjectId(organizationId), status: { $nin: ['Cancelled', 'Dead'] } } },
+        { $group: { _id: null, total: { $sum: {
+      $cond: [
+        { $eq: ['$status', 'Paid'] },
+        { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+        { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+      ]
+    } } } }
       ])
     ]);
 

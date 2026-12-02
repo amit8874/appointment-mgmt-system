@@ -5,6 +5,7 @@ import { useAuth } from '../../../context/AuthContext';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
 import Pagination from '../../../components/common/Pagination';
 import { normalizePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 
 // --- Status Badge Component ---
 const StatusBadge = ({ status }) => {
@@ -508,6 +509,8 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
   const [medicineSuggestions, setMedicineSuggestions] = useState([]);
   const [activeMedicineRow, setActiveMedicineRow] = useState(-1);
   const [medicineQuery, setMedicineQuery] = useState('');
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
 
   // Fetch products for Pharmacy or Lab
   useEffect(() => {
@@ -816,11 +819,13 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
         paymentMethod: paymentModeMap[billData.paymentMode] || 'Cash',
         billType: billType,
         installments: initialPaid > 0 ? [{
-          date: new Date(),
+          date: billData.appointmentDate ? new Date(billData.appointmentDate) : new Date(),
           amount: initialPaid,
           paymentMethod: paymentModeMap[billData.paymentMode] || 'Cash',
           notes: 'Initial payment / Installment'
-        }] : []
+        }] : [],
+        ...(billData.appointmentDate ? { date: new Date(billData.appointmentDate), billDate: billData.appointmentDate } : {}),
+        ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {})
       });
 
       // Auto-save medicine names to global DB (non-blocking)
@@ -968,6 +973,16 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
               <InputField label="Doctor" name="doctorName" value={billData.doctorName} onChange={handleInputChange} readOnly />
               <InputField label="Date" name="appointmentDate" type="date" value={billData.appointmentDate} onChange={handleInputChange} />
             </div>
+            {allowCustomBillNumbers && (
+              <div className="pt-4">
+                <CustomBillNumberInputs
+                  billId={customNumbers.billId}
+                  invoiceNumber={customNumbers.invoiceNumber}
+                  receiptNumber={customNumbers.receiptNumber}
+                  onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+                />
+              </div>
+            )}
           </div>
 
           {/* Service Charges Card / Itemized List */}

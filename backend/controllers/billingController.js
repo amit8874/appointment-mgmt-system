@@ -283,62 +283,148 @@ export const getAllBills = async (req, res) => {
   }
 };
 
+const normalizePaymentMethodValue = (mode) => {
+  if (!mode) return '';
+  const raw = String(mode).trim();
+  const lower = raw.toLowerCase();
+  if (lower === 'cash') return 'Cash';
+  if (lower === 'upi') return 'UPI';
+  if (lower === 'card') return 'Card';
+  if (lower === 'netbanking' || lower === 'net banking' || lower === 'bank transfer' || lower === 'bank') return 'Bank Transfer';
+  if (lower === 'insurance') return 'Insurance';
+  if (lower === 'multiple') return 'Multiple';
+  if (lower === 'split') return 'Split';
+  if (lower === 'other') return 'Other';
+  if (lower === 'n/a') return 'N/A';
+  return raw;
+};
+
+const round2 = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
+
 export const getBillingStats = async (req, res) => {
   try {
     const orgId = new mongoose.Types.ObjectId(req.tenantId);
-    const today = new Date();
-    const todayStr = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    const now = new Date();
+    const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
 
-    const startOfToday = new Date(today.setHours(0, 0, 0, 0));
-    const endOfToday = new Date(today.setHours(23, 59, 59, 999));
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
-    const totalCollected = await Billing.aggregate([
-      { $match: { organizationId: orgId, status: 'Paid' } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ]);
+    const paidAmountExpr = {
+      $cond: [
+        { $eq: ['$status', 'Paid'] },
+        { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+        { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+      ]
+    };
 
-    const pendingPayments = await Billing.aggregate([
-      { $match: { organizationId: orgId, status: 'Pending' } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ]);
-
-    const duePayments = await Billing.aggregate([
-      { $match: { organizationId: orgId, status: 'Due' } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ]);
-
-    const todayRevenue = await Billing.aggregate([
-      { 
-        $match: { 
-          organizationId: orgId, 
-          status: 'Paid',
-          $or: [
-            // Case 1: Bills explicitly linked to today's appointments
-            { appointmentDate: todayStr },
-            // Case 2: Bills created today that are NOT linked to any specific appointment date (e.g. Pharmacy, Lab, General)
-            { 
-              $and: [
-                { $or: [{ appointmentDate: null }, { appointmentDate: "" }] },
-                { 
-                  $or: [
-                    { createdAt: { $gte: startOfToday, $lte: endOfToday } },
-                    { date: { $gte: startOfToday, $lte: endOfToday } }
-                  ]
-                }
-              ]
-            }
+    const dueAmountExpr = {
+      $cond: [
+        { $eq: ['$status', 'Paid'] },
+        0,
+        {
+          $cond: [
+            { $gt: ['$dueAmount', 0] },
+            '$dueAmount',
+            { $max: [0, { $subtract: [{ $ifNull: ['$amount', 0] }, { $ifNull: ['$paidAmount', 0] }] }] }
           ]
-        } 
-      },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
+        }
+      ]
+    };
+
+    const [totalCollected, pendingDueAgg, dueOnlyAgg, todayInstRevenue, todayNonInstRevenue] = await Promise.all([
+      Billing.aggregate([
+        { $match: { organizationId: orgId, status: { $nin: ['Cancelled', 'Dead'] } } },
+        { $group: { _id: null, total: { $sum: paidAmountExpr } } }
+      ]),
+      Billing.aggregate([
+        { $match: { organizationId: orgId, status: { $nin: ['Paid', 'Cancelled', 'Dead'] } } },
+        { $group: { _id: null, total: { $sum: dueAmountExpr } } }
+      ]),
+      Billing.aggregate([
+        { $match: { organizationId: orgId, status: { $in: ['Due', 'Partial'] } } },
+        { $group: { _id: null, total: { $sum: dueAmountExpr } } }
+      ]),
+      // Today's revenue from bills with installments (matched by installment date)
+      Billing.aggregate([
+        { $match: { organizationId: orgId, status: { $nin: ['Cancelled', 'Dead'] }, 'installments.0': { $exists: true } } },
+        { $unwind: '$installments' },
+        {
+          $match: {
+            'installments.amount': { $gt: 0 },
+            'installments.date': { $gte: startOfToday, $lte: endOfToday }
+          }
+        },
+        { $group: { _id: null, total: { $sum: '$installments.amount' } } }
+      ]),
+      // Today's revenue from bills without installments
+      Billing.aggregate([
+        {
+          $match: {
+            organizationId: orgId,
+            status: { $nin: ['Cancelled', 'Dead'] },
+            'installments.0': { $exists: false },
+            $or: [
+              { appointmentDate: todayStr },
+              {
+                $and: [
+                  { $or: [{ appointmentDate: null }, { appointmentDate: '' }] },
+                  {
+                    $or: [
+                      { createdAt: { $gte: startOfToday, $lte: endOfToday } },
+                      { date: { $gte: startOfToday, $lte: endOfToday } }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        { $group: { _id: null, total: { $sum: paidAmountExpr } } }
+      ])
     ]);
+
+    const org = await Organization.findById(req.tenantId).select('features.allowCustomBillNumbers').lean();
 
     res.json({
-      totalCollected: totalCollected[0]?.total || 0,
-      pendingPayments: (pendingPayments[0]?.total || 0) + (duePayments[0]?.total || 0),
-      duePayments: duePayments[0]?.total || 0,
-      todayRevenue: todayRevenue[0]?.total || 0
+      totalCollected: round2(totalCollected[0]?.total || 0),
+      pendingPayments: round2(pendingDueAgg[0]?.total || 0),
+      duePayments: round2(dueOnlyAgg[0]?.total || 0),
+      todayRevenue: round2((todayInstRevenue[0]?.total || 0) + (todayNonInstRevenue[0]?.total || 0)),
+      allowCustomBillNumbers: Boolean(org?.features?.allowCustomBillNumbers)
     });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const normalizeBillCode = (val) => {
+  if (val === undefined || val === null) return '';
+  return String(val).trim();
+};
+
+const isCustomBillNumbersAllowed = async (tenantId) => {
+  if (!tenantId) return false;
+  const org = await Organization.findById(tenantId).select('features.allowCustomBillNumbers').lean();
+  return Boolean(org?.features?.allowCustomBillNumbers);
+};
+
+const assertUniqueBillId = async (tenantId, billId, excludeId = null) => {
+  if (!billId) return;
+  const query = { organizationId: tenantId, billId };
+  if (excludeId) query._id = { $ne: excludeId };
+  const duplicate = await Billing.exists(query);
+  if (duplicate) {
+    const err = new Error(`Bill No. "${billId}" already exists in this clinic. Please use a unique Bill No.`);
+    err.statusCode = 400;
+    throw err;
+  }
+};
+
+export const getBillingPermissions = async (req, res) => {
+  try {
+    const allowCustomBillNumbers = await isCustomBillNumbersAllowed(req.tenantId);
+    res.json({ allowCustomBillNumbers });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -346,9 +432,28 @@ export const getBillingStats = async (req, res) => {
 
 export const createBill = async (req, res) => {
   try {
-    const { patientId, patientName, patientPhone, doctorId, doctorName, amount, items, status, notes, paymentMethod, transactionId, appointmentId, appointmentDate, appointmentTime, paidAmount, dueAmount, billType, discount, installments, date, billDate, visitingDoctorDetails } = req.body;
+    const {
+      patientId, patientName, patientPhone, doctorId, doctorName, amount, items, status, notes,
+      paymentMethod, paymentMode, transactionId, appointmentId, appointmentDate, appointmentTime,
+      paidAmount, dueAmount, billType, discount, installments, date, billDate, visitingDoctorDetails,
+      billId: rawCustomBillId, invoiceNumber: rawCustomInvoiceNumber, receiptNumber: rawCustomReceiptNumber
+    } = req.body;
 
-    console.log('[BILLING DEBUG] createBill received:', { patientId, patientName, doctorId, doctorName, amount, billType, paymentMethod, itemCount: items?.length });
+    const customBillId = normalizeBillCode(rawCustomBillId);
+    const customInvoiceNumber = normalizeBillCode(rawCustomInvoiceNumber);
+    const customReceiptNumber = normalizeBillCode(rawCustomReceiptNumber);
+    const hasCustomBillCodes = Boolean(customBillId || customInvoiceNumber || customReceiptNumber);
+    const allowCustomBillNumbers = await isCustomBillNumbersAllowed(req.tenantId);
+
+    if (hasCustomBillCodes && !allowCustomBillNumbers) {
+      return res.status(403).json({
+        message: 'Custom Bill No., Invoice No., and Receipt No. editing is locked. Ask Super Admin to grant permission for this clinic.'
+      });
+    }
+
+    const normalizedIncomingMethod = normalizePaymentMethodValue(paymentMethod || paymentMode);
+
+    console.log('[BILLING DEBUG] createBill received:', { patientId, patientName, doctorId, doctorName, amount, billType, paymentMethod: normalizedIncomingMethod, itemCount: items?.length });
 
     const effectiveDoctorName = doctorName || visitingDoctorDetails?.doctorName || 'Visiting Doctor';
     const effectiveDoctorId = doctorId || (visitingDoctorDetails?.doctorName ? `DOC_${visitingDoctorDetails.doctorName.replace(/\s+/g, '_')}` : 'VISITING');
@@ -382,10 +487,14 @@ export const createBill = async (req, res) => {
       });
     }
 
+    const billIsUnpaid = status === 'Pending' || (paidAmount !== undefined && Number(paidAmount) === 0 && status !== 'Paid');
     const processedIncomingItems = (items || []).map(it => {
-      const mode = it.paymentMode || it.paymentMethod || paymentMethod || 'Cash';
+      const mode = normalizePaymentMethodValue(it.paymentMode || it.paymentMethod)
+        || (normalizedIncomingMethod && normalizedIncomingMethod !== 'N/A' ? normalizedIncomingMethod : 'Cash');
       const cost = parseFloat(it.subtotal !== undefined ? it.subtotal : (it.total !== undefined ? it.total : (parseFloat(it.qty || 1) * parseFloat(it.price || it.unitPrice || 0) - parseFloat(it.discount || 0)))) || 0;
-      let itemPaid = it.paidAmount !== undefined ? parseFloat(it.paidAmount) : (it.status === 'Pending' ? 0 : cost);
+      let itemPaid = it.paidAmount !== undefined
+        ? parseFloat(it.paidAmount)
+        : (it.status === 'Pending' || (!it.status && billIsUnpaid) ? 0 : cost);
       itemPaid = Math.min(cost, Math.max(0, isNaN(itemPaid) ? 0 : itemPaid));
       const itemDue = Math.max(0, cost - itemPaid);
       const itemStatus = it.status || (itemDue === 0 ? 'Paid' : (itemPaid > 0 ? 'Partial' : 'Pending'));
@@ -400,10 +509,10 @@ export const createBill = async (req, res) => {
         status: itemStatus
       };
     });
-    const uniqueItemModes = [...new Set(processedIncomingItems.map(it => it.paymentMode).filter(Boolean))];
+    const uniqueItemModes = [...new Set(processedIncomingItems.map(it => it.paymentMode).filter(m => m && m !== 'N/A'))];
     const resolvedPaymentMethod = uniqueItemModes.length > 1 
       ? 'Multiple' 
-      : (paymentMethod && paymentMethod !== 'N/A' ? paymentMethod : (uniqueItemModes[0] || 'N/A'));
+      : (normalizedIncomingMethod && normalizedIncomingMethod !== 'N/A' ? normalizedIncomingMethod : (uniqueItemModes[0] || 'N/A'));
 
     if (bill) {
       // Reuse and update the existing pending bill
@@ -433,6 +542,20 @@ export const createBill = async (req, res) => {
       bill.paymentMethod = resolvedPaymentMethod;
       bill.transactionId = transactionId || null;
       bill.billType = billType || 'General';
+      if (allowCustomBillNumbers) {
+        if (customBillId && customBillId !== normalizeBillCode(bill.billId)) {
+          await assertUniqueBillId(req.tenantId, customBillId, bill._id);
+          bill.billId = customBillId;
+        }
+        if (customInvoiceNumber) {
+          bill.invoiceNumber = customInvoiceNumber;
+        } else if (customBillId) {
+          bill.invoiceNumber = customBillId;
+        }
+        if (customReceiptNumber) {
+          bill.receiptNumber = customReceiptNumber;
+        }
+      }
       if (!bill.receiptNumber) {
         const rcptNum = (bill.billId || '').replace(/\D/g, '') || String(Date.now()).slice(-4);
         bill.receiptNumber = `RCPT-${rcptNum}`;
@@ -450,21 +573,31 @@ export const createBill = async (req, res) => {
             finalInstallments.push({
               date: bill.date || new Date(),
               amount: amtForIt,
-              paymentMethod: it.paymentMode || it.paymentMethod || resolvedPaymentMethod || 'Cash',
+              paymentMethod: normalizePaymentMethodValue(it.paymentMode || it.paymentMethod) || (resolvedPaymentMethod !== 'N/A' && resolvedPaymentMethod !== 'Multiple' ? resolvedPaymentMethod : 'Cash'),
               transactionId: transactionId || '',
               receiptNumber: processedIncomingItems.length > 1 ? `${baseRcpt}-${idx + 1}` : baseRcpt,
               procedureName: it.description || it.procedureName || '',
               notes: amtForIt < cost ? `Part payment for ${it.description || 'Procedure'}` : `Payment for ${it.description || 'Procedure'}`
             });
-            rem -= amtForIt;
+            rem = round2(rem - amtForIt);
           }
         });
         if (rem > 0 && finalInstallments.length > 0) {
-          finalInstallments[finalInstallments.length - 1].amount += rem;
+          finalInstallments[finalInstallments.length - 1].amount = round2(finalInstallments[finalInstallments.length - 1].amount + rem);
+        } else if (finalInstallments.length === 0) {
+          finalInstallments.push({
+            date: bill.date || new Date(),
+            amount: totals.paidAmount,
+            paymentMethod: resolvedPaymentMethod !== 'N/A' && resolvedPaymentMethod !== 'Multiple' ? resolvedPaymentMethod : 'Cash',
+            transactionId: transactionId || '',
+            receiptNumber: baseRcpt,
+            notes: 'Initial payment'
+          });
         }
       } else {
         finalInstallments = finalInstallments.map((inst, idx) => ({
           ...inst,
+          paymentMethod: normalizePaymentMethodValue(inst.paymentMethod) || 'Cash',
           receiptNumber: inst.receiptNumber || (finalInstallments.length > 1 ? `${baseRcpt}-${idx + 1}` : baseRcpt)
         }));
       }
@@ -475,14 +608,28 @@ export const createBill = async (req, res) => {
       await bill.save();
     } else {
       isNew = true;
-      const counter = await Counter.findOneAndUpdate(
-        { name: `billId_${req.tenantId}` },
-        { $inc: { value: 1 } },
-        { new: true, upsert: true }
-      );
-      const billId = `BIL${String(counter.value).padStart(6, '0')}`;
-      const rcptNum = String(counter.value).padStart(6, '0');
-      const receiptNumber = req.body.receiptNumber || `RCPT-${rcptNum}`;
+      let counterValue = null;
+      if (!(allowCustomBillNumbers && customBillId && customReceiptNumber)) {
+        const counter = await Counter.findOneAndUpdate(
+          { name: `billId_${req.tenantId}` },
+          { $inc: { value: 1 } },
+          { new: true, upsert: true }
+        );
+        counterValue = counter.value;
+      }
+      const billId = (allowCustomBillNumbers && customBillId)
+        ? customBillId
+        : `BIL${String(counterValue).padStart(6, '0')}`;
+      if (allowCustomBillNumbers && customBillId) {
+        await assertUniqueBillId(req.tenantId, billId);
+      }
+      const rcptNum = counterValue !== null ? String(counterValue).padStart(6, '0') : '';
+      const receiptNumber = (allowCustomBillNumbers && customReceiptNumber)
+        ? customReceiptNumber
+        : `RCPT-${rcptNum || String(Date.now()).slice(-6)}`;
+      const invoiceNumber = (allowCustomBillNumbers && customInvoiceNumber)
+        ? customInvoiceNumber
+        : billId;
       const effectiveBillDate = (req.body.date || req.body.billDate) ? new Date(req.body.date || req.body.billDate) : new Date();
 
       let finalInstallments = (installments && installments.length > 0) ? installments : [];
@@ -496,28 +643,38 @@ export const createBill = async (req, res) => {
             finalInstallments.push({
               date: effectiveBillDate,
               amount: amtForIt,
-              paymentMethod: it.paymentMode || it.paymentMethod || resolvedPaymentMethod || 'Cash',
+              paymentMethod: normalizePaymentMethodValue(it.paymentMode || it.paymentMethod) || (resolvedPaymentMethod !== 'N/A' && resolvedPaymentMethod !== 'Multiple' ? resolvedPaymentMethod : 'Cash'),
               transactionId: transactionId || '',
               receiptNumber: processedIncomingItems.length > 1 ? `${receiptNumber}-${idx + 1}` : receiptNumber,
               procedureName: it.description || it.procedureName || '',
               notes: amtForIt < cost ? `Part payment for ${it.description || 'Procedure'}` : `Payment for ${it.description || 'Procedure'}`
             });
-            rem -= amtForIt;
+            rem = round2(rem - amtForIt);
           }
         });
         if (rem > 0 && finalInstallments.length > 0) {
-          finalInstallments[finalInstallments.length - 1].amount += rem;
+          finalInstallments[finalInstallments.length - 1].amount = round2(finalInstallments[finalInstallments.length - 1].amount + rem);
+        } else if (finalInstallments.length === 0) {
+          finalInstallments.push({
+            date: effectiveBillDate,
+            amount: totals.paidAmount,
+            paymentMethod: resolvedPaymentMethod !== 'N/A' && resolvedPaymentMethod !== 'Multiple' ? resolvedPaymentMethod : 'Cash',
+            transactionId: transactionId || '',
+            receiptNumber,
+            notes: 'Initial payment'
+          });
         }
       } else {
         finalInstallments = finalInstallments.map((inst, idx) => ({
           ...inst,
+          paymentMethod: normalizePaymentMethodValue(inst.paymentMethod) || 'Cash',
           receiptNumber: inst.receiptNumber || (finalInstallments.length > 1 ? `${receiptNumber}-${idx + 1}` : receiptNumber)
         }));
       }
 
       bill = new Billing({
         billId,
-        invoiceNumber: req.body.invoiceNumber || billId,
+        invoiceNumber,
         receiptNumber,
         date: effectiveBillDate,
         organizationId: req.tenantId,
@@ -673,21 +830,78 @@ export const createBill = async (req, res) => {
     res.status(isNew ? 201 : 200).json(bill);
   } catch (error) {
     console.error('Billing error:', error);
-    res.status(400).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Bill No. already exists in this clinic. Please use a unique Bill No.' });
+    }
+    res.status(error.statusCode || 400).json({ message: error.message });
   }
 };
 
 export const updateBillStatus = async (req, res) => {
   try {
-    const { status, paymentMethod, transactionId, notes } = req.body;
+    const { status, paymentMethod, paymentMode, transactionId, notes } = req.body;
     const bill = await Billing.findOne({ _id: req.params.id, organizationId: req.tenantId });
     
     if (!bill) return res.status(404).json({ message: 'Bill not found' });
 
+    const normalizedMethod = normalizePaymentMethodValue(paymentMethod || paymentMode);
+
     if (status) bill.status = status;
-    if (paymentMethod) bill.paymentMethod = paymentMethod;
+    if (normalizedMethod) bill.paymentMethod = normalizedMethod;
     if (transactionId) bill.transactionId = transactionId;
     if (notes) bill.notes = notes;
+
+    if (status === 'Paid') {
+      const totalBillAmount = round2(bill.amount || bill.grandTotal || 0);
+      const existingInstSum = round2((bill.installments || []).reduce((s, inst) => s + (Number(inst.amount) || 0), 0));
+      const remaining = round2(Math.max(0, totalBillAmount - existingInstSum));
+      const modeToUse = (normalizedMethod && normalizedMethod !== 'N/A' && normalizedMethod !== 'Multiple')
+        ? normalizedMethod
+        : (bill.paymentMethod && bill.paymentMethod !== 'N/A' && bill.paymentMethod !== 'Multiple' ? bill.paymentMethod : 'Cash');
+
+      if (remaining > 0) {
+        const baseRcpt = bill.receiptNumber || `RCPT-${(String(bill.invoiceNumber || bill.billId || '').replace(/\D/g, '') || '1001')}`;
+        if (!Array.isArray(bill.installments)) bill.installments = [];
+        bill.installments.push({
+          date: new Date(),
+          amount: remaining,
+          paymentMethod: modeToUse,
+          transactionId: transactionId || bill.transactionId || '',
+          receiptNumber: bill.installments.length > 0 ? `${baseRcpt}-${bill.installments.length + 1}` : baseRcpt,
+          notes: notes || (existingInstSum > 0 ? 'Remaining balance collected' : 'Marked as Paid')
+        });
+      }
+
+      if (Array.isArray(bill.items) && bill.items.length > 0) {
+        bill.items = bill.items.map(it => {
+          const itemObj = typeof it.toObject === 'function' ? it.toObject() : { ...it };
+          const cost = round2(itemObj.subtotal !== undefined ? itemObj.subtotal : (itemObj.total !== undefined ? itemObj.total : ((Number(itemObj.qty || 1) * Number(itemObj.price || itemObj.unitPrice || 0)) - Number(itemObj.discount || 0))));
+          const wasPaid = itemObj.status === 'Paid' && round2(itemObj.dueAmount || 0) === 0 && round2(itemObj.paidAmount || 0) >= cost;
+          const itemMode = wasPaid ? (itemObj.paymentMode || itemObj.paymentMethod || modeToUse) : modeToUse;
+          return {
+            ...itemObj,
+            subtotal: cost,
+            total: cost,
+            paymentMode: itemMode,
+            paymentMethod: itemMode,
+            paidAmount: cost,
+            dueAmount: 0,
+            status: 'Paid'
+          };
+        });
+      }
+
+      bill.paidAmount = totalBillAmount;
+      bill.dueAmount = 0;
+
+      const instModes = [...new Set((bill.installments || []).filter(i => (Number(i.amount) || 0) > 0).map(i => i.paymentMethod).filter(m => m && m !== 'N/A'))];
+      if (instModes.length > 1) bill.paymentMethod = 'Multiple';
+      else if (instModes.length === 1) bill.paymentMethod = instModes[0];
+    } else if (status === 'Pending') {
+      bill.paidAmount = 0;
+      bill.dueAmount = round2(bill.amount || bill.grandTotal || 0);
+      bill.installments = [];
+    }
 
     await bill.save();
 
@@ -712,30 +926,103 @@ export const updateBill = async (req, res) => {
     const bill = await Billing.findOne({ _id: id, organizationId: req.tenantId });
     if (!bill) return res.status(404).json({ message: 'Bill not found' });
 
-    // Update fields
+    const incomingPayMethod = normalizePaymentMethodValue(updateData.paymentMethod || updateData.paymentMode);
+    const hasIncomingItems = Array.isArray(updateData.items);
+    const hasIncomingInstallments = Array.isArray(updateData.installments);
+    const markingPaid = updateData.status === 'Paid';
+    const markingPending = updateData.status === 'Pending';
+    const isInactive = ['Cancelled', 'Dead'].includes(updateData.status || bill.status);
+
+    // Gate custom Bill No. / Invoice No. / Receipt No. edits behind Super Admin clinic permission
+    const hasCustomBillId = Object.prototype.hasOwnProperty.call(updateData, 'billId');
+    const hasCustomInvoiceNo = Object.prototype.hasOwnProperty.call(updateData, 'invoiceNumber');
+    const hasCustomReceiptNo = Object.prototype.hasOwnProperty.call(updateData, 'receiptNumber');
+    const nextBillId = hasCustomBillId ? normalizeBillCode(updateData.billId) : '';
+    const nextInvoiceNo = hasCustomInvoiceNo ? normalizeBillCode(updateData.invoiceNumber) : '';
+    const nextReceiptNo = hasCustomReceiptNo ? normalizeBillCode(updateData.receiptNumber) : '';
+
+    const billIdChanged = hasCustomBillId && nextBillId !== normalizeBillCode(bill.billId);
+    const invoiceNoChanged = hasCustomInvoiceNo && nextInvoiceNo !== normalizeBillCode(bill.invoiceNumber);
+    const receiptNoChanged = hasCustomReceiptNo && nextReceiptNo !== normalizeBillCode(bill.receiptNumber);
+
+    const existingInsts = Array.isArray(bill.installments) ? bill.installments : [];
+    const installmentReceiptChanged = hasIncomingInstallments && updateData.installments.some((inst, idx) => {
+      if (!Object.prototype.hasOwnProperty.call(inst || {}, 'receiptNumber')) return false;
+      const incomingInstRcpt = normalizeBillCode(inst.receiptNumber);
+      const existingInstRcpt = normalizeBillCode(existingInsts[idx]?.receiptNumber);
+      if (!incomingInstRcpt) return false;
+      return existingInstRcpt ? incomingInstRcpt !== existingInstRcpt : false;
+    });
+
+    const allowCustomBillNumbers = await isCustomBillNumbersAllowed(req.tenantId);
+
+    if ((billIdChanged || invoiceNoChanged || receiptNoChanged || installmentReceiptChanged) && !allowCustomBillNumbers) {
+      return res.status(403).json({
+        message: 'Permission denied: Custom Bill No., Invoice No., and Receipt No. editing is locked by Super Admin.'
+      });
+    }
+
+    if (allowCustomBillNumbers) {
+      if (hasCustomBillId && !nextBillId) {
+        return res.status(400).json({ message: 'Bill No. cannot be empty.' });
+      }
+      if (billIdChanged) {
+        await assertUniqueBillId(req.tenantId, nextBillId, bill._id);
+        bill.billId = nextBillId;
+      }
+      if (invoiceNoChanged) {
+        bill.invoiceNumber = nextInvoiceNo || bill.billId;
+      }
+      if (receiptNoChanged) {
+        if (!nextReceiptNo) {
+          return res.status(400).json({ message: 'Receipt No. cannot be empty.' });
+        }
+        bill.receiptNumber = nextReceiptNo;
+      }
+    }
+
+    const PROTECTED_BILL_KEYS = new Set([
+      '_id', 'organizationId', 'invoiceUrl', 'invoiceS3Key', 'invoiceFileName',
+      'storageProvider', 'paymentMode', 'billId', 'invoiceNumber', 'receiptNumber'
+    ]);
+
+    // Update scalar fields
     Object.keys(updateData).forEach(key => {
-      if (key !== '_id' && key !== 'organizationId' && key !== 'invoiceUrl' && key !== 'invoiceS3Key') {
+      if (!PROTECTED_BILL_KEYS.has(key)) {
         bill[key] = updateData[key];
       }
     });
 
+    if (incomingPayMethod) {
+      bill.paymentMethod = incomingPayMethod;
+    }
+
     if (updateData.date || updateData.billDate) {
       bill.date = new Date(updateData.date || updateData.billDate);
     }
-    if (Array.isArray(updateData.installments)) {
+
+    if (hasIncomingInstallments) {
       const baseRcpt = bill.receiptNumber || `RCPT-${(String(bill.invoiceNumber || bill.billId || '').replace(/\D/g, '') || '1001')}`;
-      bill.installments = updateData.installments.map((inst, idx) => ({
-        ...inst,
-        receiptNumber: inst.receiptNumber || (updateData.installments.length > 1 ? `${baseRcpt}-${idx + 1}` : baseRcpt)
-      }));
+      bill.installments = updateData.installments.map((inst, idx) => {
+        const fallbackRcpt = existingInsts[idx]?.receiptNumber || (updateData.installments.length > 1 ? `${baseRcpt}-${idx + 1}` : baseRcpt);
+        const instRcpt = (allowCustomBillNumbers && normalizeBillCode(inst.receiptNumber))
+          ? normalizeBillCode(inst.receiptNumber)
+          : fallbackRcpt;
+        return {
+          ...inst,
+          paymentMethod: normalizePaymentMethodValue(inst.paymentMethod) || incomingPayMethod || 'Cash',
+          receiptNumber: instRcpt
+        };
+      });
     }
-    if (Array.isArray(updateData.items)) {
+
+    if (hasIncomingItems) {
       bill.items = updateData.items.map(it => {
-        const mode = it.paymentMode || it.paymentMethod || updateData.paymentMethod || bill.paymentMethod || 'Cash';
+        const mode = normalizePaymentMethodValue(it.paymentMode || it.paymentMethod) || incomingPayMethod || (bill.paymentMethod !== 'N/A' && bill.paymentMethod !== 'Multiple' ? bill.paymentMethod : 'Cash');
         const cost = parseFloat(it.subtotal !== undefined ? it.subtotal : (it.total !== undefined ? it.total : (parseFloat(it.qty || 1) * parseFloat(it.price || it.unitPrice || 0) - parseFloat(it.discount || 0)))) || 0;
         let itemPaid = it.paidAmount !== undefined ? parseFloat(it.paidAmount) : (it.status === 'Pending' ? 0 : cost);
         itemPaid = Math.min(cost, Math.max(0, isNaN(itemPaid) ? 0 : itemPaid));
-        const itemDue = Math.max(0, cost - itemPaid);
+        const itemDue = Math.max(0, round2(cost - itemPaid));
         const itemStatus = it.status || (itemDue === 0 ? 'Paid' : (itemPaid > 0 ? 'Partial' : 'Pending'));
         return {
           ...it,
@@ -748,36 +1035,104 @@ export const updateBill = async (req, res) => {
           status: itemStatus
         };
       });
-      const uniqueModes = [...new Set(bill.items.map(it => it.paymentMode).filter(Boolean))];
+      const uniqueModes = [...new Set(bill.items.map(it => it.paymentMode).filter(m => m && m !== 'N/A'))];
       if (uniqueModes.length > 1) {
         bill.paymentMethod = 'Multiple';
-      } else if (uniqueModes.length === 1 && (!updateData.paymentMethod || updateData.paymentMethod === 'N/A')) {
+      } else if (uniqueModes.length === 1 && (!incomingPayMethod || incomingPayMethod === 'N/A')) {
         bill.paymentMethod = uniqueModes[0];
       }
 
-      // If items have explicit itemized payments, recompute bill's overall paidAmount, dueAmount and status
-      const itemsPaidSum = bill.items.reduce((s, it) => s + (parseFloat(it.paidAmount) || 0), 0);
-      const itemsDueSum = bill.items.reduce((s, it) => s + (parseFloat(it.dueAmount) || 0), 0);
-      if (itemsPaidSum > 0 || itemsDueSum > 0 || bill.items.length > 0) {
-        bill.paidAmount = itemsPaidSum;
-        bill.dueAmount = itemsDueSum;
-        bill.status = itemsDueSum === 0 ? 'Paid' : (itemsPaidSum > 0 ? 'Due' : 'Pending');
+      // When installments aren't explicitly provided, derive bill totals from itemized payments
+      if (!hasIncomingInstallments && !markingPaid && !isInactive) {
+        const itemsPaidSum = round2(bill.items.reduce((s, it) => s + (parseFloat(it.paidAmount) || 0), 0));
+        const itemsDueSum = round2(bill.items.reduce((s, it) => s + (parseFloat(it.dueAmount) || 0), 0));
+        if (itemsPaidSum > 0 || itemsDueSum > 0 || bill.items.length > 0) {
+          bill.paidAmount = itemsPaidSum;
+          bill.dueAmount = itemsDueSum;
+          bill.status = itemsDueSum === 0 ? 'Paid' : (itemsPaidSum > 0 ? 'Due' : 'Pending');
+        }
       }
     }
 
-    // If bill status is marked Paid, ensure paidAmount equals amount and dueAmount is 0
-    if (bill.status === 'Paid' || updateData.status === 'Paid') {
-      bill.status = 'Paid';
-      bill.paidAmount = bill.amount;
-      bill.dueAmount = 0;
-    } else if (bill.paidAmount >= bill.amount && bill.amount > 0) {
-      bill.status = 'Paid';
-      bill.dueAmount = 0;
+    const totalBillAmount = round2(bill.amount || bill.grandTotal || 0);
+
+    if (!isInactive) {
+      if (markingPaid) {
+        const modeToUse = (incomingPayMethod && incomingPayMethod !== 'N/A' && incomingPayMethod !== 'Multiple')
+          ? incomingPayMethod
+          : (bill.paymentMethod && bill.paymentMethod !== 'N/A' && bill.paymentMethod !== 'Multiple' ? bill.paymentMethod : 'Cash');
+
+        if (!hasIncomingInstallments) {
+          const existingInstSum = round2((bill.installments || []).reduce((s, inst) => s + (Number(inst.amount) || 0), 0));
+          const remaining = round2(Math.max(0, totalBillAmount - existingInstSum));
+          if (remaining > 0) {
+            const baseRcpt = bill.receiptNumber || `RCPT-${(String(bill.invoiceNumber || bill.billId || '').replace(/\D/g, '') || '1001')}`;
+            if (!Array.isArray(bill.installments)) bill.installments = [];
+            bill.installments.push({
+              date: new Date(),
+              amount: remaining,
+              paymentMethod: modeToUse,
+              transactionId: updateData.transactionId || bill.transactionId || '',
+              receiptNumber: bill.installments.length > 0 ? `${baseRcpt}-${bill.installments.length + 1}` : baseRcpt,
+              notes: updateData.notes || (existingInstSum > 0 ? 'Remaining balance collected' : 'Marked as Paid')
+            });
+          }
+
+          if (!hasIncomingItems && Array.isArray(bill.items) && bill.items.length > 0) {
+            bill.items = bill.items.map(it => {
+              const itemObj = typeof it.toObject === 'function' ? it.toObject() : { ...it };
+              const cost = round2(itemObj.subtotal !== undefined ? itemObj.subtotal : (itemObj.total !== undefined ? itemObj.total : ((Number(itemObj.qty || 1) * Number(itemObj.price || itemObj.unitPrice || 0)) - Number(itemObj.discount || 0))));
+              const wasPaid = itemObj.status === 'Paid' && round2(itemObj.dueAmount || 0) === 0 && round2(itemObj.paidAmount || 0) >= cost;
+              const itemMode = wasPaid ? (itemObj.paymentMode || itemObj.paymentMethod || modeToUse) : modeToUse;
+              return {
+                ...itemObj,
+                subtotal: cost,
+                total: cost,
+                paymentMode: itemMode,
+                paymentMethod: itemMode,
+                paidAmount: cost,
+                dueAmount: 0,
+                status: 'Paid'
+              };
+            });
+          }
+        }
+
+        bill.status = 'Paid';
+        bill.paidAmount = totalBillAmount;
+        bill.dueAmount = 0;
+      } else if (markingPending && !hasIncomingInstallments) {
+        bill.status = 'Pending';
+        bill.paidAmount = 0;
+        bill.dueAmount = totalBillAmount;
+        bill.installments = [];
+      } else if (hasIncomingInstallments) {
+        const instPaidSum = round2(bill.installments.reduce((s, inst) => s + (Number(inst.amount) || 0), 0));
+        bill.paidAmount = instPaidSum;
+        bill.dueAmount = round2(Math.max(0, totalBillAmount - instPaidSum));
+        bill.status = (bill.dueAmount === 0 && (totalBillAmount > 0 || instPaidSum > 0))
+          ? 'Paid'
+          : (instPaidSum > 0 ? 'Due' : 'Pending');
+      } else if (bill.status === 'Paid' || (bill.paidAmount >= totalBillAmount && totalBillAmount > 0)) {
+        bill.status = 'Paid';
+        bill.paidAmount = totalBillAmount;
+        bill.dueAmount = 0;
+      }
+
+      if (Array.isArray(bill.installments) && bill.installments.length > 0) {
+        const instModes = [...new Set(bill.installments.filter(i => (Number(i.amount) || 0) > 0).map(i => i.paymentMethod).filter(m => m && m !== 'N/A'))];
+        if (instModes.length > 1) {
+          bill.paymentMethod = 'Multiple';
+        } else if (instModes.length === 1) {
+          bill.paymentMethod = instModes[0];
+        }
+      }
     }
 
     // Clear PDF cache to force regeneration on next download
     bill.invoiceUrl = undefined;
     bill.invoiceS3Key = undefined;
+    bill.invoiceFileName = undefined;
     bill.storageProvider = undefined;
 
     await bill.save();
@@ -794,7 +1149,10 @@ export const updateBill = async (req, res) => {
 
     res.json(bill);
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Bill No. already exists in this clinic. Please use a unique Bill No.' });
+    }
+    res.status(error.statusCode || 400).json({ message: error.message });
   }
 };
 
@@ -831,13 +1189,28 @@ export const getBillById = async (req, res) => {
 };
 export const createPOSBill = async (req, res) => {
   try {
-    const { patientId, patientName, patientPhone, items, discount = 0, paymentMethod, templateId, notes } = req.body;
+    const {
+      patientId, patientName, patientPhone, items, discount = 0, paymentMethod, templateId, notes,
+      billId: rawCustomBillId, invoiceNumber: rawCustomInvoiceNumber, receiptNumber: rawCustomReceiptNumber, date, billDate
+    } = req.body;
 
     if (!items || items.length === 0) {
       return res.status(400).json({ message: 'At least one item is required' });
     }
 
-    // 1. Generate Invoice Number (CLINIC-YYYY-XXXX)
+    const customBillId = normalizeBillCode(rawCustomBillId);
+    const customInvoiceNumber = normalizeBillCode(rawCustomInvoiceNumber);
+    const customReceiptNumber = normalizeBillCode(rawCustomReceiptNumber);
+    const hasCustomBillCodes = Boolean(customBillId || customInvoiceNumber || customReceiptNumber);
+    const allowCustomBillNumbers = await isCustomBillNumbersAllowed(req.tenantId);
+
+    if (hasCustomBillCodes && !allowCustomBillNumbers) {
+      return res.status(403).json({
+        message: 'Custom Bill No., Invoice No., and Receipt No. editing is locked. Ask Super Admin to grant permission for this clinic.'
+      });
+    }
+
+    // 1. Generate Invoice Number (CLINIC-YYYY-XXXX) unless custom provided
     const year = new Date().getFullYear();
     const counterName = `invoice_${req.tenantId}_${year}`;
     const counter = await Counter.findOneAndUpdate(
@@ -845,7 +1218,12 @@ export const createPOSBill = async (req, res) => {
       { $inc: { value: 1 } },
       { new: true, upsert: true }
     );
-    const invoiceNumber = `CLINIC-${year}-${String(counter.value).padStart(4, '0')}`;
+    const autoInvoiceNumber = `CLINIC-${year}-${String(counter.value).padStart(4, '0')}`;
+    const invoiceNumber = (allowCustomBillNumbers && customInvoiceNumber) ? customInvoiceNumber : (customBillId && allowCustomBillNumbers ? customBillId : autoInvoiceNumber);
+    const billId = (allowCustomBillNumbers && customBillId) ? customBillId : `POS-${Date.now()}`;
+    if (allowCustomBillNumbers && customBillId) {
+      await assertUniqueBillId(req.tenantId, billId);
+    }
 
     // 2. Process items and calculate totals
     let subtotal = 0;
@@ -883,13 +1261,16 @@ export const createPOSBill = async (req, res) => {
       discountType: 'flat'
     });
 
-    const receiptNumber = `RCPT-${year}-${String(counter.value).padStart(4, '0')}`;
+    const receiptNumber = (allowCustomBillNumbers && customReceiptNumber)
+      ? customReceiptNumber
+      : `RCPT-${year}-${String(counter.value).padStart(4, '0')}`;
 
     const newBill = new Billing({
       organizationId: req.tenantId,
       invoiceNumber,
       receiptNumber,
-      billId: `POS-${Date.now()}`, // Temporary internal ID
+      billId,
+      date: (date || billDate) ? new Date(date || billDate) : new Date(),
       patientId: patientId || 'WALKIN',
       patientName: patientName || 'Walk-in Patient',
       patientPhone: patientPhone || '',
@@ -912,7 +1293,10 @@ export const createPOSBill = async (req, res) => {
     res.status(201).json(newBill);
   } catch (error) {
     console.error('POS Billing error:', error);
-    res.status(400).json({ message: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: 'Bill No. already exists in this clinic. Please use a unique Bill No.' });
+    }
+    res.status(error.statusCode || 400).json({ message: error.message });
   }
 };
 

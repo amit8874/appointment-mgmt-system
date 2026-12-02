@@ -4,6 +4,7 @@ import { requireTenant } from '../middleware/tenant.js';
 import {
   getAllBills,
   getBillingStats,
+  getBillingPermissions,
   createBill,
   updateBillStatus,
   deleteBill,
@@ -31,6 +32,9 @@ router.get('/', getAllBills);
 
 // GET billing stats
 router.get('/stats', getBillingStats);
+
+// GET clinic billing permissions (e.g. custom Bill/Invoice/Receipt number editing)
+router.get('/permissions', getBillingPermissions);
 
 // GET billing records for a specific patient
 router.get('/patient/:patientId', getBillsByPatient);

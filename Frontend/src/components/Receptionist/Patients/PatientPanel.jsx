@@ -232,9 +232,10 @@ const PatientPanel = () => {
 
     try {
       const response = await api.get('/billing');
-      const pendingBills = response.data.filter(bill =>
+      const billsList = Array.isArray(response.data) ? response.data : (response.data?.bills || []);
+      const pendingBills = billsList.filter(bill =>
         (bill.patientId === patient.patientId || bill.patientId === patient._id) &&
-        (bill.status === 'Pending' || bill.status === 'pending')
+        ['Pending', 'Due', 'Partial', 'pending', 'due', 'partial'].includes(bill.status)
       );
 
       if (pendingBills.length === 0) {
@@ -243,8 +244,11 @@ const PatientPanel = () => {
       }
 
       for (const bill of pendingBills) {
+        const total = Number(bill.grandTotal || bill.netAmount || bill.amount || 0);
         await api.put(`/billing/${bill._id}`, {
           status: 'Paid',
+          paidAmount: total,
+          dueAmount: 0,
           paymentMethod: paymentMethod
         });
       }

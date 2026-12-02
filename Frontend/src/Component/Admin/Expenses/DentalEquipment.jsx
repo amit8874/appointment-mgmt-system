@@ -6,8 +6,11 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
-import * as XLSX from 'xlsx';
 import { expenseApi, commonApi } from '../../../services/api';
+import {
+  exportEquipmentExpensesExcel,
+  downloadExpensePdfResponse
+} from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
 
@@ -243,38 +246,33 @@ const DentalEquipment = () => {
     }
   };
 
-  // Export to Excel (Client-side)
-  const handleExportExcel = () => {
-    if (expenses.length === 0) {
-      toast.warning('No data available to export.');
-      return;
+  // Export to Excel (Client-side, fetches full filtered set)
+  const handleExportExcel = async () => {
+    try {
+      let exportList = expenses;
+      if (totalItems > expenses.length) {
+        const res = await expenseApi.getEquipment({
+          search: searchTerm,
+          filterType,
+          startDate: filterType === 'custom' ? customStartDate : undefined,
+          endDate: filterType === 'custom' ? customEndDate : undefined,
+          page: 1,
+          limit: 5000
+        });
+        exportList = res?.expenses || expenses;
+      }
+
+      if (!exportList || exportList.length === 0) {
+        toast.warning('No data available to export.');
+        return;
+      }
+
+      exportEquipmentExpensesExcel(exportList);
+      toast.success('Excel file exported successfully!');
+    } catch (error) {
+      console.error('Error exporting Excel:', error);
+      toast.error('Failed to export Excel file.');
     }
-
-    const exportData = expenses.map((e, idx) => ({
-      'S.No': idx + 1,
-      'Equipment Name': e.equipmentName,
-      'Brand': e.brand || '-',
-      'Model Number': e.modelNumber || '-',
-      'Vendor/Supplier': e.vendor || '-',
-      'Purchase Date': e.purchaseDate ? new Date(e.purchaseDate).toLocaleDateString() : '-',
-      'Invoice Number': e.invoiceNumber || '-',
-      'Warranty Expiry': e.warrantyExpiryDate ? new Date(e.warrantyExpiryDate).toLocaleDateString() : '-',
-      'Quantity': e.quantity,
-      'Unit Price (INR)': e.unitPrice,
-      'GST Amount (INR)': e.gstAmount,
-      'Total Amount (INR)': e.totalAmount,
-      'Payment Method': e.paymentMethod,
-      'Payment Status': e.paymentStatus,
-      'Notes': e.notes || '-'
-    }));
-
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Equipment Expenses');
-
-    const dateStr = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(workbook, `Dental_Equipment_Expenses_${dateStr}.xlsx`);
-    toast.success('Excel file exported successfully!');
   };
 
   // Export to PDF (Backend Puppeteer call)
@@ -288,18 +286,11 @@ const DentalEquipment = () => {
       };
       toast.info('Generating PDF Report...');
       const response = await expenseApi.downloadEquipmentPdf(params);
-      const blob = new Blob([response.data], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `Dental_Equipment_Expenses_${Date.now()}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode.removeChild(link);
+      await downloadExpensePdfResponse(response, 'Dental_Equipment_Expenses');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
-      toast.error('Failed to generate PDF report.');
+      toast.error(error?.message || 'Failed to generate PDF report.');
     }
   };
 

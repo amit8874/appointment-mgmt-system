@@ -7,8 +7,11 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
-import * as XLSX from 'xlsx';
 import { expenseApi, commonApi } from '../../../services/api';
+import {
+  exportOtherExpensesExcel,
+  downloadExpensePdfResponse
+} from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
 import MoreExpensesDashboard from './MoreExpensesDashboard';
@@ -258,36 +261,33 @@ const MoreExpenses = () => {
     }
   };
 
-  // Export to Excel (Client-side)
-  const handleExportExcel = () => {
-    if (expenses.length === 0) {
-      toast.warning('No data available to export.');
-      return;
+  // Export to Excel (Client-side, fetches full filtered set)
+  const handleExportExcel = async () => {
+    try {
+      let exportList = expenses;
+      if (totalItems > expenses.length) {
+        const res = await expenseApi.getOtherExpenses({
+          search: searchTerm,
+          filterType,
+          startDate: filterType === 'custom' ? customStartDate : undefined,
+          endDate: filterType === 'custom' ? customEndDate : undefined,
+          page: 1,
+          limit: 5000
+        });
+        exportList = res?.expenses || expenses;
+      }
+
+      if (!exportList || exportList.length === 0) {
+        toast.warning('No data available to export.');
+        return;
+      }
+
+      exportOtherExpensesExcel(exportList);
+      toast.success('Excel file exported successfully!');
+    } catch (error) {
+      console.error('Error exporting Excel:', error);
+      toast.error('Failed to export Excel file.');
     }
-
-    const exportData = expenses.map((e, idx) => ({
-      'S.No': idx + 1,
-      'Expense/Item Name': e.expenseName,
-      'Category': e.category,
-      'Paid To / Vendor': e.vendor || '-',
-      'Expense Date': e.purchaseDate ? new Date(e.purchaseDate).toLocaleDateString() : '-',
-      'Invoice Number': e.invoiceNumber || '-',
-      'Quantity': e.quantity,
-      'Unit Cost (INR)': e.unitPrice,
-      'GST Amount (INR)': e.gstAmount,
-      'Total Amount (INR)': e.totalAmount,
-      'Payment Method': e.paymentMethod,
-      'Payment Status': e.paymentStatus,
-      'Notes': e.notes || '-'
-    }));
-
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'More Expenses');
-
-    const dateStr = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(workbook, `More_Clinic_Expenses_${dateStr}.xlsx`);
-    toast.success('Excel file exported successfully!');
   };
 
   // Export to PDF (Backend Puppeteer call)
@@ -301,18 +301,11 @@ const MoreExpenses = () => {
       };
       toast.info('Generating PDF Report...');
       const response = await expenseApi.downloadOtherPdf(params);
-      const blob = new Blob([response.data], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `More_Expenses_${Date.now()}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode.removeChild(link);
+      await downloadExpensePdfResponse(response, 'More_Expenses');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
-      toast.error('Failed to generate PDF report.');
+      toast.error(error?.message || 'Failed to generate PDF report.');
     }
   };
 

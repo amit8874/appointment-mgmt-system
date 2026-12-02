@@ -9,9 +9,9 @@ import { generateExpenseReportPDF } from '../services/pdfService.js';
 import { resolveS3UrlIfNeeded, deleteFileFromS3 } from '../services/s3Service.js';
 import mongoose from 'mongoose';
 
-// Helper to construct date filters
-const getDateFilter = (filterType, startDate, endDate, dateField, month, year) => {
-  if (!filterType || filterType === 'all') return {};
+// Helper to resolve start/end Date bounds for expense and revenue filters
+const getDateRangeBounds = (filterType, startDate, endDate, month, year) => {
+  if (!filterType || filterType === 'all') return null;
 
   const now = new Date();
   let start;
@@ -79,9 +79,17 @@ const getDateFilter = (filterType, startDate, endDate, dateField, month, year) =
   }
 
   if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) {
-    return {};
+    return null;
   }
+  return { start, end };
+};
 
+// Helper to construct date filters
+const getDateFilter = (filterType, startDate, endDate, dateField, month, year) => {
+  const bounds = getDateRangeBounds(filterType, startDate, endDate, month, year);
+  if (!bounds) return {};
+
+  const { start, end } = bounds;
   const startIso = start.toISOString();
   const endIso = end.toISOString();
 
@@ -98,6 +106,110 @@ const getDateFilter = (filterType, startDate, endDate, dateField, month, year) =
   }
 
   return { $or: dateConditions };
+};
+
+// Helper to aggregate collected clinic revenue across both installment-based and direct bills.
+// Only collected (paid) amounts are counted; pending/unpaid portions and Cancelled/Dead bills are excluded.
+const aggregateCollectedRevenue = async ({ orgId, dateBounds, interval = null }) => {
+  const dateRangeMatch = dateBounds
+    ? { effectivePayDate: { $gte: dateBounds.start, $lte: dateBounds.end } }
+    : {};
+
+  const groupIdExpr = interval === null
+    ? null
+    : (interval === 'day'
+      ? {
+          year: { $year: '$effectivePayDate' },
+          month: { $month: '$effectivePayDate' },
+          day: { $dayOfMonth: '$effectivePayDate' }
+        }
+      : {
+          year: { $year: '$effectivePayDate' },
+          month: { $month: '$effectivePayDate' }
+        });
+
+  const safeBillDateExpr = {
+    $ifNull: [
+      { $cond: [{ $eq: ['$date', ''] }, null, '$date'] },
+      '$createdAt'
+    ]
+  };
+
+  const safeInstallmentDateExpr = {
+    $toDate: {
+      $ifNull: [
+        { $cond: [{ $eq: ['$installments.date', ''] }, null, '$installments.date'] },
+        safeBillDateExpr
+      ]
+    }
+  };
+
+  const nonInstPaidAmountExpr = {
+    $cond: [
+      { $eq: ['$status', 'Paid'] },
+      { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+      { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+    ]
+  };
+
+  const [instRevenue, nonInstRevenue] = await Promise.all([
+    Billing.aggregate([
+      {
+        $match: {
+          organizationId: orgId,
+          status: { $nin: ['Cancelled', 'Dead'] },
+          'installments.0': { $exists: true }
+        }
+      },
+      { $unwind: '$installments' },
+      {
+        $addFields: {
+          effectivePayDate: safeInstallmentDateExpr
+        }
+      },
+      {
+        $match: {
+          'installments.amount': { $gt: 0 },
+          ...dateRangeMatch
+        }
+      },
+      {
+        $group: {
+          _id: groupIdExpr,
+          total: { $sum: '$installments.amount' }
+        }
+      }
+    ]),
+    Billing.aggregate([
+      {
+        $match: {
+          organizationId: orgId,
+          status: { $nin: ['Cancelled', 'Dead'] },
+          'installments.0': { $exists: false }
+        }
+      },
+      {
+        $addFields: {
+          effectivePayDate: { $toDate: safeBillDateExpr },
+          effectivePaidAmount: nonInstPaidAmountExpr
+        }
+      },
+      {
+        $match: {
+          effectivePaidAmount: { $gt: 0 },
+          ...dateRangeMatch
+        }
+      },
+      {
+        $group: {
+          _id: groupIdExpr,
+          total: { $sum: '$effectivePaidAmount' }
+        }
+      }
+    ])
+  ]);
+
+  return [...instRevenue, ...nonInstRevenue];
 };
 
 // ==========================================
@@ -228,6 +340,15 @@ export const deleteEquipmentExpense = async (req, res) => {
   }
 };
 
+const sendExpensePdfResponse = async (res, { expenses, title, filenamePrefix, org, filterOptions }) => {
+  const pdfRaw = await generateExpenseReportPDF(expenses, title, org, filterOptions);
+  const pdfBuffer = Buffer.isBuffer(pdfRaw) ? pdfRaw : Buffer.from(pdfRaw);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename=${filenamePrefix}_${Date.now()}.pdf`);
+  res.setHeader('Content-Length', pdfBuffer.length);
+  return res.send(pdfBuffer);
+};
+
 export const exportEquipmentExpensesPDF = async (req, res) => {
   try {
     const { search, filterType, startDate, endDate, month, year } = req.query;
@@ -240,13 +361,16 @@ export const exportEquipmentExpensesPDF = async (req, res) => {
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
-    const expenses = await DentalEquipmentExpense.find(query).sort({ purchaseDate: -1 });
-    const org = await Organization.findById(req.tenantId);
+    const expenses = await DentalEquipmentExpense.find(query).sort({ purchaseDate: -1 }).lean();
+    const org = await Organization.findById(req.tenantId).lean();
 
-    const pdfBuffer = await generateExpenseReportPDF(expenses, 'Dental Equipment Expenses', org);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Dental_Equipment_Expenses_${Date.now()}.pdf`);
-    res.send(pdfBuffer);
+    await sendExpensePdfResponse(res, {
+      expenses,
+      title: 'Dental Equipment Expenses',
+      filenamePrefix: 'Dental_Equipment_Expenses',
+      org,
+      filterOptions: { filterType, startDate, endDate, month, year, search }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -412,13 +536,16 @@ export const exportConsumerProductExpensesPDF = async (req, res) => {
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
-    const expenses = await DentalConsumerProductExpense.find(query).sort({ purchaseDate: -1 });
-    const org = await Organization.findById(req.tenantId);
+    const expenses = await DentalConsumerProductExpense.find(query).sort({ purchaseDate: -1 }).lean();
+    const org = await Organization.findById(req.tenantId).lean();
 
-    const pdfBuffer = await generateExpenseReportPDF(expenses, 'Dental Consumer Product Expenses', org);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Dental_Consumer_Product_Expenses_${Date.now()}.pdf`);
-    res.send(pdfBuffer);
+    await sendExpensePdfResponse(res, {
+      expenses,
+      title: 'Dental Consumer Product Expenses',
+      filenamePrefix: 'Dental_Consumer_Product_Expenses',
+      org,
+      filterOptions: { filterType, startDate, endDate, month, year, search }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -598,13 +725,16 @@ export const exportLabExpensesPDF = async (req, res) => {
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'sentDate', month, year);
     Object.assign(query, dateFilter);
 
-    const expenses = await DentalLabExpense.find(query).sort({ sentDate: -1 });
-    const org = await Organization.findById(req.tenantId);
+    const expenses = await DentalLabExpense.find(query).sort({ sentDate: -1 }).lean();
+    const org = await Organization.findById(req.tenantId).lean();
 
-    const pdfBuffer = await generateExpenseReportPDF(expenses, 'Dental Lab Expenses', org);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Dental_Lab_Expenses_${Date.now()}.pdf`);
-    res.send(pdfBuffer);
+    await sendExpensePdfResponse(res, {
+      expenses,
+      title: 'Dental Lab Expenses',
+      filenamePrefix: 'Dental_Lab_Expenses',
+      org,
+      filterOptions: { filterType, startDate, endDate, month, year, search }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -752,13 +882,16 @@ export const exportOtherExpensesPDF = async (req, res) => {
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
-    const expenses = await OtherExpense.find(query).sort({ purchaseDate: -1 });
-    const org = await Organization.findById(req.tenantId);
+    const expenses = await OtherExpense.find(query).sort({ purchaseDate: -1 }).lean();
+    const org = await Organization.findById(req.tenantId).lean();
 
-    const pdfBuffer = await generateExpenseReportPDF(expenses, 'More Expenses', org);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=More_Expenses_${Date.now()}.pdf`);
-    res.send(pdfBuffer);
+    await sendExpensePdfResponse(res, {
+      expenses,
+      title: 'More Expenses',
+      filenamePrefix: 'More_Expenses',
+      org,
+      filterOptions: { filterType, startDate, endDate, month, year, search }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -857,18 +990,15 @@ export const getExpenseDashboardStats = async (req, res) => {
     const orgId = new mongoose.Types.ObjectId(req.tenantId);
     const { filterType, startDate, endDate, month, year } = req.query;
 
-    const billFilter = getDateFilter(filterType, startDate, endDate, 'date', month, year);
+    const dateBounds = getDateRangeBounds(filterType, startDate, endDate, month, year);
     const eqFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     const consFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     const labFilter = getDateFilter(filterType, startDate, endDate, 'sentDate', month, year);
     const otherFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
 
-    // 1. Total Revenue (sum of paidAmount in Bills)
-    const revenueResult = await Billing.aggregate([
-      { $match: { organizationId: orgId, ...billFilter } },
-      { $group: { _id: null, total: { $sum: '$paidAmount' } } }
-    ]);
-    const totalRevenue = revenueResult[0]?.total || 0;
+    // 1. Total Revenue (only collected/paid amounts from installments or direct bills; pending portions excluded)
+    const revenueRows = await aggregateCollectedRevenue({ orgId, dateBounds });
+    const totalRevenue = Math.round((revenueRows.reduce((sum, r) => sum + (Number(r.total) || 0), 0) + Number.EPSILON) * 100) / 100;
 
     // 2. Dental Equipment Expenses
     const equipmentResult = await DentalEquipmentExpense.aggregate([
@@ -993,12 +1123,15 @@ export const exportUnifiedExpensesPDF = async (req, res) => {
       return dateB - dateA;
     });
 
-    const org = await Organization.findById(req.tenantId);
+    const org = await Organization.findById(req.tenantId).lean();
 
-    const pdfBuffer = await generateExpenseReportPDF(allExpenses, 'Unified Expense Reports', org);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=Unified_Expense_Reports_${Date.now()}.pdf`);
-    res.send(pdfBuffer);
+    await sendExpensePdfResponse(res, {
+      expenses: allExpenses,
+      title: 'Unified Expense Reports',
+      filenamePrefix: 'Unified_Expense_Reports',
+      org,
+      filterOptions: { filterType, startDate, endDate, month, year }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1022,22 +1155,11 @@ export const getExpenseAnalytics = async (req, res) => {
     }
 
     // Get matching date filters
+    const dateBounds = getDateRangeBounds(filterType, startDate, endDate, month, year);
     const eqFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     const consFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     const labFilter = getDateFilter(filterType, startDate, endDate, 'sentDate', month, year);
-    const billFilter = getDateFilter(filterType, startDate, endDate, 'date', month, year);
     const otherFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
-
-    const groupOid = interval === 'day' 
-      ? {
-          year: { $year: { $toDate: { $ifNull: ['$date', '$createdAt'] } } },
-          month: { $month: { $toDate: { $ifNull: ['$date', '$createdAt'] } } },
-          day: { $dayOfMonth: { $toDate: { $ifNull: ['$date', '$createdAt'] } } }
-        }
-      : {
-          year: { $year: { $toDate: { $ifNull: ['$date', '$createdAt'] } } },
-          month: { $month: { $toDate: { $ifNull: ['$date', '$createdAt'] } } }
-        };
 
     const eqGroupOid = interval === 'day'
       ? {
@@ -1061,11 +1183,8 @@ export const getExpenseAnalytics = async (req, res) => {
           month: { $month: { $toDate: { $ifNull: ['$sentDate', '$createdAt'] } } }
         };
 
-    // Revenue
-    const revenueData = await Billing.aggregate([
-      { $match: { organizationId: orgId, ...billFilter } },
-      { $group: { _id: groupOid, total: { $sum: '$paidAmount' } } }
-    ]);
+    // Revenue (only collected/paid amounts from installments or direct bills; pending portions excluded)
+    const revenueData = await aggregateCollectedRevenue({ orgId, dateBounds, interval });
 
     // Equipment
     const equipmentData = await DentalEquipmentExpense.aggregate([
@@ -1117,7 +1236,7 @@ export const getExpenseAnalytics = async (req, res) => {
           netProfit: 0
         };
       }
-      timelineMap[key][field] = amount;
+      timelineMap[key][field] = Math.round(((timelineMap[key][field] || 0) + (Number(amount) || 0) + Number.EPSILON) * 100) / 100;
     };
 
     revenueData.forEach(item => addToMap(item._id.year, item._id.month, item._id.day, 'revenue', item.total));

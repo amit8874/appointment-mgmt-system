@@ -16,6 +16,7 @@ import InvoiceTemplate from '../../Shared/InvoiceTemplate';
 import { useAuth } from '../../../context/AuthContext';
 import Pagination from '../../common/Pagination';
 import { normalizePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../Shared/CustomBillNumberInputs';
 
 // --- Status Badge Component ---
 const StatusBadge = ({ status }) => {
@@ -396,6 +397,8 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
   const [medicineSuggestions, setMedicineSuggestions] = useState([]);
   const [activeMedicineRow, setActiveMedicineRow] = useState(-1);
   const [medicineQuery, setMedicineQuery] = useState('');
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
 
   useEffect(() => {
     if (billType !== 'General') {
@@ -565,7 +568,9 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
         discount: billData.discounts,
         notes: `Bill Type: ${billType}`,
         paymentMethod: billData.paymentMode,
-        billType: billType
+        billType: billType,
+        ...(billData.appointmentDate ? { date: new Date(billData.appointmentDate), billDate: billData.appointmentDate } : {}),
+        ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {})
       });
 
       const transformedBill = transformApiData(newBill);
@@ -579,7 +584,7 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
       onCancel();
     } catch (error) {
       console.error('Error creating bill:', error);
-      setStatusMessage('Error: Failed to create bill.');
+      setStatusMessage('Error: ' + (error.response?.data?.message || 'Failed to create bill.'));
     } finally {
       setSaving(false);
     }
@@ -638,6 +643,16 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
               <InputField label="Doctor" name="doctorName" value={billData.doctorName} onChange={handleInputChange} readOnly />
               <InputField label="Date" name="appointmentDate" type="date" value={billData.appointmentDate} onChange={handleInputChange} />
             </div>
+            {allowCustomBillNumbers && (
+              <div className="pt-4">
+                <CustomBillNumberInputs
+                  billId={customNumbers.billId}
+                  invoiceNumber={customNumbers.invoiceNumber}
+                  receiptNumber={customNumbers.receiptNumber}
+                  onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+                />
+              </div>
+            )}
           </div>
 
           <div className="p-6 bg-sky-50 rounded-xl shadow-lg border border-sky-200">

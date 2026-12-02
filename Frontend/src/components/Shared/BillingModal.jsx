@@ -4,6 +4,7 @@ import { toast } from 'react-toastify';
 import InvoiceTemplate from './InvoiceTemplate';
 import { useAuth } from '../../context/AuthContext';
 import { createPortal } from 'react-dom';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from './CustomBillNumberInputs';
 
 const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
   const { user } = useAuth();
@@ -34,6 +35,8 @@ const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
   const [bill, setBill] = useState(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
 
   useEffect(() => {
     setData(prev => ({ ...prev, ...initialData }));
@@ -100,6 +103,12 @@ const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
       ? (data.total * (data.discount || 0)) / 100
       : (data.discount || 0);
 
+    const resolvedPaymentMethod = data.paymentMode === 'cash'
+      ? 'Cash'
+      : (data.paymentMode === 'upi'
+        ? 'UPI'
+        : (data.paymentMode === 'netbanking' ? 'Card' : 'Cash'));
+
     try {
       const { billingApi } = await import('../../services/api');
       const newBill = await billingApi.create({
@@ -116,13 +125,16 @@ const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
         appointmentId: data.appointmentId || null,
         appointmentDate: data.appointmentDate || null,
         appointmentTime: data.appointmentTime || null,
+        ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {}),
         items: data.items && data.items.length > 0 ? data.items.map(item => ({
           ...item,
           quantity: item.qty || item.quantity || 1,
           qty: item.qty || item.quantity || 1,
           price: item.price || item.cost || item.unitPrice || 0,
           cost: item.cost || item.price || item.unitPrice || 0,
-          unitPrice: item.unitPrice || item.price || item.cost || 0
+          unitPrice: item.unitPrice || item.price || item.cost || 0,
+          paymentMode: resolvedPaymentMethod,
+          paymentMethod: resolvedPaymentMethod
         })) : [
           {
             description: 'Consultation Fee',
@@ -130,18 +142,21 @@ const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
             price: data.total,
             unitPrice: data.total,
             qty: 1,
-            quantity: 1
+            quantity: 1,
+            paymentMode: resolvedPaymentMethod,
+            paymentMethod: resolvedPaymentMethod
           }
         ],
         status,
         notes: data.notes,
-        paymentMode: data.paymentMode,
+        paymentMode: resolvedPaymentMethod,
+        paymentMethod: paid > 0 ? resolvedPaymentMethod : 'N/A',
         transactionId: data.transactionId || null,
         billType: data.billType || 'General',
         installments: paid > 0 ? [{
           date: new Date(),
           amount: paid,
-          paymentMethod: data.paymentMode === 'cash' ? 'Cash' : (data.paymentMode === 'upi' ? 'UPI' : (data.paymentMode === 'netbanking' ? 'Card' : 'N/A')),
+          paymentMethod: resolvedPaymentMethod,
           transactionId: data.transactionId || '',
           notes: 'Initial payment / Installment'
         }] : []
@@ -480,6 +495,17 @@ const BillingModal = ({ initialData = {}, onClose, onComplete }) => {
                         <p className="text-orange-600 text-sm mt-1">Due: ₹{calculateDue().toFixed(2)}</p>
                       )}
                     </div>
+
+                    {allowCustomBillNumbers && (
+                      <div className="mb-4">
+                        <CustomBillNumberInputs
+                          billId={customNumbers.billId}
+                          invoiceNumber={customNumbers.invoiceNumber}
+                          receiptNumber={customNumbers.receiptNumber}
+                          onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+                        />
+                      </div>
+                    )}
 
                     {/* Notes */}
                     <div className="mb-4">

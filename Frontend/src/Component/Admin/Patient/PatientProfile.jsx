@@ -83,6 +83,7 @@ import OviaanDefaultPharmacyInvoiceTemplate from '../../../components/billing/te
 import { useAuth } from '../../../context/AuthContext';
 import DentalConsentFormModal from './DentalConsentFormModal';
 import AddPharmacyMedicineBillModal from './AddPharmacyMedicineBillModal';
+import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import DentalBillingCreatorModal from './DentalBillingCreatorModal';
 import Pagination from '../../../components/common/Pagination';
 import AddFollowUpReminderModal from '../../../components/reminders/AddFollowUpReminderModal';
@@ -2301,13 +2302,17 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
         date: it.date || bill.date || bill.createdAt
       }));
 
-      if (targetProcedureName && Array.isArray(bill.items)) {
+      if (targetProcedureName && Array.isArray(bill.items) && bill.items.length > 0) {
         updatedItems = updatedItems.map(it => {
           if ((it.description || it.procedureName) === targetProcedureName) {
             const cost = parseFloat(it.subtotal || it.total || ((it.qty || 1) * (it.price || 0) - (it.discount || 0))) || 0;
-            const currentPaid = parseFloat(it.paidAmount !== undefined ? it.paidAmount : (it.status === 'Pending' ? 0 : cost)) || 0;
+            const currentPaid = parseFloat(
+              it.paidAmount !== undefined
+                ? it.paidAmount
+                : (bill.status === 'Pending' || it.status === 'Pending' ? 0 : cost)
+            ) || 0;
             const newPaid = Math.min(cost, currentPaid + amt);
-            const newDue = Math.max(0, cost - newPaid);
+            const newDue = Math.max(0, Math.round((cost - newPaid) * 100) / 100);
             return {
               ...it,
               subtotal: cost,
@@ -2323,15 +2328,16 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
         });
       }
 
-      const totalPaidSum = updatedItems.reduce((s, it) => s + (parseFloat(it.paidAmount) || 0), 0);
-      const totalDueSum = updatedItems.reduce((s, it) => s + (parseFloat(it.dueAmount) || 0), 0);
+      const instPaidSum = Math.round(updatedInstallments.reduce((s, inst) => s + (parseFloat(inst.amount) || 0), 0) * 100) / 100;
+      const billTotalAmount = parseFloat(bill.amount || totals.grandTotal || 0);
+      const computedDue = Math.max(0, Math.round((billTotalAmount - instPaidSum) * 100) / 100);
 
       const updatedBill = await billingApi.update(bill._id, {
         installments: updatedInstallments,
-        items: updatedItems,
-        paidAmount: totalPaidSum,
-        dueAmount: totalDueSum,
-        status: totalDueSum === 0 ? 'Paid' : 'Due'
+        ...(updatedItems.length > 0 ? { items: updatedItems } : {}),
+        paidAmount: instPaidSum,
+        dueAmount: computedDue,
+        status: computedDue === 0 ? 'Paid' : (instPaidSum > 0 ? 'Due' : 'Pending')
       });
 
       if (onUpdateBill) {
@@ -2923,7 +2929,9 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
 
     return {
       _id: bill?._id,
-      billId: bill?.billId,
+      billId: bill?.billId || '',
+      invoiceNumber: bill?.invoiceNumber || bill?.billId || '',
+      receiptNumber: bill?.receiptNumber || '',
       date: formatToYMD(bill?.date || bill?.billDate || bill?.createdAt),
       status: bill?.status || 'Pending',
       paymentMethod: bill?.paymentMethod || 'Cash',
@@ -2937,6 +2945,7 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
   });
 
   const [loading, setLoading] = useState(false);
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
 
   // Recalculates gross, discount, grand total, paid and due from treatment items
   const recalculateTotals = (itemsList, overallDiscountVal) => {
@@ -3160,7 +3169,9 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
       }
 
       // Generate or preserve installments to match treatment paid amounts
-      const baseRcpt = bill.receiptNumber || `RCPT-${(String(bill.invoiceNumber || bill.billId || '').replace(/\D/g, '') || '1001')}`;
+      const baseRcpt = (allowCustomBillNumbers && formData.receiptNumber?.trim())
+        ? formData.receiptNumber.trim()
+        : (bill.receiptNumber || `RCPT-${(String(bill.invoiceNumber || bill.billId || '').replace(/\D/g, '') || '1001')}`);
       const updatedInstallments = [];
       formattedItems.forEach((it, idx) => {
         if (it.paidAmount > 0) {
@@ -3190,7 +3201,12 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
         discountAmount: totals.discountAmount,
         paidAmount: totals.paidAmount,
         dueAmount: totals.dueAmount,
-        notes: formData.notes
+        notes: formData.notes,
+        ...(allowCustomBillNumbers ? {
+          billId: (formData.billId || '').trim(),
+          invoiceNumber: (formData.invoiceNumber || formData.billId || '').trim(),
+          receiptNumber: (formData.receiptNumber || '').trim()
+        } : {})
       };
 
       await billingApi.update(bill._id, updatedData);
@@ -3224,6 +3240,16 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 custom-scrollbar">
+          {allowCustomBillNumbers && (
+            <CustomBillNumberInputs
+              billId={formData.billId}
+              invoiceNumber={formData.invoiceNumber}
+              receiptNumber={formData.receiptNumber}
+              onChange={(field, val) => setFormData(p => ({ ...p, [field]: val }))}
+              isEdit={true}
+            />
+          )}
+
           {/* Top metadata grid: Date, Default Payment Mode, Auto Status */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-100 p-4 rounded-2xl">
             <div className="space-y-1">
@@ -3689,7 +3715,8 @@ const TabBilling = ({
 
   const handleMarkPaid = async (bill) => {
     try {
-      await billingApi.update(bill._id, { status: 'Paid', paidAmount: bill.amount, dueAmount: 0 });
+      const payMethod = bill.paymentMethod && bill.paymentMethod !== 'N/A' ? bill.paymentMethod : 'Cash';
+      await billingApi.update(bill._id, { status: 'Paid', paidAmount: bill.amount, dueAmount: 0, paymentMethod: payMethod });
       toast.success("Bill marked as Paid");
       fetchBills();
     } catch (error) {
@@ -5798,6 +5825,12 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
   const [doctorName, setDoctorName] = useState(editingBill?.visitingDoctorDetails?.doctorName || editingBill?.doctorName || '');
   const [doctorSpecialty, setDoctorSpecialty] = useState(editingBill?.visitingDoctorDetails?.doctorSpecialty || '');
   const [doctorPhone, setDoctorPhone] = useState(editingBill?.visitingDoctorDetails?.doctorPhone || '');
+  const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [customNumbers, setCustomNumbers] = useState({
+    billId: editingBill?.billId || '',
+    invoiceNumber: editingBill?.invoiceNumber || editingBill?.billId || '',
+    receiptNumber: editingBill?.receiptNumber || ''
+  });
   const [visitDate, setVisitDate] = useState(() => {
     if (editingBill?.date) {
       try {
@@ -5917,7 +5950,16 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
           doctorPaymentMode: doctorPaymentMode || 'Cash',
           clinicShare: 0
         },
-        notes: notes.trim()
+        notes: notes.trim(),
+        ...(allowCustomBillNumbers
+          ? (editingBill?._id
+              ? {
+                  billId: customNumbers.billId.trim(),
+                  invoiceNumber: (customNumbers.invoiceNumber || customNumbers.billId).trim(),
+                  receiptNumber: customNumbers.receiptNumber.trim()
+                }
+              : buildCustomBillNumbersPayload(customNumbers))
+          : {})
       };
 
       let savedBill;
@@ -6171,6 +6213,16 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
               />
             </div>
           </div>
+
+          {allowCustomBillNumbers && (
+            <CustomBillNumberInputs
+              billId={customNumbers.billId}
+              invoiceNumber={customNumbers.invoiceNumber}
+              receiptNumber={customNumbers.receiptNumber}
+              onChange={(field, val) => setCustomNumbers(prev => ({ ...prev, [field]: val }))}
+              isEdit={Boolean(editingBill?._id)}
+            />
+          )}
 
           {/* Action Buttons */}
           <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-3 pt-4 border-t border-slate-200">

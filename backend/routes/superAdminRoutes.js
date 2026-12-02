@@ -17,6 +17,7 @@ import {
   updateTrialPeriod,
   manualUpgradePlan,
   updateOrganizationAiAccess,
+  updateOrganizationBillingAccess,
   getOrganizationDoctors,
   verifyDoctorBySuperAdmin,
   rejectDoctorBySuperAdmin,
@@ -117,6 +118,13 @@ router.patch('/organizations/:id/plan', manualUpgradePlan);
  * @access  Super Admin
  */
 router.patch('/organizations/:id/ai-access', updateOrganizationAiAccess);
+
+/**
+ * @route   PATCH /api/superadmin/organizations/:id/billing-access
+ * @desc    Grant or revoke clinic permission to edit Bill No., Invoice No., and Receipt No.
+ * @access  Super Admin
+ */
+router.patch('/organizations/:id/billing-access', updateOrganizationBillingAccess);
 
 /**
  * @route   PUT /api/superadmin/organizations/:orgId/subscription/override

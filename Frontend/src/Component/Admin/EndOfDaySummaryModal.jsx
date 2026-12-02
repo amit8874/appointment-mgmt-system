@@ -45,8 +45,8 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
       const [todayApptRes, tomorrowApptRes, billsRes, expRes] = await Promise.all([
         api.get(`/appointments/today?date=${todayStr}`).catch(() => ({ data: [] })),
         api.get(`/appointments/today?date=${tomorrowStr}`).catch(() => ({ data: [] })),
-        api.get('/billing', { params: { limit: 500, page: 1 } }).catch(() => ({ data: [] })),
-        expenseApi.getUnifiedExpenses({ filterType: 'today' }).catch(() => ({ total: 0 })),
+        api.get('/billing', { params: { limit: 5000, page: 1 } }).catch(() => ({ data: [] })),
+        expenseApi.getUnifiedExpenses({ filterType: 'today' }).catch(() => ({ summary: { grandTotal: 0 } })),
       ]);
 
       const todayAppts = Array.isArray(todayApptRes.data) ? todayApptRes.data : [];
@@ -58,14 +58,13 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
       const cancelledAppts = todayAppts.filter((a) => a.status === 'cancelled').length;
       const waitingAppts = todayAppts.length - completedAppts - cancelledAppts;
 
+      const toLocalDateStr = (raw) => {
+        if (!raw) return null;
+        const parsed = new Date(raw);
+        return isNaN(parsed.getTime()) ? null : format(parsed, 'yyyy-MM-dd');
+      };
+
       const rawBills = Array.isArray(billsRes.data) ? billsRes.data : (billsRes.data?.bills || []);
-      const todayBills = rawBills.filter((b) => {
-        if (b.status === 'Cancelled' || b.status === 'Dead') return false;
-        const d = b.date || b.createdAt;
-        if (!d) return false;
-        const billDateStr = format(new Date(d), 'yyyy-MM-dd');
-        return billDateStr === todayStr;
-      });
 
       let totalBilled = 0;
       let totalCollected = 0;
@@ -73,6 +72,7 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
       const modeSplit = { Cash: 0, UPI: 0, Card: 0, Bank: 0, Other: 0 };
 
       const addModeAmount = (mode, amt) => {
+        if (!(amt > 0)) return;
         const m = String(mode || 'Other').toLowerCase();
         if (m.includes('cash')) modeSplit.Cash += amt;
         else if (m.includes('upi')) modeSplit.UPI += amt;
@@ -81,7 +81,10 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
         else modeSplit.Other += amt;
       };
 
-      for (const b of todayBills) {
+      for (const b of rawBills) {
+        if (b.status === 'Cancelled' || b.status === 'Dead') continue;
+
+        const isBillToday = toLocalDateStr(b.date || b.createdAt) === todayStr;
         const grand = Number(b.grandTotal || b.netAmount || b.amount || 0);
         const paid =
           b.status === 'Paid'
@@ -94,20 +97,56 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
             ? Math.max(0, Number(b.dueAmount))
             : Math.max(0, grand - paid);
 
-        totalBilled += grand;
-        totalCollected += paid;
-        totalDue += due;
+        if (isBillToday) {
+          totalBilled += grand;
+          totalDue += due;
+        }
 
         if (Array.isArray(b.installments) && b.installments.length > 0) {
           for (const inst of b.installments) {
-            addModeAmount(inst.paymentMethod, Number(inst.amount || 0));
+            const instAmt = Number(inst.amount || 0);
+            if (instAmt <= 0) continue;
+            const instDateStr = toLocalDateStr(inst.date || b.date || b.createdAt);
+            if (instDateStr === todayStr) {
+              totalCollected += instAmt;
+              addModeAmount(inst.paymentMethod || b.paymentMethod, instAmt);
+            }
           }
-        } else if (paid > 0) {
-          addModeAmount(b.paymentMethod, paid);
+        } else if (isBillToday && paid > 0) {
+          totalCollected += paid;
+
+          const items = Array.isArray(b.items) ? b.items : [];
+          const hasItemModes = items.some((it) => Boolean(it.paymentMode || it.paymentMethod));
+          if (hasItemModes) {
+            const itemSplits = items.map((it) => {
+              const cost = Number(
+                it.subtotal ??
+                  ((Number(it.qty || 1) * Number(it.unitPrice ?? it.cost ?? it.price ?? 0)) - Number(it.discount || 0))
+              ) || 0;
+              const itemPaid = Number(
+                it.paidAmount !== undefined
+                  ? it.paidAmount
+                  : it.status === 'Pending'
+                  ? 0
+                  : cost
+              ) || 0;
+              return { mode: it.paymentMode || it.paymentMethod || b.paymentMethod, amount: itemPaid };
+            });
+            const splitSum = itemSplits.reduce((s, it) => s + it.amount, 0);
+            if (Math.abs(splitSum - paid) <= 0.01) {
+              for (const s of itemSplits) {
+                addModeAmount(s.mode, s.amount);
+              }
+            } else {
+              addModeAmount(b.paymentMethod, paid);
+            }
+          } else {
+            addModeAmount(b.paymentMethod, paid);
+          }
         }
       }
 
-      const todayExpenses = Number(expRes?.total || expRes?.totalExpenses || 0);
+      const todayExpenses = Number(expRes?.summary?.grandTotal ?? expRes?.total ?? expRes?.totalExpenses ?? 0);
       const sortedTomorrow = [...tomorrowAppts].sort((a, b) =>
         String(a.time || '').localeCompare(String(b.time || ''))
       );
@@ -143,14 +182,14 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative w-full max-w-2xl bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-700 overflow-hidden z-10 max-h-[90vh] flex flex-col">
+      <div id="eod-summary-print-area" className="relative w-full max-w-2xl bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-slate-200 dark:border-gray-700 overflow-hidden z-10 max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-between">
           <div>
             <h2 className="text-lg font-black tracking-tight">End-of-Day Summary</h2>
             <p className="text-xs text-indigo-100 font-medium">{summary.todayDate || 'Today'}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 no-print">
             <button
               onClick={loadSummary}
               className="p-2 rounded-xl bg-white/15 hover:bg-white/25 transition"
@@ -280,7 +319,7 @@ const EndOfDaySummaryModal = ({ isOpen, onClose }) => {
           )}
         </div>
 
-        <div className="px-6 py-3.5 bg-slate-50 dark:bg-gray-900/50 border-t border-slate-200 dark:border-gray-700 flex justify-end">
+        <div className="px-6 py-3.5 bg-slate-50 dark:bg-gray-900/50 border-t border-slate-200 dark:border-gray-700 flex justify-end no-print">
           <button
             onClick={onClose}
             className="px-5 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-bold hover:opacity-90 transition"
