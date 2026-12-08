@@ -19,6 +19,7 @@ import {
   Loader2,
   Minimize2,
   Maximize2,
+  GripHorizontal,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext';
@@ -32,6 +33,42 @@ const INACTIVITY_TIMEOUT_MS = 10000;
 const TURNING_OFF_WINDOW_MS = 3500;
 const VOICE_ACTIVITY_LEVEL = 0.11;
 const INTERRUPT_VOICE_LEVEL = 0.28;
+
+const HUD_POS_STORAGE_KEY = 'oviaan_hud_position';
+const ORB_SIZE = 56;
+const VIEWPORT_MARGIN = 8;
+
+const getViewportSize = () => ({
+  w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+  h: typeof window !== 'undefined' ? window.innerHeight : 800,
+});
+
+const getDefaultOrbPosition = (vp = getViewportSize()) => {
+  const isDesktop = vp.w >= 768;
+  const rightGap = isDesktop ? 20 : 16;
+  const bottomGap = isDesktop ? 24 : 64;
+  return {
+    x: Math.max(VIEWPORT_MARGIN, vp.w - ORB_SIZE - rightGap),
+    y: Math.max(VIEWPORT_MARGIN, vp.h - ORB_SIZE - bottomGap),
+  };
+};
+
+const clampOrbPosition = (pos, vp = getViewportSize()) => ({
+  x: Math.min(Math.max(VIEWPORT_MARGIN, pos.x), Math.max(VIEWPORT_MARGIN, vp.w - ORB_SIZE - VIEWPORT_MARGIN)),
+  y: Math.min(Math.max(VIEWPORT_MARGIN, pos.y), Math.max(VIEWPORT_MARGIN, vp.h - ORB_SIZE - VIEWPORT_MARGIN)),
+});
+
+const loadSavedOrbPosition = (vp = getViewportSize()) => {
+  try {
+    const raw = localStorage.getItem(HUD_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y)) {
+      return clampOrbPosition({ x: parsed.x, y: parsed.y }, vp);
+    }
+  } catch {}
+  return null;
+};
 
 const getGreetingDetails = (user) => {
   const hour = new Date().getHours();
@@ -144,6 +181,20 @@ export default function OviaanJarvisHUD() {
   const [upgradeNotice, setUpgradeNotice] = useState(null);
   const [greetingPopup, setGreetingPopup] = useState(null);
 
+  const [viewport, setViewport] = useState(() => getViewportSize());
+  const hasCustomPosRef = useRef(false);
+  const [orbPos, setOrbPos] = useState(() => {
+    const vp = getViewportSize();
+    const saved = loadSavedOrbPosition(vp);
+    if (saved) {
+      hasCustomPosRef.current = true;
+      return saved;
+    }
+    return getDefaultOrbPosition(vp);
+  });
+  const [isDragging, setIsDragging] = useState(false);
+  const [expandAnchor, setExpandAnchor] = useState({ placeBelow: false, alignLeft: false });
+
   const socketRef = useRef(null);
   const audioRef = useRef(null);
   const wakeRecRef = useRef(null);
@@ -152,6 +203,13 @@ export default function OviaanJarvisHUD() {
   const lastActivityRef = useRef(Date.now());
   const speechGuardUntilRef = useRef(0);
   const transcriptEndRef = useRef(null);
+  const panelRef = useRef(null);
+  const suppressOrbClickRef = useRef(false);
+  const wasExpandedRef = useRef(false);
+  const orbPosRef = useRef(orbPos);
+  orbPosRef.current = orbPos;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
   const sessionStateRef = useRef(sessionState);
   sessionStateRef.current = sessionState;
   const isTurningOffRef = useRef(isTurningOff);
@@ -830,6 +888,121 @@ export default function OviaanJarvisHUD() {
     };
   }, [stopLiveSession, stopWakeListener]);
 
+  // Keep viewport in sync and clamp HUD position within screen bounds on resize/orientation change
+  useEffect(() => {
+    const handleResize = () => {
+      const nextVp = getViewportSize();
+      setViewport(nextVp);
+      setOrbPos((prev) =>
+        hasCustomPosRef.current ? clampOrbPosition(prev, nextVp) : getDefaultOrbPosition(nextVp)
+      );
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Choose where the expanded panel opens relative to the O button when opening
+  useEffect(() => {
+    if (isExpanded && !wasExpandedRef.current) {
+      const vp = viewportRef.current;
+      const pos = orbPosRef.current;
+      setExpandAnchor({
+        placeBelow: pos.y < vp.h * 0.45,
+        alignLeft: pos.x + ORB_SIZE / 2 < vp.w / 2,
+      });
+    }
+    wasExpandedRef.current = isExpanded;
+  }, [isExpanded]);
+
+  const persistOrbPosition = useCallback((pos) => {
+    try {
+      localStorage.setItem(
+        HUD_POS_STORAGE_KEY,
+        JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) })
+      );
+    } catch {}
+  }, []);
+
+  const clampHeaderDrag = useCallback(
+    (pos, vp) => {
+      const panelEl = panelRef.current;
+      const actualW = panelEl?.offsetWidth || Math.min(400, Math.round(vp.w * 0.92));
+      const actualH = panelEl?.offsetHeight || 360;
+
+      let minX = VIEWPORT_MARGIN;
+      let maxX = Math.max(VIEWPORT_MARGIN, vp.w - ORB_SIZE - VIEWPORT_MARGIN);
+      if (expandAnchor.alignLeft) {
+        maxX = Math.max(VIEWPORT_MARGIN, vp.w - actualW - VIEWPORT_MARGIN);
+      } else {
+        minX = Math.min(maxX, Math.max(VIEWPORT_MARGIN, actualW - ORB_SIZE + VIEWPORT_MARGIN));
+      }
+
+      let minY = VIEWPORT_MARGIN;
+      let maxY = Math.max(VIEWPORT_MARGIN, vp.h - ORB_SIZE - VIEWPORT_MARGIN);
+      if (expandAnchor.placeBelow) {
+        maxY = Math.max(
+          VIEWPORT_MARGIN,
+          vp.h - ORB_SIZE - 12 - Math.min(actualH, 90) - VIEWPORT_MARGIN
+        );
+      } else {
+        minY = Math.min(maxY, actualH + 12 + VIEWPORT_MARGIN);
+      }
+
+      return {
+        x: Math.min(Math.max(minX, pos.x), maxX),
+        y: Math.min(Math.max(minY, pos.y), maxY),
+      };
+    },
+    [expandAnchor]
+  );
+
+  const startPointerDrag = useCallback(
+    (e, { threshold = 6, clampFn, onDragComplete } = {}) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startOrb = orbPosRef.current;
+      let moved = false;
+
+      const handleMove = (moveEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (!moved) {
+          if (Math.hypot(dx, dy) < threshold) return;
+          moved = true;
+          setIsDragging(true);
+        }
+        const nextRaw = { x: startOrb.x + dx, y: startOrb.y + dy };
+        const nextPos = clampFn
+          ? clampFn(nextRaw, viewportRef.current)
+          : clampOrbPosition(nextRaw, viewportRef.current);
+        orbPosRef.current = nextPos;
+        setOrbPos(nextPos);
+      };
+
+      const handleEnd = (endEvent) => {
+        if (endEvent.pointerId !== pointerId) return;
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleEnd);
+        window.removeEventListener('pointercancel', handleEnd);
+        setIsDragging(false);
+        if (moved) {
+          hasCustomPosRef.current = true;
+          persistOrbPosition(orbPosRef.current);
+          onDragComplete?.();
+        }
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleEnd);
+      window.addEventListener('pointercancel', handleEnd);
+    },
+    [persistOrbPosition]
+  );
+
   if (!isStaff) return null;
 
   const toggleMute = () => {
@@ -855,20 +1028,59 @@ export default function OviaanJarvisHUD() {
 
   const DraftIcon = draft ? DRAFT_META[draft.type]?.icon || Sparkles : Sparkles;
 
+  const isOrbLeftHalf = orbPos.x + ORB_SIZE / 2 < viewport.w / 2;
+  const panelWidth = Math.min(400, Math.round(viewport.w * 0.92));
+  const rawPanelLeft = expandAnchor.alignLeft ? orbPos.x : orbPos.x + ORB_SIZE - panelWidth;
+  const panelLeft = Math.min(
+    Math.max(VIEWPORT_MARGIN, rawPanelLeft),
+    Math.max(VIEWPORT_MARGIN, viewport.w - panelWidth - VIEWPORT_MARGIN)
+  );
+  const panelMaxHeight = expandAnchor.placeBelow
+    ? Math.max(220, viewport.h - (orbPos.y + ORB_SIZE + 12) - VIEWPORT_MARGIN)
+    : Math.max(220, orbPos.y - 12 - VIEWPORT_MARGIN);
+
+  const popupWidth = Math.min(330, Math.round(viewport.w * 0.86));
+  const rawPopupLeft = isOrbLeftHalf ? orbPos.x : orbPos.x + ORB_SIZE - popupWidth;
+  const popupLeft = Math.min(
+    Math.max(VIEWPORT_MARGIN, rawPopupLeft),
+    Math.max(VIEWPORT_MARGIN, viewport.w - popupWidth - VIEWPORT_MARGIN)
+  );
+  const popupPlaceBelow = orbPos.y < 180;
+
   return (
-    <div className="fixed bottom-16 right-4 md:bottom-6 md:right-5 z-[9990] flex flex-col items-end gap-3 select-none">
+    <>
+      {/* Expanded Oviaan AI Panel */}
       <AnimatePresence>
         {isExpanded && (
           <motion.div
-            initial={{ opacity: 0, y: 18, scale: 0.95 }}
+            ref={panelRef}
+            initial={{ opacity: 0, y: expandAnchor.placeBelow ? -18 : 18, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 18, scale: 0.95 }}
-            className="w-[92vw] max-w-[400px] rounded-3xl bg-slate-950/95 text-slate-100 border border-cyan-500/30 shadow-[0_20px_60px_rgba(6,182,212,0.28)] backdrop-blur-xl overflow-hidden"
+            exit={{ opacity: 0, y: expandAnchor.placeBelow ? -18 : 18, scale: 0.95 }}
+            style={{
+              left: panelLeft,
+              width: panelWidth,
+              maxHeight: panelMaxHeight,
+              ...(expandAnchor.placeBelow
+                ? { top: orbPos.y + ORB_SIZE + 12 }
+                : { bottom: viewport.h - orbPos.y + 12 }),
+            }}
+            className="fixed z-[9990] flex flex-col select-none rounded-3xl bg-slate-950/95 text-slate-100 border border-cyan-500/30 shadow-[0_20px_60px_rgba(6,182,212,0.28)] backdrop-blur-xl overflow-hidden"
           >
-            {/* Header */}
-            <div className="px-4 py-3 bg-gradient-to-r from-cyan-950/80 via-slate-900 to-indigo-950/80 border-b border-white/10 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="relative w-8 h-8 rounded-full bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/30">
+            {/* Header (Draggable) */}
+            <div
+              onPointerDown={(e) => {
+                if (e.target.closest('button, a, input, [data-no-drag]')) return;
+                startPointerDrag(e, { threshold: 4, clampFn: clampHeaderDrag });
+              }}
+              title="Drag to move Oviaan AI"
+              className={`px-4 py-3 bg-gradient-to-r from-cyan-950/80 via-slate-900 to-indigo-950/80 border-b border-white/10 flex items-center justify-between touch-none shrink-0 ${
+                isDragging ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <GripHorizontal size={15} className="text-slate-400/80 shrink-0" />
+                <div className="relative w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/30">
                   {sessionState === 'connecting' ? (
                     <Loader2 size={16} className="animate-spin text-white" />
                   ) : isSpeaking ? (
@@ -946,7 +1158,7 @@ export default function OviaanJarvisHUD() {
             </div>
 
             {/* Body */}
-            <div className="p-3.5 max-h-[360px] overflow-y-auto space-y-3 text-xs">
+            <div className="p-3.5 min-h-0 max-h-[360px] overflow-y-auto space-y-3 text-xs">
               {isTurningOff && (
                 <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 flex items-center justify-between gap-2 animate-pulse">
                   <span>Turning off... say anything to stay active.</span>
@@ -1328,15 +1540,22 @@ export default function OviaanJarvisHUD() {
         {greetingPopup && !isExpanded && sessionState === 'standby' && (
           <motion.div
             key={greetingPopup.id}
-            initial={{ opacity: 0, y: 16, scale: 0.92 }}
+            initial={{ opacity: 0, y: popupPlaceBelow ? -16 : 16, scale: 0.92 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.94 }}
+            exit={{ opacity: 0, y: popupPlaceBelow ? -12 : 12, scale: 0.94 }}
             transition={{ type: 'spring', stiffness: 340, damping: 24 }}
             onClick={() => {
               setGreetingPopup(null);
               startLiveSession();
             }}
-            className="w-[86vw] max-w-[330px] cursor-pointer rounded-2xl bg-slate-950/95 text-slate-100 border border-cyan-400/40 shadow-[0_14px_45px_rgba(6,182,212,0.32)] backdrop-blur-xl overflow-hidden"
+            style={{
+              left: popupLeft,
+              width: popupWidth,
+              ...(popupPlaceBelow
+                ? { top: orbPos.y + ORB_SIZE + 12 }
+                : { bottom: viewport.h - orbPos.y + 12 }),
+            }}
+            className="fixed z-[9990] select-none cursor-pointer rounded-2xl bg-slate-950/95 text-slate-100 border border-cyan-400/40 shadow-[0_14px_45px_rgba(6,182,212,0.32)] backdrop-blur-xl overflow-hidden"
           >
             <div className="p-3.5 flex items-start gap-3">
               <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-md shadow-cyan-500/30 font-black text-base tracking-tight text-white">
@@ -1375,12 +1594,21 @@ export default function OviaanJarvisHUD() {
         )}
       </AnimatePresence>
 
-      {/* Floating Jarvis Orb */}
-      <div className="flex items-center gap-2">
+      {/* Status Pill next to Orb (not draggable) */}
+      <div
+        style={{
+          top: orbPos.y + ORB_SIZE / 2,
+          transform: 'translateY(-50%)',
+          ...(isOrbLeftHalf
+            ? { left: orbPos.x + ORB_SIZE + 8 }
+            : { right: viewport.w - orbPos.x + 8 }),
+        }}
+        className="fixed z-[9990] select-none pointer-events-none flex items-center"
+      >
         {!isExpanded && !greetingPopup && sessionState === 'standby' && wakeWordEnabled && wakeStatus === 'listening' && (
           <button
             onClick={startLiveSession}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/85 text-slate-200 border border-emerald-500/30 text-[11px] font-medium shadow-lg hover:border-cyan-400/50 transition"
+            className="hidden sm:flex pointer-events-auto items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/85 text-slate-200 border border-emerald-500/30 text-[11px] font-medium shadow-lg hover:border-cyan-400/50 transition whitespace-nowrap"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             Say "Hey Oviaan"
@@ -1393,7 +1621,7 @@ export default function OviaanJarvisHUD() {
               setWakeWordEnabled(true);
               startLiveSession();
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-950/90 text-amber-200 border border-amber-500/40 text-[11px] font-medium shadow-lg"
+            className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-950/90 text-amber-200 border border-amber-500/40 text-[11px] font-medium shadow-lg whitespace-nowrap"
           >
             Tap once to allow mic
           </button>
@@ -1402,7 +1630,7 @@ export default function OviaanJarvisHUD() {
         {!isExpanded && sessionState === 'active' && (
           <button
             onClick={() => setIsExpanded(true)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg flex items-center gap-1.5 border ${
+            className={`pointer-events-auto px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg flex items-center gap-1.5 border whitespace-nowrap ${
               isTurningOff
                 ? 'bg-amber-950/90 text-amber-200 border-amber-500/50 animate-pulse'
                 : 'bg-slate-950/90 text-cyan-300 border-cyan-500/40'
@@ -1412,45 +1640,69 @@ export default function OviaanJarvisHUD() {
             {isTurningOff ? 'Oviaan turning off...' : isSpeaking ? 'Oviaan speaking...' : 'Oviaan listening'}
           </button>
         )}
-
-        <button
-          onClick={() => {
-            if (sessionState === 'standby' || sessionState === 'error') {
-              startLiveSession();
-            } else {
-              setIsExpanded((v) => !v);
-            }
-          }}
-          title="Hey Oviaan Voice Agent (Alt+O)"
-          className="relative w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-700 text-white shadow-[0_8px_30px_rgba(6,182,212,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition"
-        >
-          {/* Voice pulse ring */}
-          {sessionState === 'active' && (
-            <span
-              className="absolute inset-0 rounded-full border-2 border-cyan-300/70 animate-ping"
-              style={{
-                transform: `scale(${1 + micLevel * 0.35})`,
-                animationDuration: isSpeaking ? '0.9s' : '1.8s',
-              }}
-            />
-          )}
-          {sessionState === 'connecting' ? (
-            <Loader2 size={24} className="animate-spin" />
-          ) : sessionState === 'active' ? (
-            isSpeaking ? (
-              <Volume2 size={24} className="animate-pulse" />
-            ) : (
-              <Mic size={24} />
-            )
-          ) : (
-            <span className="relative flex items-center justify-center w-9 h-9 rounded-full border border-cyan-200/40 bg-white/10">
-              <span className="font-black text-2xl leading-none tracking-tight text-white drop-shadow-[0_0_8px_rgba(165,243,252,0.85)]">
-                O
-              </span>
-            </span>
-          )}
-        </button>
       </div>
-    </div>
+
+      {/* Floating Draggable "O" Orb */}
+      <button
+        onPointerDown={(e) => {
+          startPointerDrag(e, {
+            threshold: 6,
+            onDragComplete: () => {
+              suppressOrbClickRef.current = true;
+              setTimeout(() => {
+                suppressOrbClickRef.current = false;
+              }, 60);
+            },
+          });
+        }}
+        onClick={() => {
+          if (suppressOrbClickRef.current) {
+            suppressOrbClickRef.current = false;
+            return;
+          }
+          if (sessionState === 'standby' || sessionState === 'error') {
+            startLiveSession();
+          } else {
+            setIsExpanded((v) => !v);
+          }
+        }}
+        style={{
+          left: orbPos.x,
+          top: orbPos.y,
+          width: ORB_SIZE,
+          height: ORB_SIZE,
+        }}
+        title="Hey Oviaan Voice Agent (Alt+O) — Drag to move"
+        className={`fixed z-[9990] select-none touch-none rounded-full bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-700 text-white shadow-[0_8px_30px_rgba(6,182,212,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
+          isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab'
+        }`}
+      >
+        {/* Voice pulse ring */}
+        {sessionState === 'active' && (
+          <span
+            className="absolute inset-0 rounded-full border-2 border-cyan-300/70 animate-ping"
+            style={{
+              transform: `scale(${1 + micLevel * 0.35})`,
+              animationDuration: isSpeaking ? '0.9s' : '1.8s',
+            }}
+          />
+        )}
+        {sessionState === 'connecting' ? (
+          <Loader2 size={24} className="animate-spin" />
+        ) : sessionState === 'active' ? (
+          isSpeaking ? (
+            <Volume2 size={24} className="animate-pulse" />
+          ) : (
+            <Mic size={24} />
+          )
+        ) : (
+          <span className="relative flex items-center justify-center w-9 h-9 rounded-full border border-cyan-200/40 bg-white/10 pointer-events-none">
+            <span className="font-black text-2xl leading-none tracking-tight text-white drop-shadow-[0_0_8px_rgba(165,243,252,0.85)]">
+              O
+            </span>
+          </span>
+        )}
+      </button>
+    </>
   );
 }
