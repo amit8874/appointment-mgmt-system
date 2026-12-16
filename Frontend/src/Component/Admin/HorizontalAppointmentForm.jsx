@@ -5,6 +5,7 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { extractCleanNameAndDesignation } from '../../utils/patientNameUtils';
+import MobileAppointmentWizard from '../../components/doctor/MobileAppointmentWizard';
 
 export default function HorizontalAppointmentForm({ doctors = [], onSuccess, openDoctorForm, initialData = null, limits, totalDoctors = 0 }) {
   const { user } = useAuth();
@@ -887,7 +888,54 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   const isLimitReached = limits && typeof limits.doctors === 'number' && limits.doctors !== -1 && (totalDoctors >= limits.doctors);
 
   return (
-    <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 w-full mb-6 relative">
+    <>
+      <MobileAppointmentWizard
+        formData={formData}
+        setFormData={setFormData}
+        handleChange={handleChange}
+        handleSubmit={handleSubmit}
+        doctors={doctors}
+        departments={departments}
+        selectedDoctor={selectedDoctor}
+        doctorHasPhone={doctorHasPhone}
+        isLimitReached={isLimitReached}
+        openDoctorForm={openDoctorForm}
+        selectedExistingId={selectedExistingId}
+        setSelectedExistingId={setSelectedExistingId}
+        existingPatients={existingPatients}
+        setExistingPatients={setExistingPatients}
+        isCheckingPhone={isCheckingPhone}
+        handleUseExistingPatient={handleUseExistingPatient}
+        nameSearchResults={nameSearchResults}
+        showNameSuggestions={showNameSuggestions}
+        handleSelectPatientByName={handleSelectPatientByName}
+        handleFullNameBlur={handleFullNameBlur}
+        nameSearchRef={nameSearchRef}
+        handleRegenerateId={handleRegenerateId}
+        generatedPatientId={generatedPatientIdRef.current}
+        activeExtraFields={activeExtraFields}
+        toggleExtraField={toggleExtraField}
+        availableSlots={availableSlots}
+        categorizedSlots={categorizedSlots}
+        isFetchingSlots={isFetchingSlots}
+        slotError={slotError}
+        sendWhatsApp={sendWhatsApp}
+        setSendWhatsApp={setSendWhatsApp}
+        sendWhatsAppToDoctor={sendWhatsAppToDoctor}
+        setSendWhatsAppToDoctor={setSendWhatsAppToDoctor}
+        skipBilling={skipBilling}
+        setSkipBilling={setSkipBilling}
+        paymentMode={billingData.paymentMode}
+        setPaymentMode={(mode) => setBillingData((prev) => ({ ...prev, paymentMode: mode }))}
+        isLoading={isLoading}
+        onBack={() => {
+          if (typeof window.handleTabChange === 'function') window.handleTabChange('Dashboard');
+          else navigate(-1);
+        }}
+        isRebook={Boolean(initialData)}
+      />
+
+      <div className="hidden md:block bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 w-full mb-6 relative">
       
       {/* Interactive AI Agent Overlay */}
       {voiceAgent.isActive && (
@@ -1990,5 +2038,6 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
         </div>
       </form>
     </div>
+    </>
   );
 }

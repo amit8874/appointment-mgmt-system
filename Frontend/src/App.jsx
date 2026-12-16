@@ -2,20 +2,20 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
 import api from "./services/api";
-import { AnimatePresence } from "framer-motion";
-import AccountDeactivatedModal from "./Component/Organization/AccountDeactivatedModal";
-import SubscriptionLock from "./Component/Organization/SubscriptionLock";
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import useUsageTracking from './hooks/useUsageTracking';
 import PremiumLoader from "./components/common/PremiumLoader";
 import ScrollToTop from "./components/common/ScrollToTop";
 
-// Direct imports for core components to ensure "instant" redirection
+// Keep landing route eager for fastest First Contentful Paint; code-split dashboards/auth
 import ProtectedRoute from "./Component/ProtectedRoute";
 import LandingPage from "./Pages/LandingPage";
-import Login from "./Pages/Login";
-import AdminDashboard from "./Component/Admin/AdminDashboard";
+
+const Login = lazy(() => import("./Pages/Login"));
+const AdminDashboard = lazy(() => import("./Component/Admin/AdminDashboard"));
+const AccountDeactivatedModal = lazy(() => import("./Component/Organization/AccountDeactivatedModal"));
+const SubscriptionLock = lazy(() => import("./Component/Organization/SubscriptionLock"));
 
 // Lazy load non-critical components
 const MessagesView = lazy(() => import("./Component/Admin/Messaging/MessagesView"));
@@ -30,6 +30,8 @@ const AppoitmentWebsite = lazy(() => import("./Component/Patient/AppoitmentWebsi
 const PatientEditProfile = lazy(() => import("./Component/Patient/PatientEditProfile"));
 const PaymentDashboard = lazy(() => import("./Component/Patient/PaymentDashboard"));
 const AdminProfilePage = lazy(() => import("./Component/Admin/AdminProfilePage"));
+const ClinicAnalytics = lazy(() => import("./Component/Admin/Analytics/ClinicAnalytics.jsx"));
+const TeleEmergencyPanel = lazy(() => import("./components/doctor/TeleEmergencyPanel.jsx"));
 const Dashboard = lazy(() => import("./components/Receptionist/Dashboard/Dashboard"));
 const Appointments = lazy(() => import("./components/Receptionist/Appointments/Appointments"));
 const AppointmentTable = lazy(() => import("./Component/Admin/AppointmentMgmt/AppointmentTable.jsx"));
@@ -47,6 +49,9 @@ const DoctorSchedule = lazy(() => import("./components/Receptionist/Doctors/Doct
 const PatientLayout = lazy(() => import("./Component/Patient/PatientLayout"));
 const DashboardContent = lazy(() => import("./Component/Patient/DashboardContent"));
 const FindDoctors = lazy(() => import("./Pages/FindDoctors"));
+const OviaanCommunity = lazy(() => import("./Pages/OviaanCommunity"));
+const OviaanAI = lazy(() => import("./Pages/OviaanAI"));
+const DoctorCommunityPanel = lazy(() => import("./components/Community/DoctorCommunityPanel"));
 const BookingCheckout = lazy(() => import("./Pages/BookingCheckout"));
 const Scheduling = lazy(() => import("./Pages/Features/Scheduling"));
 const Documentation = lazy(() => import("./Pages/Features/Documentation"));
@@ -92,6 +97,7 @@ const SuperAdminSettings = lazy(() => import("./Component/SuperAdmin/SuperAdminS
 const PharmacyManagement = lazy(() => import("./Component/SuperAdmin/PharmacyManagement"));
 const Doctors = lazy(() => import("./Component/SuperAdmin/Doctors"));
 const Messages = lazy(() => import("./Component/SuperAdmin/Messages"));
+const SuperAdminCommunityUsers = lazy(() => import("./Component/SuperAdmin/CommunityUsers"));
 const SubscriptionManagement = lazy(() => import("./Component/Organization/SubscriptionManagement"));
 const OrganizationDashboard = lazy(() => import("./Component/Organization/OrganizationDashboard"));
 const PharmacyLayout = lazy(() => import("./Component/Pharmacy/PharmacyLayout"));
@@ -114,9 +120,9 @@ const UsageTracker = () => {
   return null;
 };
 
-import SmartNotificationSystem from "./components/common/SmartNotificationSystem";
-import GlobalReminderWatcher from "./components/reminders/GlobalReminderWatcher";
-import OviaanJarvisHUD from "./components/voice/OviaanJarvisHUD";
+const SmartNotificationSystem = lazy(() => import("./components/common/SmartNotificationSystem"));
+const GlobalReminderWatcher = lazy(() => import("./components/reminders/GlobalReminderWatcher"));
+const OviaanJarvisHUD = lazy(() => import("./components/voice/OviaanJarvisHUD"));
 
 export default function App() {
   const { isAuthenticated, user, login, logout } = useAuth();
@@ -222,10 +228,6 @@ export default function App() {
 
         // SYNC: Update user data if it has changed (e.g., logo or name)
         if (isSubscribed && data.user && isAuthenticated) {
-          const { updateUser } = await import('./context/AuthContext').then(mod => {
-            return { updateUser }; 
-          }).catch(() => ({}));
-          
           if (JSON.stringify(data.user) !== localStorage.getItem('userData')) {
              localStorage.setItem('userData', JSON.stringify(data.user));
              window.dispatchEvent(new CustomEvent('user-data-updated', { detail: data.user }));
@@ -250,8 +252,12 @@ export default function App() {
   return (
     <>
       <ToastContainer position="top-right" autoClose={3000} style={{ zIndex: 10000 }} />
-      {isAuthenticated && <SmartNotificationSystem />}
-      {isAuthenticated && <GlobalReminderWatcher />}
+      {isAuthenticated && (
+        <Suspense fallback={null}>
+          <SmartNotificationSystem />
+          <GlobalReminderWatcher />
+        </Suspense>
+      )}
       {isImpersonating && <ShadowModeBanner />}
       <Router>
         <ScrollToTop />
@@ -260,6 +266,10 @@ export default function App() {
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/find-doctors" element={<FindDoctors />} />
+            <Route path="/find-doctors/:seoSlug" element={<FindDoctors />} />
+            <Route path="/community" element={<OviaanCommunity />} />
+            <Route path="/community/q/:slug" element={<OviaanCommunity />} />
+            <Route path="/oviaan-ai" element={<OviaanAI />} />
             <Route path="/doctor/:id" element={<DoctorPublicProfile />} />
             <Route path="/booking/checkout/:doctorId" element={<BookingCheckout />} />
             <Route path="/login" element={<Login />} />
@@ -319,6 +329,7 @@ export default function App() {
               <Route path="usage-analytics" element={<UsageAnalyticsPage />} />
               <Route path="audit-logs" element={<AuditLogsPage />} />
               <Route path="messages" element={<Messages />} />
+              <Route path="community-users" element={<SuperAdminCommunityUsers />} />
               <Route path="settings" element={<SuperAdminSettings />} />
             </Route>
 
@@ -381,6 +392,7 @@ export default function App() {
               <Route path="track-appointments" element={<TrackAppointmentView />} />
               <Route path="patients" element={<ReceptionistPatientPanel />} />
               <Route path="notes" element={<NotesPage />} />
+              <Route path="community" element={<DoctorCommunityPanel />} />
               <Route path="messages" element={<MessagesView />} />
               <Route path="billing" element={<BillingMgmt />} />
               <Route path="doctor" element={<DoctorGrid />} />
@@ -391,6 +403,9 @@ export default function App() {
               <Route path="doctor-schedule" element={<DoctorSchedule />} />
               <Route path="whatsapp-credits" element={<WhatsAppCredits />} />
               <Route path="followup" element={<FollowUpReminderPanel />} />
+              <Route path="reports" element={<ClinicAnalytics />} />
+              <Route path="tele-emergency" element={<TeleEmergencyPanel />} />
+              <Route path="intelligence" element={<IntelligenceHub />} />
               <Route path="profile" element={<AdminProfilePage />} />
             </Route>
 
@@ -423,17 +438,30 @@ export default function App() {
           </Routes>
         </Suspense>
 
-        <AccountDeactivatedModal
-          isOpen={showDeactivatedModal}
-          onLogout={logout}
-        />
+        {showDeactivatedModal && (
+          <Suspense fallback={null}>
+            <AccountDeactivatedModal
+              isOpen={showDeactivatedModal}
+              onLogout={logout}
+            />
+          </Suspense>
+        )}
 
-        <SubscriptionLock 
-          isExpired={isSubscriptionExpired && user?.role !== 'superadmin'} 
-          planName={user?.organization?.planName || 'Trial'}
-          role={user?.role}
-        />
-        <OviaanJarvisHUD />
+        {isSubscriptionExpired && user?.role !== 'superadmin' && (
+          <Suspense fallback={null}>
+            <SubscriptionLock 
+              isExpired={isSubscriptionExpired && user?.role !== 'superadmin'} 
+              planName={user?.organization?.planName || 'Trial'}
+              role={user?.role}
+            />
+          </Suspense>
+        )}
+
+        {isAuthenticated && ['admin', 'orgadmin', 'doctor', 'receptionist', 'superadmin'].includes(user?.role) && (
+          <Suspense fallback={null}>
+            <OviaanJarvisHUD />
+          </Suspense>
+        )}
       </Router>
     </>
   );

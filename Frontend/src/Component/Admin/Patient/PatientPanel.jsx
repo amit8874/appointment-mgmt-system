@@ -1,5 +1,6 @@
-import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, CalendarPlus, Phone, Download, MessageSquare, Upload } from "lucide-react";
+import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, CalendarPlus, Phone, Download, MessageSquare, Upload, ChevronRight, Plus } from 'lucide-react';
 import { exportPatientsToExcel } from "../../../utils/excelExport";
+import { DoctorScreenHeader, DoctorStatusBadge, DoctorEmptyState } from '../../../components/doctor/OviaanDoctorUI';
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
@@ -233,11 +234,12 @@ const PatientPanel = ({
       zip: patient.zip
     };
 
+    const targetTab = window.innerWidth < 768 ? 'New Appointment' : 'Calendar View';
     if (setRebookData && setActiveTab) {
       setRebookData(rebookInfo);
-      setActiveTab('Calendar View');
+      setActiveTab(targetTab);
     } else {
-      navigate('?tab=Calendar View', {
+      navigate(`?tab=${encodeURIComponent(targetTab)}`, {
         state: {
           rebookData: rebookInfo
         }
@@ -471,7 +473,454 @@ const PatientPanel = ({
   };
 
   return (
+    <>
+      <div className="md:hidden">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.25 }}
+      className="oviaan-doctor-surface min-h-screen pb-24 sm:pb-8 w-full max-w-full overflow-x-hidden"
+    >
+      <DoctorScreenHeader
+        title="Patients"
+        subtitle={`${totalItems || statusCounts.All} registered patients`}
+        onMenu={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => (onAddPatient ? onAddPatient(null) : setActiveTab?.('New Appointment'))}
+            className="w-9 h-9 rounded-full bg-[#5120C8] hover:bg-[#4318AD] text-white flex items-center justify-center shadow-sm active:scale-95 transition-all cursor-pointer"
+            title="Register Patient"
+            aria-label="Register Patient"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+        }
+      />
 
+      <div className="max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 space-y-3.5">
+        {/* Search & Quick Clinic Tools */}
+        <div className="flex flex-col md:flex-row gap-2.5 md:items-center md:justify-between">
+          <div className="relative flex-1 md:max-w-sm">
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+              <Search className="h-4 w-4 text-slate-400" />
+            </div>
+            <input
+              type="text"
+              placeholder="Search by name, ID or phone..."
+              value={localSearchTerm}
+              onChange={(e) => setLocalSearchTerm(e.target.value)}
+              className="block w-full pl-10 pr-3 py-2.5 border border-[#E9E3FF] rounded-2xl bg-white text-[#1E1B4B] placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/25 focus:border-[#5120C8] text-sm shadow-2xs"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-none">
+            <button
+              onClick={() => exportPatientsToExcel(patients)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#E9E3FF] text-emerald-700 rounded-xl hover:bg-emerald-50 font-semibold text-xs whitespace-nowrap shadow-2xs cursor-pointer"
+              title="Export to Excel"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export
+            </button>
+
+            <button
+              onClick={() => {
+                if (typeof setActiveTab === 'function') {
+                  setActiveTab('Notes');
+                } else {
+                  navigate('/admin/notes');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#E9E3FF] text-amber-700 rounded-xl hover:bg-amber-50 font-semibold text-xs whitespace-nowrap shadow-2xs cursor-pointer"
+              title="Doctor & Patient Notes"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Notes
+            </button>
+
+            <button
+              onClick={() => setIsImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#E9E3FF] text-[#5120C8] rounded-xl hover:bg-[#EDE7FF] font-semibold text-xs whitespace-nowrap shadow-2xs cursor-pointer"
+              title="Import from Excel/CSV"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import
+            </button>
+
+            <button
+              onClick={() => setIsRegisterModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#EDE7FF] text-[#5120C8] rounded-xl hover:bg-[#E1D7FF] font-semibold text-xs whitespace-nowrap cursor-pointer"
+              title="Form 25 Daily Case Register"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Form 25
+            </button>
+
+            {selectedPatientIds.length > 0 && (
+              <button
+                onClick={() => setIsBulkModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 oviaan-btn-primary text-xs whitespace-nowrap cursor-pointer"
+                title="Send Bulk WhatsApp Update"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Bulk ({selectedPatientIds.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+      {/* Patient Directory Container */}
+      <div className="space-y-3">
+        {/* Status Filter Pills & View Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none max-w-full">
+            {['All', 'Paid', 'Pending', 'Active', 'Dead'].map((status) => (
+              <button
+                key={status}
+                onClick={() => setStatusFilter(status)}
+                className={`px-3.5 py-1.5 rounded-full font-semibold text-xs transition-all whitespace-nowrap cursor-pointer ${statusFilter === status
+                    ? 'bg-[#5120C8] text-white shadow-sm'
+                    : 'bg-white border border-[#E9E3FF] text-slate-600 hover:bg-[#EDE7FF]/50'
+                  }`}
+              >
+                {status} ({statusCounts[status]})
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isSeeAll ? (
+              <button
+                type="button"
+                onClick={() => handleToggleSeeAll(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 rounded-lg text-xs font-bold hover:bg-indigo-100 transition-all shadow-xs cursor-pointer"
+                title="Switch back to 15 patients per page"
+              >
+                <span>Viewing: <strong className="font-black text-indigo-900 dark:text-indigo-100">All ({totalItems || patients.length})</strong></span>
+                <span className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded font-black">Show 15 / Page</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleToggleSeeAll(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
+                title="See all patients on one page"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>See All ({totalItems || statusCounts.All})</span>
+              </button>
+            )}
+
+            {isSeeAll && paginatedPatients.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const allIds = paginatedPatients.map(p => p._id);
+                  const isAllSelected = allIds.length > 0 && allIds.every(id => selectedPatientIds.includes(id));
+                  if (isAllSelected) {
+                    setSelectedPatientIds([]);
+                  } else {
+                    setSelectedPatientIds(allIds);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border cursor-pointer ${
+                  paginatedPatients.length > 0 && paginatedPatients.every(p => selectedPatientIds.includes(p._id))
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700 hover:bg-emerald-100'
+                }`}
+                title="Select all patients for bulk messaging"
+              >
+                <Users className="w-3.5 h-3.5" />
+                {paginatedPatients.length > 0 && paginatedPatients.every(p => selectedPatientIds.includes(p._id))
+                  ? `✓ All ${paginatedPatients.length} Selected`
+                  : `Select All (${paginatedPatients.length})`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {patientsLoading ? (
+          <div className="p-4">
+            <TableSkeleton rows={10} cols={8} />
+          </div>
+        ) : patientsError ? (
+          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-6 max-w-2xl mx-auto text-center">
+            <div className="flex flex-col items-center">
+              <div className="bg-red-100 dark:bg-red-900/30 p-3 rounded-full mb-4">
+                <svg className="w-8 h-8 text-red-600 dark:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <h3 className="text-lg font-medium text-red-800 dark:text-red-200 mb-2">
+                Unable to load patients
+              </h3>
+              <p className="text-red-700 dark:text-red-300 mb-4">
+                {patientsError}
+              </p>
+              <button
+                onClick={() => {
+                  setPatientsError(null);
+                  fetchPatients();
+                }}
+                className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors"
+              >
+                <svg className="-ml-1 mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                Try Again
+              </button>
+            </div>
+          </div>
+        ) : patients.length === 0 ? (
+          <div className="text-center py-8">
+            <p className="text-gray-500 text-lg mb-4">No patients found in the database.</p>
+            <button
+              onClick={() => setActiveTab('New Appointment')}
+              className="inline-flex items-center px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors"
+            >
+              <PlusCircle className="w-5 h-5 mr-2" />
+              Add First Patient
+            </button>
+          </div>
+        ) : filteredPatients.length === 0 ? (
+          <div className="text-center py-8">
+            <p className="text-gray-500 text-lg mb-4">No patients match your search criteria.</p>
+            <button
+              onClick={() => {
+                setLocalSearchTerm('');
+                onSearchChange('');
+              }}
+              className="text-blue-500 hover:text-blue-700 underline"
+            >
+              Clear search
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Mobile Card Directory View */}
+            <div className="md:hidden space-y-2.5">
+              {paginatedPatients.map((p) => {
+                const displayName = p.name || p.fullName || 'Patient';
+                const initials = displayName.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase() || 'P';
+                const payStatus = p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0))
+                  ? 'Paid'
+                  : p.paymentStatus === 'cancelled'
+                  ? 'Cancelled'
+                  : 'Pending';
+
+                return (
+                  <div
+                    key={p._id}
+                    className="oviaan-card px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleViewProfile(p)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="w-11 h-11 rounded-full bg-[#EDE7FF] text-[#5120C8] font-bold text-sm flex items-center justify-center shrink-0">
+                        {initials}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-bold text-[#1E1B4B] truncate">{displayName}</p>
+                        </div>
+                        <p className="text-xs text-slate-500 truncate mt-0.5">
+                          P. ID: {p.patientId || p.id || '-'} {p.mobile || p.phone || p.contactNumber ? `• ${p.mobile || p.phone || p.contactNumber}` : ''}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <DoctorStatusBadge status={payStatus} />
+                      <button
+                        type="button"
+                        onClick={() => setMobileActionPatient({ ...p, fullName: displayName, phone: p.mobile || p.phone || p.contactNumber })}
+                        className="p-1.5 rounded-lg text-slate-400 hover:bg-[#EDE7FF] hover:text-[#5120C8] cursor-pointer"
+                        aria-label="Patient actions"
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleViewProfile(p)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-[#5120C8] cursor-pointer"
+                        aria-label="Open profile"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View */}
+            <div className="hidden md:block oviaan-card overflow-hidden">
+            <div className="overflow-x-auto w-full min-h-[360px] pb-32">
+              <table className="min-w-full divide-y divide-[#ECE7FF]">
+                <thead className="bg-[#F7F5FF]">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider w-10">
+                      <input
+                        type="checkbox"
+                        checked={paginatedPatients.length > 0 && paginatedPatients.every(p => selectedPatientIds.includes(p._id))}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const newIds = [...new Set([...selectedPatientIds, ...paginatedPatients.map(p => p._id)])];
+                            setSelectedPatientIds(newIds);
+                          } else {
+                            const paginatedIds = paginatedPatients.map(p => p._id);
+                            setSelectedPatientIds(selectedPatientIds.filter(id => !paginatedIds.includes(id)));
+                          }
+                        }}
+                        className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Patient ID
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Patient Name
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Age
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Phone
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Appointment Date
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Amount (₹)
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Payment
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-100 dark:divide-gray-700">
+                  {paginatedPatients.map((p, index) => {
+                    const isDropUp = index >= paginatedPatients.length - 3 || paginatedPatients.length <= 3;
+                    return (
+                    <tr
+                      key={p._id}
+                      className="hover:bg-blue-50 dark:hover:bg-gray-700 transition-colors"
+                    >
+                      <td className="px-6 py-4 w-10">
+                        <input
+                          type="checkbox"
+                          checked={selectedPatientIds.includes(p._id)}
+                          onChange={() => {
+                            if (selectedPatientIds.includes(p._id)) {
+                              setSelectedPatientIds(selectedPatientIds.filter(id => id !== p._id));
+                            } else {
+                              setSelectedPatientIds([...selectedPatientIds, p._id]);
+                            }
+                          }}
+                          className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-6 py-4 text-sm font-semibold text-gray-900 dark:text-gray-100">
+                        {p.patientId || p.id || '-'}
+                      </td>
+                      <td className="px-6 py-4">
+                        <button
+                          onClick={() => handleViewProfile(p)}
+                          className="text-sm font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-200 hover:underline transition-colors text-left"
+                          title="View Patient Profile"
+                        >
+                          {p.name || '-'}
+                        </button>
+                        {p.lastShortId && (
+                          <div className="text-[10px] text-blue-500 font-bold uppercase tracking-tighter">Last Appt ID: {p.lastShortId}</div>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        {p.age || '-'}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        {p.mobile || p.phone || p.contactNumber || p.contact || '-'}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+                        {p.lastVisit || '-'}
+                      </td>
+                      <td className="px-6 py-4 text-sm font-semibold text-gray-700 dark:text-gray-200">
+                        ₹{(p.totalAmount !== undefined && p.totalAmount !== null ? p.totalAmount : ((p.paidAmount || 0) + (p.pendingAmount || 0))).toLocaleString('en-US')}
+                      </td>
+                      <td className="px-6 py-4 text-sm">
+                        {p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0)) ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 border border-green-200">
+                            <CheckCircle className="w-3 h-3" /> Paid
+                          </span>
+                        ) : p.paymentStatus === 'cancelled' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700 border border-red-200">
+                            <XCircle className="w-3 h-3" /> Cancelled
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
+                            <Clock className="w-3 h-3" /> Pending{p.pendingAmount > 0 ? ` ₹${p.pendingAmount.toLocaleString('en-US')}` : ''}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-sm relative">
+                        <div className="flex items-center gap-2">
+
+                          <button
+                            data-patient-menu-trigger="true"
+                            onClick={(e) => handleMenuClick(e, p)}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            className="p-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 transition-colors cursor-pointer"
+                            title="More options"
+                          >
+                            <MoreVertical className="h-4 w-4 text-gray-600 dark:text-gray-300" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            </div>
+            {isSeeAll ? (
+              <div className="flex flex-col sm:flex-row justify-between items-center p-4 text-sm text-gray-500 gap-4 bg-white dark:bg-gray-800 border-t border-gray-100 dark:border-gray-700">
+                <span className="font-medium">
+                  Showing all <strong className="text-gray-900 dark:text-white">{paginatedPatients.length}</strong> patients
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleSeeAll(false)}
+                  className="px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold hover:bg-blue-100 transition-all cursor-pointer"
+                >
+                  Show 15 Per Page
+                </button>
+              </div>
+            ) : (
+              <Pagination
+                currentPage={serverCurrentPage}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                itemsPerPage={itemsPerPage}
+                onPageChange={onPageChange}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+
+
+      </div>
+      </motion.div>
+      </div>
+      <div className="hidden md:block">
     <motion.div
       initial={{ x: "100%", opacity: 0 }}      // Start off-screen (right side)
       animate={{ x: 0, opacity: 1 }}           // Slide in
@@ -845,9 +1294,8 @@ const PatientPanel = ({
           </>
         )}
       </div>
-
-
-
+      </motion.div>
+      </div>
       {/* FIXED VIEWPORT DOWNSIDE PATIENT ACTION MENU (NEVER CLIPPED, FULL VIEW) */}
       {openMenuId && activeMenuPatient && (
         <div
@@ -1244,7 +1692,7 @@ const PatientPanel = ({
         />
       )}
 
-    </motion.div>
+    </>
   );
 };
 

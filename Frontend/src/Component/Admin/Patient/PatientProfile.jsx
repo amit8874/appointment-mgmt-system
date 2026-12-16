@@ -69,7 +69,7 @@ import {
 import api, { patientApi, appointmentApi, medicalRecordApi, emailApi, whatsappApi, prescriptionTemplateApi, invoiceTemplateApi, organizationApi, centralDoctorApi, billingApi, authApi, patientProgressImageApi, patientProgressComparisonApi, translationApi, clinicalNoteApi, progressNoteApi, followUpReminderApi } from '../../../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
-import { getToothLabel } from './dentalUtils';
+import { getToothLabel, sanitizeNumericInput } from './dentalUtils';
 import { format } from 'date-fns';
 import { calculateInvoiceTotals, formatDateDMY } from '../../../utils/billingCalculations';
 import { normalizePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
@@ -2986,32 +2986,34 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
       if (field === 'status') {
         currentItem.status = value;
         const sub = currentItem.subtotal || 0;
+        const isEmptyRow = sub === 0 && (currentItem.price === '' || currentItem.price === undefined);
         if (value === 'Paid') {
-          currentItem.paidAmount = sub;
-          currentItem.dueAmount = 0;
+          currentItem.paidAmount = isEmptyRow ? '' : sub;
+          currentItem.dueAmount = isEmptyRow ? '' : 0;
         } else if (value === 'Pending') {
-          currentItem.paidAmount = 0;
-          currentItem.dueAmount = sub;
+          currentItem.paidAmount = isEmptyRow ? '' : 0;
+          currentItem.dueAmount = isEmptyRow ? '' : sub;
         } else if (value === 'Partial') {
-          if (currentItem.paidAmount <= 0 || currentItem.paidAmount >= sub) {
-            currentItem.paidAmount = Math.round((sub / 2) * 100) / 100;
+          const curPaid = parseFloat(currentItem.paidAmount) || 0;
+          if (curPaid <= 0 || curPaid >= sub) {
+            currentItem.paidAmount = isEmptyRow ? '' : Math.round((sub / 2) * 100) / 100;
           }
-          currentItem.dueAmount = Math.max(0, Math.round((sub - currentItem.paidAmount) * 100) / 100);
+          currentItem.dueAmount = isEmptyRow ? '' : Math.max(0, Math.round((sub - (parseFloat(currentItem.paidAmount) || 0)) * 100) / 100);
         }
       } else if (field === 'paidAmount') {
         const sub = currentItem.subtotal || 0;
-        const val = value === '' ? 0 : parseFloat(value);
-        const p = Math.min(sub, Math.max(0, isNaN(val) ? 0 : val));
-        currentItem.paidAmount = p;
-        currentItem.dueAmount = Math.max(0, Math.round((sub - p) * 100) / 100);
-        currentItem.status = currentItem.dueAmount === 0 ? 'Paid' : (p > 0 ? 'Partial' : 'Pending');
+        const cleaned = sanitizeNumericInput(value, { max: sub });
+        const p = cleaned === '' ? 0 : (parseFloat(cleaned) || 0);
+        currentItem.paidAmount = cleaned;
+        currentItem.dueAmount = (cleaned === '' && sub === 0) ? '' : Math.max(0, Math.round((sub - p) * 100) / 100);
+        currentItem.status = (parseFloat(currentItem.dueAmount) || 0) === 0 && sub > 0 ? 'Paid' : (p > 0 ? 'Partial' : (sub > 0 ? 'Pending' : currentItem.status));
       } else if (field === 'dueAmount') {
         const sub = currentItem.subtotal || 0;
-        const val = value === '' ? 0 : parseFloat(value);
-        const d = Math.min(sub, Math.max(0, isNaN(val) ? 0 : val));
-        currentItem.dueAmount = d;
-        currentItem.paidAmount = Math.max(0, Math.round((sub - d) * 100) / 100);
-        currentItem.status = d === 0 ? 'Paid' : (currentItem.paidAmount > 0 ? 'Partial' : 'Pending');
+        const cleaned = sanitizeNumericInput(value, { max: sub });
+        const d = cleaned === '' ? 0 : (parseFloat(cleaned) || 0);
+        currentItem.dueAmount = cleaned;
+        currentItem.paidAmount = (cleaned === '' && sub === 0) ? '' : Math.max(0, Math.round((sub - d) * 100) / 100);
+        currentItem.status = d === 0 && sub > 0 ? 'Paid' : ((parseFloat(currentItem.paidAmount) || 0) > 0 ? 'Partial' : (sub > 0 ? 'Pending' : currentItem.status));
       } else {
         currentItem[field] = value;
         if (field === 'qty' || field === 'price' || field === 'discount') {
@@ -3020,15 +3022,17 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
           const d = parseFloat(field === 'discount' ? value : currentItem.discount) || 0;
           const sub = Math.max(0, Math.round(((q * p) - d) * 100) / 100);
           currentItem.subtotal = sub;
+          const isEmptyRow = sub === 0 && (currentItem.price === '' || currentItem.price === undefined);
           if (currentItem.status === 'Paid') {
-            currentItem.paidAmount = sub;
-            currentItem.dueAmount = 0;
+            currentItem.paidAmount = isEmptyRow ? '' : sub;
+            currentItem.dueAmount = isEmptyRow ? '' : 0;
           } else if (currentItem.status === 'Pending') {
-            currentItem.paidAmount = 0;
-            currentItem.dueAmount = sub;
+            currentItem.paidAmount = isEmptyRow ? '' : 0;
+            currentItem.dueAmount = isEmptyRow ? '' : sub;
           } else {
-            currentItem.paidAmount = Math.min(sub, currentItem.paidAmount || 0);
-            currentItem.dueAmount = Math.max(0, Math.round((sub - currentItem.paidAmount) * 100) / 100);
+            const prevPaid = parseFloat(currentItem.paidAmount) || 0;
+            currentItem.paidAmount = isEmptyRow ? '' : Math.min(sub, prevPaid);
+            currentItem.dueAmount = isEmptyRow ? '' : Math.max(0, Math.round((sub - currentItem.paidAmount) * 100) / 100);
           }
         }
       }
@@ -3054,12 +3058,12 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
         toothNumber: '',
         paymentMode: prev.paymentMethod !== 'Multiple' ? prev.paymentMethod : 'Cash',
         qty: 1,
-        price: 0,
-        discount: 0,
+        price: '',
+        discount: '',
         subtotal: 0,
         status: 'Paid',
-        paidAmount: 0,
-        dueAmount: 0
+        paidAmount: '',
+        dueAmount: ''
       };
       const updated = [...prev.items, newItem];
       const totals = recalculateTotals(updated, prev.discount);
@@ -3096,12 +3100,12 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
   };
 
   const handleOverallDiscountChange = (val) => {
-    const d = parseFloat(val) || 0;
+    const cleaned = sanitizeNumericInput(val);
     setFormData(prev => {
-      const totals = recalculateTotals(prev.items, d);
+      const totals = recalculateTotals(prev.items, cleaned);
       return {
         ...prev,
-        discount: d,
+        discount: cleaned,
         amount: totals.grandTotal,
         grossAmount: totals.grossAmount,
         paidAmount: totals.paidAmount,
@@ -3371,8 +3375,8 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                       <input 
                         type="number"
                         min="1"
-                        value={item.qty}
-                        onChange={e => handleItemFieldChange(idx, 'qty', e.target.value)}
+                        value={item.qty ?? ''}
+                        onChange={e => handleItemFieldChange(idx, 'qty', sanitizeNumericInput(e.target.value))}
                         className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none text-center focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
@@ -3383,9 +3387,9 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                       <input 
                         type="number"
                         min="0"
-                        value={item.price || ''}
-                        placeholder="0"
-                        onChange={e => handleItemFieldChange(idx, 'price', e.target.value)}
+                        value={item.price === 0 ? '' : (item.price ?? '')}
+                        placeholder=""
+                        onChange={e => handleItemFieldChange(idx, 'price', sanitizeNumericInput(e.target.value))}
                         className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none text-right focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
@@ -3396,9 +3400,9 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                       <input 
                         type="number"
                         min="0"
-                        value={item.discount || ''}
-                        placeholder="0"
-                        onChange={e => handleItemFieldChange(idx, 'discount', e.target.value)}
+                        value={item.discount === 0 ? '' : (item.discount ?? '')}
+                        placeholder=""
+                        onChange={e => handleItemFieldChange(idx, 'discount', sanitizeNumericInput(e.target.value))}
                         className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none text-right focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
@@ -3431,12 +3435,12 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                     <div>
                       <label className="text-[9px] font-black text-indigo-700 uppercase tracking-wider block mb-1">Payment Status</label>
                       <select
-                        value={item.status || (item.dueAmount === 0 ? 'Paid' : (item.paidAmount > 0 ? 'Partial' : 'Pending'))}
+                        value={item.status || ((parseFloat(item.dueAmount) || 0) === 0 ? 'Paid' : ((parseFloat(item.paidAmount) || 0) > 0 ? 'Partial' : 'Pending'))}
                         onChange={e => handleItemFieldChange(idx, 'status', e.target.value)}
                         className={`w-full p-2 border rounded-xl text-xs font-black outline-none cursor-pointer shadow-2xs ${
-                          (item.status === 'Paid' || item.dueAmount === 0) 
+                          (item.status === 'Paid' || (parseFloat(item.dueAmount) || 0) === 0) 
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300' 
-                            : (item.status === 'Partial' || item.paidAmount > 0 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-800 border-rose-300')
+                            : (item.status === 'Partial' || (parseFloat(item.paidAmount) || 0) > 0 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-800 border-rose-300')
                         }`}
                       >
                         <option value="Paid">Paid</option>
@@ -3452,7 +3456,7 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                         type="number"
                         min="0"
                         max={item.subtotal || 0}
-                        value={item.paidAmount !== undefined ? item.paidAmount : (item.status === 'Pending' ? 0 : item.subtotal)}
+                        value={item.paidAmount !== undefined ? item.paidAmount : (item.status === 'Pending' ? '' : (item.subtotal || ''))}
                         onChange={e => handleItemFieldChange(idx, 'paidAmount', e.target.value)}
                         className="w-full p-2 bg-white border border-emerald-300 rounded-xl text-xs font-black text-emerald-800 outline-none text-right focus:ring-2 focus:ring-emerald-500"
                         title="Amount paid/advance for this treatment"
@@ -3466,7 +3470,7 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                         type="number"
                         min="0"
                         max={item.subtotal || 0}
-                        value={item.dueAmount !== undefined ? item.dueAmount : 0}
+                        value={item.dueAmount !== undefined ? item.dueAmount : ''}
                         onChange={e => handleItemFieldChange(idx, 'dueAmount', e.target.value)}
                         className="w-full p-2 bg-white border border-rose-300 rounded-xl text-xs font-black text-rose-800 outline-none text-right focus:ring-2 focus:ring-rose-500"
                         title="Amount pending for this treatment"
@@ -3492,9 +3496,9 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
               <input 
                 type="number" 
                 min="0"
-                value={formData.discount || ''}
+                value={formData.discount === 0 ? '' : (formData.discount ?? '')}
                 onChange={e => handleOverallDiscountChange(e.target.value)}
-                placeholder="0"
+                placeholder=""
                 className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none"
               />
             </div>
@@ -5283,14 +5287,14 @@ const NoteModal = ({ isOpen, onClose, onSave, note = null, patientId }) => {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 backdrop-blur-sm" onClick={onClose}>
       <motion.div 
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col"
+        className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-2xl max-h-[92dvh] overflow-hidden flex flex-col"
         onClick={e => e.stopPropagation()}
       >
-        <div className="px-8 py-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+        <div className="px-4 sm:px-8 py-4 sm:py-6 border-b border-slate-100 flex justify-between items-center bg-[#F7F5FF]">
           <div>
             <h3 className="text-xl font-bold text-slate-900">{note ? 'Edit Clinical Note' : 'Add New Clinical Note'}</h3>
             <p className="text-xs text-slate-400 mt-1">Detailed documentation for patient treatment</p>
@@ -8891,4 +8895,5 @@ const PrintableStatement = ({ bills, patient, clinicInfo }) => {
   );
 };
 
+export { NoteModal as PatientClinicalNoteModal };
 export default PatientProfile;

@@ -154,3 +154,18 @@ export const STANDARD_DENTAL_PROCEDURES = [
   { name: 'Dental Veneer (Porcelain)', defaultCost: 15000, category: 'Cosmetic' },
   { name: 'Deep Periodontal Cleaning', defaultCost: 3000, category: 'Periodontics' }
 ];
+
+/**
+ * Sanitizes numeric billing inputs so clearing with Backspace keeps ''
+ * and typing digits after a zero (e.g. "05000") strips leading zeros.
+ */
+export const sanitizeNumericInput = (rawValue, { max } = {}) => {
+  if (rawValue === '' || rawValue === null || rawValue === undefined) return '';
+  const cleaned = String(rawValue).replace(/^0+(?=\d)/, '');
+  const num = parseFloat(cleaned);
+  if (!isNaN(num)) {
+    if (num < 0) return '0';
+    if (max !== undefined && num > max) return String(max);
+  }
+  return cleaned;
+};

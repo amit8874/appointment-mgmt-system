@@ -862,7 +862,7 @@ export default function OviaanJarvisHUD() {
     };
   }, [isStaff, user?._id, user?.name]);
 
-  // Global keyboard shortcut: Alt + O
+  // Global keyboard shortcut: Alt + O and custom open-voice trigger
   useEffect(() => {
     if (!isStaff) return;
     const onKeyDown = (e) => {
@@ -875,8 +875,17 @@ export default function OviaanJarvisHUD() {
         }
       }
     };
+    const onOpenVoice = () => {
+      if (sessionStateRef.current !== 'active') {
+        startLiveSession();
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('oviaan:open-voice', onOpenVoice);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('oviaan:open-voice', onOpenVoice);
+    };
   }, [isStaff, startLiveSession, stopLiveSession]);
 
   // Cleanup on unmount
@@ -1065,7 +1074,7 @@ export default function OviaanJarvisHUD() {
                 ? { top: orbPos.y + ORB_SIZE + 12 }
                 : { bottom: viewport.h - orbPos.y + 12 }),
             }}
-            className="fixed z-[9990] flex flex-col select-none rounded-3xl bg-slate-950/95 text-slate-100 border border-cyan-500/30 shadow-[0_20px_60px_rgba(6,182,212,0.28)] backdrop-blur-xl overflow-hidden"
+            className="fixed z-[9990] flex flex-col select-none rounded-3xl bg-slate-950/95 text-slate-100 border border-[#8B5CF6]/40 shadow-[0_20px_60px_rgba(81,32,200,0.35)] backdrop-blur-xl overflow-hidden"
           >
             {/* Header (Draggable) */}
             <div
@@ -1074,13 +1083,13 @@ export default function OviaanJarvisHUD() {
                 startPointerDrag(e, { threshold: 4, clampFn: clampHeaderDrag });
               }}
               title="Drag to move Oviaan AI"
-              className={`px-4 py-3 bg-gradient-to-r from-cyan-950/80 via-slate-900 to-indigo-950/80 border-b border-white/10 flex items-center justify-between touch-none shrink-0 ${
+              className={`px-4 py-3 bg-gradient-to-r from-[#5120C8]/90 via-[#2E1065] to-[#1E1B4B] border-b border-white/10 flex items-center justify-between touch-none shrink-0 ${
                 isDragging ? 'cursor-grabbing' : 'cursor-grab'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <GripHorizontal size={15} className="text-slate-400/80 shrink-0" />
-                <div className="relative w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-cyan-400 to-indigo-600 flex items-center justify-center shadow-lg shadow-cyan-500/30">
+                <div className="relative w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-[#7C3AED] to-[#5120C8] flex items-center justify-center shadow-lg shadow-[#5120C8]/40">
                   {sessionState === 'connecting' ? (
                     <Loader2 size={16} className="animate-spin text-white" />
                   ) : isSpeaking ? (
@@ -1467,7 +1476,7 @@ export default function OviaanJarvisHUD() {
                       <div
                         className={`max-w-[85%] px-3 py-1.5 rounded-2xl leading-relaxed ${
                           t.role === 'user'
-                            ? 'bg-cyan-600/30 border border-cyan-500/30 text-cyan-50'
+                            ? 'bg-[#5120C8]/50 border border-[#8B5CF6]/40 text-purple-50'
                             : 'bg-white/10 border border-white/10 text-slate-100'
                         }`}
                       >
@@ -1489,7 +1498,7 @@ export default function OviaanJarvisHUD() {
                     className={`p-2 rounded-xl transition ${
                       isMicMuted
                         ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                        : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'bg-[#5120C8]/40 text-purple-200 border border-[#8B5CF6]/40'
                     }`}
                     title={isMicMuted ? 'Unmute Mic' : 'Mute Mic'}
                   >
@@ -1507,7 +1516,7 @@ export default function OviaanJarvisHUD() {
                     />
                     <button
                       type="submit"
-                      className="p-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition"
+                      className="p-2 rounded-xl bg-[#5120C8] hover:bg-[#6D3DF2] text-white transition"
                     >
                       <Send size={14} />
                     </button>
@@ -1517,7 +1526,7 @@ export default function OviaanJarvisHUD() {
                 <button
                   onClick={startLiveSession}
                   disabled={sessionState === 'connecting'}
-                  className="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition disabled:opacity-60"
+                  className="w-full py-2 rounded-xl bg-gradient-to-r from-[#5120C8] to-[#6D3DF2] hover:from-[#4318AD] hover:to-[#5120C8] text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition disabled:opacity-60"
                 >
                   {sessionState === 'connecting' ? (
                     <>
@@ -1555,15 +1564,15 @@ export default function OviaanJarvisHUD() {
                 ? { top: orbPos.y + ORB_SIZE + 12 }
                 : { bottom: viewport.h - orbPos.y + 12 }),
             }}
-            className="fixed z-[9990] select-none cursor-pointer rounded-2xl bg-slate-950/95 text-slate-100 border border-cyan-400/40 shadow-[0_14px_45px_rgba(6,182,212,0.32)] backdrop-blur-xl overflow-hidden"
+            className="fixed z-[9990] select-none cursor-pointer rounded-2xl bg-slate-950/95 text-slate-100 border border-[#8B5CF6]/40 shadow-[0_14px_45px_rgba(81,32,200,0.35)] backdrop-blur-xl overflow-hidden"
           >
             <div className="p-3.5 flex items-start gap-3">
-              <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 flex items-center justify-center shadow-md shadow-cyan-500/30 font-black text-base tracking-tight text-white">
+              <div className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-[#7C3AED] via-[#5120C8] to-[#3B159E] flex items-center justify-center shadow-md shadow-cyan-500/30 font-black text-base tracking-tight text-white">
                 O
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-extrabold text-cyan-300 tracking-wide truncate">
+                  <p className="text-xs font-extrabold text-purple-200 tracking-wide truncate">
                     {greetingPopup.headline}
                   </p>
                   <button
@@ -1633,7 +1642,7 @@ export default function OviaanJarvisHUD() {
             className={`pointer-events-auto px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg flex items-center gap-1.5 border whitespace-nowrap ${
               isTurningOff
                 ? 'bg-amber-950/90 text-amber-200 border-amber-500/50 animate-pulse'
-                : 'bg-slate-950/90 text-cyan-300 border-cyan-500/40'
+                : 'bg-[#1E1B4B]/95 text-purple-200 border-[#8B5CF6]/50'
             }`}
           >
             <Maximize2 size={12} />
@@ -1673,14 +1682,14 @@ export default function OviaanJarvisHUD() {
           height: ORB_SIZE,
         }}
         title="Hey Oviaan Voice Agent (Alt+O) — Drag to move"
-        className={`fixed z-[9990] select-none touch-none rounded-full bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-700 text-white shadow-[0_8px_30px_rgba(6,182,212,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
+        className={`fixed z-[9990] select-none touch-none rounded-full bg-gradient-to-br from-[#6D3DF2] via-[#5120C8] to-[#3B159E] text-white shadow-[0_8px_30px_rgba(81,32,200,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
           isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab'
         }`}
       >
         {/* Voice pulse ring */}
         {sessionState === 'active' && (
           <span
-            className="absolute inset-0 rounded-full border-2 border-cyan-300/70 animate-ping"
+            className="absolute inset-0 rounded-full border-2 border-[#C4B5FD]/80 animate-ping"
             style={{
               transform: `scale(${1 + micLevel * 0.35})`,
               animationDuration: isSpeaking ? '0.9s' : '1.8s',
@@ -1696,7 +1705,7 @@ export default function OviaanJarvisHUD() {
             <Mic size={24} />
           )
         ) : (
-          <span className="relative flex items-center justify-center w-9 h-9 rounded-full border border-cyan-200/40 bg-white/10 pointer-events-none">
+          <span className="relative flex items-center justify-center w-9 h-9 rounded-full border border-purple-200/40 bg-white/10 pointer-events-none">
             <span className="font-black text-2xl leading-none tracking-tight text-white drop-shadow-[0_0_8px_rgba(165,243,252,0.85)]">
               O
             </span>

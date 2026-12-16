@@ -39,7 +39,7 @@ const Admin = () => {
   const hasExplicitTab = Boolean(queryParams.get('tab'));
   const isMobile = window.innerWidth < 768;
   const isDoctorRole = user?.role?.toLowerCase() === 'doctor';
-  const defaultTab = isDoctorRole ? 'Today Appointment' : (isMobile ? 'Patients' : 'New Appointment');
+  const defaultTab = isMobile ? 'Dashboard' : (isDoctorRole ? 'Today Appointment' : 'New Appointment');
   const initialTab = queryParams.get('tab') || defaultTab;
 
   // List of tabs that belong to pharmacy mode to help with auto-detection if mode param is missing
@@ -55,14 +55,14 @@ const Admin = () => {
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [eodModalOpen, setEodModalOpen] = useState(false);
   const doctorDefaultAppliedRef = React.useRef(false);
-useEffect(() => {
+  useEffect(() => {
     if (!doctorDefaultAppliedRef.current && user?.role) {
       doctorDefaultAppliedRef.current = true;
-      if (!hasExplicitTab && user.role.toLowerCase() === 'doctor') {
+      if (!hasExplicitTab && !isMobile && user.role.toLowerCase() === 'doctor') {
         setActiveTab('Today Appointment');
       }
     }
-  }, [user?.role, hasExplicitTab]);
+  }, [user?.role, hasExplicitTab, isMobile]);
 
   // Handle mode switching
   const handleModeSwitch = (mode) => {
@@ -76,7 +76,7 @@ useEffect(() => {
     setEditingMedicine(null);
   };
 
-  // Expose tab change to window for Header/Notifications to use
+  // Expose tab change and mobile sidebar toggle to window
   useEffect(() => {
     window.handleTabChange = (tabName) => {
       if (patientsHook?.setSelectedPatient) patientsHook.setSelectedPatient(null);
@@ -85,7 +85,12 @@ useEffect(() => {
       setDashboardMode(pharmacyTabs.includes(tabName) ? 'pharmacy' : 'admin');
       setActiveTab(tabName);
     };
-    return () => { delete window.handleTabChange; };
+    const handleSidebarToggleEvent = () => setIsSidebarOpen((prev) => !prev);
+    window.addEventListener('oviaan:toggle-sidebar', handleSidebarToggleEvent);
+    return () => {
+      delete window.handleTabChange;
+      window.removeEventListener('oviaan:toggle-sidebar', handleSidebarToggleEvent);
+    };
   }, []);
 
   // Update URL when activeTab or dashboardMode changes
@@ -449,7 +454,7 @@ useEffect(() => {
           )}
         </AnimatePresence>
 
-        <div className="no-print">
+        <div className={`no-print ${['Dashboard', 'Patients', 'Today Appointment', 'Calendar View', 'New Appointment', 'Billing & Payments', 'Analysis', 'TeleEmergency', 'Oviaan Intelligence'].includes(activeTab) ? 'hidden md:block' : ''}`}>
           <Header
             isSidebarOpen={isSidebarOpen}
             toggleSidebar={toggleSidebar}
@@ -475,7 +480,22 @@ useEffect(() => {
             onOpenEodSummary={() => setEodModalOpen(true)}
           />
         </div>
-        <div className="flex flex-grow h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)] overflow-hidden relative">
+        <div
+          className={`flex flex-grow overflow-hidden relative ${
+            [
+              'Dashboard',
+              'Patients',
+              'Today Appointment',
+              'Calendar View',
+              'Billing & Payments',
+              'Analysis',
+              'TeleEmergency',
+              'Oviaan Intelligence',
+            ].includes(activeTab)
+              ? 'h-screen md:h-[calc(100vh-89px)]'
+              : 'h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)]'
+          }`}
+        >
           <div 
             className="no-print h-full"
           >
@@ -569,6 +589,16 @@ useEffect(() => {
               onEditMedicine={handleEditMedicine}
               onAddStock={handleAddStock}
               preSelectedMedicine={preSelectedMedicine}
+              todayRevenue={todayRevenue}
+              totalAppointments={totalAppointments}
+              unreadNotificationsCount={(notificationsHook.notifications || []).filter((n) => !n.isRead && !n.read).length}
+              notifications={notificationsHook.notifications}
+              notificationsLoading={notificationsHook.notificationsLoading}
+              onNotificationClick={notificationsHook.handleNotificationClick}
+              onMarkAllNotificationsRead={async () => {
+                await notificationsHook.markAllAsRead();
+                notificationsHook.setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true, read: true })));
+              }}
             />
           </main>
         </div>

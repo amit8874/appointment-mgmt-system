@@ -1,27 +1,7 @@
+import { DoctorScreenHeader, DoctorStatusBadge, DoctorEmptyState } from '../../../components/doctor/OviaanDoctorUI';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Stethoscope,
-  Search,
-  Calendar,
-  RefreshCw,
-  CheckCircle,
-  XCircle,
-  Timer,
-  CalendarDays,
-  X,
-  Loader2,
-  MessageSquare,
-  Sparkles,
-  Zap,
-  FileText,
-  MoreVertical,
-  UserCheck,
-  User,
-  Clock,
-  Edit,
-  Edit3
-} from 'lucide-react';
+import { Stethoscope, Search, Calendar, RefreshCw, CheckCircle, XCircle, Timer, CalendarDays, X, Loader2, MessageSquare, Sparkles, Zap, FileText, MoreVertical, UserCheck, User, Clock, Edit, Edit3, Plus, ChevronRight } from 'lucide-react';
 import { format, parse } from 'date-fns';
 import { getSocketUrl } from '../../../services/api';
 import api, { whatsappApi } from '../../../services/api';
@@ -463,7 +443,497 @@ const TrackAppointmentView = () => {
       .sort((a, b) => parseTime(a.time) - parseTime(b.time));
   }, [appointments, searchTerm, activeFilter, currentTime]);
 
+  const isReceptionistRoute = window.location.pathname.includes('/receptionist');
+  const openCalendarView = () => {
+    if (isReceptionistRoute) navigate('/receptionist/appointments');
+    else if (typeof window.handleTabChange === 'function') window.handleTabChange('Calendar View');
+  };
+  const openBookAppointment = () => {
+    if (isReceptionistRoute) navigate('/receptionist/new-appointment');
+    else if (typeof window.handleTabChange === 'function') window.handleTabChange('New Appointment');
+  };
+
   return (
+    <>
+      <div className="md:hidden">
+    <div className="oviaan-doctor-surface min-h-screen pb-24 sm:pb-8 relative">
+      <DoctorScreenHeader
+        title="Appointments"
+        subtitle={`${format(new Date(), 'EEE, MMM d')} • Live ${format(currentTime, 'hh:mm a')}`}
+        onMenu={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
+        rightSlot={
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={openCalendarView}
+              className="w-9 h-9 rounded-xl bg-white border border-[#E9E3FF] text-[#5120C8] flex items-center justify-center shadow-2xs hover:bg-[#EDE7FF] cursor-pointer"
+              title="Calendar View"
+            >
+              <Calendar size={17} />
+            </button>
+            <button
+              type="button"
+              onClick={fetchTodayAppointments}
+              className="w-9 h-9 rounded-xl bg-white border border-[#E9E3FF] text-slate-600 flex items-center justify-center shadow-2xs hover:bg-[#EDE7FF] cursor-pointer"
+              title="Refresh"
+            >
+              <RefreshCw size={16} className={loading ? 'animate-spin text-[#5120C8]' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={openBookAppointment}
+              className="w-9 h-9 rounded-full bg-[#5120C8] text-white flex items-center justify-center shadow-sm active:scale-95 cursor-pointer"
+              title="Book Appointment"
+            >
+              <Plus size={18} />
+            </button>
+          </div>
+        }
+      />
+
+      <div className="max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 space-y-3.5">
+        {/* Search */}
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Search patient name or ID..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="pl-10 pr-4 py-2.5 bg-white border border-[#E9E3FF] rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-[#5120C8]/25 focus:border-[#5120C8] w-full shadow-2xs text-[#1E1B4B] placeholder-slate-400"
+            />
+          </div>
+        </div>
+
+        {/* Workflow Filter Pills */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+          {[
+            { id: 'all', label: 'All', count: counts.all },
+            { id: 'confirmed', label: 'Upcoming', count: counts.confirmed },
+            { id: 'arrived', label: 'Waiting', count: counts.arrived },
+            { id: 'withDr', label: 'In Consultation', count: counts.withDr },
+            { id: 'completed', label: 'Completed', count: counts.completed },
+            { id: 'cancelled', label: 'Cancelled', count: counts.cancelled || 0 },
+          ].map((tab) => {
+            const isActive = activeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveFilter(tab.id)}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-[#5120C8] text-white shadow-sm'
+                    : 'bg-white border border-[#E9E3FF] text-slate-600 hover:bg-[#EDE7FF]/60'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  isActive ? 'bg-white/20 text-white' : 'bg-[#F7F5FF] text-slate-600'
+                }`}>
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Appointments Grid */}
+        {loading ? (
+          <div className="flex items-center justify-center py-20 bg-white rounded-2xl border border-gray-200 shadow-sm">
+            <div className="flex items-center gap-3 text-gray-400 font-medium">
+              <RefreshCw className="animate-spin text-blue-500" size={24} />
+              <span>Syncing live schedule...</span>
+            </div>
+          </div>
+        ) : processedAppointments.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {processedAppointments.map((app) => {
+              const status = getStatusInfo(app);
+              const isNow = isCurrentApp(app);
+              const patientId = (typeof app.patientId === 'object' ? (app.patientId?.patientId || app.patientId?._id) : app.patientId)
+                || app.patient?.patientId
+                || app.patient?._id
+                || (typeof app.patient === 'string' ? app.patient : null)
+                || app.patientDetails?.patientId;
+              return (
+                <div key={app._id} className={`oviaan-card p-4 transition-all relative flex flex-col justify-between min-h-[160px] ${isNow ? 'border-[#5120C8]/50 ring-1 ring-[#5120C8]/20' : ''} ${app.status === 'cancelled' ? 'opacity-65 select-none' : ''}`}>
+                  {isNow && <div className="absolute inset-y-0 left-0 w-1 bg-[#5120C8] rounded-l-2xl" />}
+                  
+                  {/* Card Header (Time & Actions Dropdown) */}
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#5120C8] shrink-0" />
+                      <span className="text-xs font-bold text-[#1E1B4B]">{app.time?.split('-')[0].trim() || '--:--'}</span>
+                      <DoctorStatusBadge status={app.status || 'confirmed'} labelOverride={status.label} />
+                    </div>
+                    
+                    {/* Dropdown Button */}
+                    {app.status !== 'cancelled' && (
+                      <div className="relative">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenActionId(openActionId === app._id ? null : app._id);
+                          }}
+                          className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50 transition-colors"
+                          title="Actions"
+                        >
+                          <MoreVertical size={16} />
+                        </button>
+                        
+                        {openActionId === app._id && (
+                          <div className="absolute right-0 top-full mt-1 w-48 bg-white border border-gray-100 rounded-xl shadow-lg py-1.5 z-20">
+                            {processingId === app._id.toString() ? (
+                              <div className="p-3 text-blue-500 flex items-center justify-center animate-spin">
+                                <Loader2 size={18} />
+                              </div>
+                            ) : (
+
+
+                              <div className="flex flex-col">
+                                {/* View Patient Profile */}
+                                <button
+                                  onClick={() => {
+                                    handlePatientClick(app);
+                                    setOpenActionId(null);
+                                  }}
+                                  className="w-full text-left px-3 py-2 text-xs font-semibold text-blue-600 hover:bg-blue-50 flex items-center gap-2 transition-colors border-b border-gray-100"
+                                >
+                                  <User size={13} className="text-blue-600" />
+                                  <span>View Patient Profile</span>
+                                </button>
+
+                                {/* Quick Status Overrides */}
+                                <div className="px-3 py-1 text-[9px] font-black uppercase tracking-widest text-gray-400 bg-slate-50 border-b border-gray-100">
+                                  Set Status
+                                </div>
+                                {app.status !== 'arrived' && app.status !== 'waiting' && (
+                                  <button
+                                    onClick={() => {
+                                      handleStatusUpdate(app._id, 'arrived');
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <UserCheck size={13} className="text-amber-600" />
+                                    <span>Mark Arrived</span>
+                                  </button>
+                                )}
+                                {app.status !== 'in-progress' && app.status !== 'with-doctor' && (
+                                  <button
+                                    onClick={() => {
+                                      handleStatusUpdate(app._id, 'in-progress');
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <Stethoscope size={13} className="text-indigo-600" />
+                                    <span>Mark With Dr</span>
+                                  </button>
+                                )}
+                                {app.status !== 'completed' && app.status !== 'checkout' && (
+                                  <button
+                                    onClick={() => {
+                                      handleStatusUpdate(app._id, 'completed');
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <CheckCircle size={13} className="text-emerald-600" />
+                                    <span>Mark Checkout</span>
+                                  </button>
+                                )}
+                                {app.status && app.status !== 'confirmed' && (
+                                  <button
+                                    onClick={() => {
+                                      handleStatusUpdate(app._id, 'confirmed');
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <Clock size={13} className="text-blue-600" />
+                                    <span>Reset to Confirmed</span>
+                                  </button>
+                                )}
+                                <div className="border-t border-gray-100 my-1" />
+
+                                {app.status !== 'completed' && app.status !== 'cancelled' && (
+                                  <button
+                                    onClick={() => {
+                                      setRescheduleData({ id: app._id, doctorId: app.doctorId, date: app.date, time: app.time });
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <CalendarDays size={14} />
+                                    <span>Reschedule</span>
+                                  </button>
+                                )}
+
+                                {/* Cancel */}
+                                {app.status !== 'completed' && app.status !== 'cancelled' && (
+                                  <button
+                                    onClick={() => {
+                                      setCancelData({ id: app._id, patientName: app.patientName });
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-xs font-semibold text-red-600 hover:bg-rose-50 flex items-center gap-2 transition-colors"
+                                  >
+                                    <XCircle size={14} />
+                                    <span>Cancel Appointment</span>
+                                  </button>
+                                )}
+
+                                {/* Doctor Notes for all appointments */}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVisitNotesData({ 
+                                      id: app._id || app.id, 
+                                      notes: app.notes || app.visitNotes || '', 
+                                      doctorName: app.doctorName, 
+                                      patientName: app.patientName 
+                                    });
+                                    setOpenActionId(null);
+                                  }}
+                                  className="w-full text-left px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-50 flex items-center gap-2 transition-colors cursor-pointer"
+                                >
+                                  <FileText size={14} className="text-amber-600" />
+                                  <span>{app.notes || app.visitNotes ? "Edit Doctor Notes" : "+ Add Doctor Notes"}</span>
+                                </button>
+
+                                {/* WhatsApp Notify - Only for Upcoming */}
+                                {app.patientPhone && app.status !== 'completed' && app.status !== 'cancelled' && app.status !== 'confirmed' && (
+                                  <button
+                                    onClick={() => {
+                                      handleWhatsAppNotify(app);
+                                      setOpenActionId(null);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-xs font-semibold text-green-600 hover:bg-green-50 flex items-center gap-2 transition-colors border-t border-gray-50"
+                                  >
+                                    <MessageSquare size={14} />
+                                    <span>Send Prescription</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  
+                  {/* Card Content (Patient Info, Doctor, Age) */}
+                  <div className="flex-1 flex flex-col gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePatientClick(app)}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs flex-shrink-0 cursor-pointer hover:opacity-80 transition-opacity ${isNow ? 'bg-blue-600 text-white shadow-md' : 'bg-blue-50 text-blue-600'}`}
+                        title="View Patient Profile"
+                      >
+                        {app.patientName?.charAt(0)}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handlePatientClick(app)}
+                            className={`text-sm font-bold truncate hover:text-blue-600 hover:underline cursor-pointer text-left transition-colors ${isNow ? 'text-blue-800' : 'text-gray-800'}`}
+                            title="View Patient Profile"
+                          >
+                            {app.patientName}
+                          </button>
+                          <button
+                            onClick={() => handleFetchAiSummary(app.patientId, app.patientName, app.symptoms || app.reason)}
+                            className="text-amber-500 hover:text-amber-600 hover:bg-amber-50 p-0.5 rounded-full transition-all flex-shrink-0"
+                            title="AI Medical Summary"
+                          >
+                            <Sparkles size={12} />
+                          </button>
+                        </div>
+                        {patientId && (
+                          <div className="mt-0.5">
+                            <span
+                              onClick={() => handlePatientClick(app)}
+                              className="text-[10px] text-slate-500 font-semibold bg-slate-50 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 border border-slate-200 px-1.5 py-0.5 rounded inline-block leading-none cursor-pointer transition-colors"
+                              title="View Patient Profile"
+                            >
+                              ID: {patientId}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span className="text-[10px] text-gray-400 font-bold uppercase">Age: {app.patientAge || '—'}</span>
+                          {app.patientPhone && <span className="text-[10px] text-gray-300">•</span>}
+                          {app.patientPhone && <span className="text-[10px] text-gray-400 font-medium">{app.patientPhone}</span>}
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="flex items-center gap-1.5 mt-1 text-xs text-gray-600 font-semibold bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100/55 self-start">
+                      <Stethoscope size={12} className={isNow ? 'text-blue-600' : 'text-gray-400'} />
+                      <span className="truncate max-w-[120px]">{app.doctorName}</span>
+                    </div>
+
+                    {/* Doctor Clinical Notes on the card */}
+                    {app.notes || app.visitNotes ? (
+                      <div
+                        onClick={() => setVisitNotesData({
+                          id: app._id || app.id,
+                          notes: app.notes || app.visitNotes || '',
+                          doctorName: app.doctorName,
+                          patientName: app.patientName
+                        })}
+                        className="mt-1 p-2 bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200/80 rounded-xl cursor-pointer transition-all group flex items-start gap-1.5"
+                        title="Click to view or edit doctor notes"
+                      >
+                        <FileText size={12} className="text-amber-600 shrink-0 mt-0.5 group-hover:scale-110 transition-transform" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1 mb-0.5">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-amber-900">Doctor Note:</span>
+                            <span className="text-[10px] font-bold text-amber-700 group-hover:underline flex items-center gap-0.5">
+                              <Edit3 size={10} /> Edit
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 font-medium line-clamp-2 leading-tight">
+                            {app.notes || app.visitNotes}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setVisitNotesData({
+                          id: app._id || app.id,
+                          notes: '',
+                          doctorName: app.doctorName,
+                          patientName: app.patientName
+                        })}
+                        className="mt-1 text-left px-2 py-1 bg-slate-50 hover:bg-amber-50 border border-dashed border-slate-200 hover:border-amber-300 rounded-lg text-[11px] text-slate-500 hover:text-amber-800 flex items-center gap-1.5 transition-colors cursor-pointer group"
+                        title="Add Doctor Note"
+                      >
+                        <FileText size={11} className="text-slate-400 group-hover:text-amber-600" />
+                        <span className="italic text-slate-400">No notes recorded •</span>
+                        <span className="font-bold text-amber-700 group-hover:underline">+ Add Note</span>
+                      </button>
+                    )}
+                  </div>
+                  
+                  {/* Card Footer (Status & Next Step Button) */}
+                  <div className="flex items-center justify-between border-t border-gray-100 pt-3 mt-3">
+                    <span className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider ${status.bg} text-nowrap`}>
+                      {status.label}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {/* Sequential Workflow Button: Arrived -> With Dr -> Checkout */}
+                      {app.status !== 'cancelled' && (
+                        <>
+                          {/* 1. Confirmed / Pending -> Click Arrived */}
+                          {(!app.status || app.status === 'pending' || app.status === 'confirmed') && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStatusUpdate(app._id, 'arrived');
+                              }}
+                              disabled={processingId === (app._id || app.id)?.toString()}
+                              className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[9px] font-black uppercase tracking-wider transition-all shadow-sm shadow-blue-100 flex items-center gap-1 active:scale-95"
+                              title="Mark Arrived (Patient in waiting area)"
+                            >
+                              <UserCheck size={11} />
+                              <span>Arrived</span>
+                            </button>
+                          )}
+
+                          {/* 2. Arrived / Waiting -> Click With Dr */}
+                          {(app.status === 'arrived' || app.status === 'waiting') && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStatusUpdate(app._id, 'in-progress');
+                              }}
+                              disabled={processingId === (app._id || app.id)?.toString()}
+                              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[9px] font-black uppercase tracking-wider transition-all shadow-sm shadow-indigo-100 flex items-center gap-1 active:scale-95 animate-pulse"
+                              title="Send With Doctor (Treatment / Consultation)"
+                            >
+                              <Stethoscope size={11} />
+                              <span>With Dr</span>
+                            </button>
+                          )}
+
+                          {/* 3. With Dr (in-progress) -> Click Checkout */}
+                          {(app.status === 'in-progress' || app.status === 'with-doctor') && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStatusUpdate(app._id, 'completed');
+                              }}
+                              disabled={processingId === (app._id || app.id)?.toString()}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[9px] font-black uppercase tracking-wider transition-all shadow-sm shadow-emerald-100 flex items-center gap-1 active:scale-95"
+                              title="Checkout (Treatment Finished)"
+                            >
+                              <CheckCircle size={11} />
+                              <span>Checkout</span>
+                            </button>
+                          )}
+
+                          {/* 4. Completed / Checked Out */}
+                          {(app.status === 'completed' || app.status === 'checkout') && (
+                            <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-[9px] font-black uppercase tracking-wider flex items-center gap-1">
+                              <CheckCircle size={10} className="text-emerald-600" />
+                              <span>Done</span>
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {/* Doctor Notes Quick Action Button (available for all appointment statuses) */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setVisitNotesData({ 
+                            id: app._id || app.id, 
+                            notes: app.notes || app.visitNotes || '', 
+                            doctorName: app.doctorName, 
+                            patientName: app.patientName 
+                          });
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer ${
+                          app.notes || app.visitNotes
+                            ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                        }`}
+                        title={app.notes || app.visitNotes ? "View/Edit Doctor Note" : "+ Add Doctor Note"}
+                      >
+                        <FileText size={10} className={app.notes || app.visitNotes ? 'text-amber-700' : 'text-slate-400'} />
+                        <span>{app.notes || app.visitNotes ? 'Note' : '+ Note'}</span>
+                      </button>
+                      {isNow && (
+                        <div className="px-2 py-0.5 bg-blue-600 text-white rounded text-[8px] font-black uppercase tracking-tighter animate-pulse shadow-sm">
+                          NOW
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <DoctorEmptyState
+            icon={Calendar}
+            title="No appointments found"
+            description="No matching appointments in this queue today."
+            actionLabel="Book Appointment"
+            onAction={openBookAppointment}
+          />
+        )}
+      </div>
+      </div>
+      </div>
+      <div className="hidden md:block">
     <div className="bg-gray-50 min-h-screen p-6 relative">
       <div className="max-w-full mx-auto space-y-6">
 
@@ -929,8 +1399,96 @@ const TrackAppointmentView = () => {
           </div>
         )}
       </div>
+      </div>
+      </div>
+      {/* Mobile Reschedule Sheet */}
+      <div className="md:hidden">
+      {rescheduleData && (
+        <div className="fixed inset-0 z-[1001] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-[#F7F5FF] rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[90dvh] shadow-2xl border border-[#E9E3FF] flex flex-col overflow-hidden">
+            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 sm:hidden shrink-0" />
+            <div className="px-5 py-3.5 border-b border-[#E9E3FF] bg-white flex justify-between items-center shrink-0">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#1E1B4B] tracking-tight">Reschedule Appointment</h2>
+                <p className="text-[11px] text-slate-500">Pick a new date and time slot</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescheduleData(null)}
+                className="p-2 rounded-full bg-[#F7F5FF] text-slate-500 hover:text-[#5120C8] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
 
-      {/* Reschedule Modal */}
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+              <div className="oviaan-card p-3.5">
+                <label className="text-[11px] font-bold uppercase text-slate-500 tracking-wider mb-1.5 block">New Date</label>
+                <input
+                  type="date"
+                  className="w-full px-3.5 py-2.5 bg-[#F7F5FF] border border-[#E9E3FF] rounded-xl font-semibold text-sm text-[#1E1B4B] outline-none focus:border-[#5120C8]"
+                  value={rescheduleData.date}
+                  onChange={(e) => setRescheduleData({ ...rescheduleData, date: e.target.value, time: '' })}
+                />
+              </div>
+
+              <div className="oviaan-card p-3.5 space-y-2.5">
+                <label className="text-[11px] font-bold uppercase text-slate-500 tracking-wider block">Available Slots</label>
+                {slotsLoading ? (
+                  <div className="py-6 flex items-center justify-center gap-2 text-[#5120C8] text-xs font-semibold">
+                    <Loader2 size={16} className="animate-spin" />
+                    Checking Availability...
+                  </div>
+                ) : availableSlots.length === 0 ? (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 font-semibold">
+                    No slots available on this date.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {availableSlots.map((slot) => {
+                      const active = rescheduleData.time === slot;
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => setRescheduleData({ ...rescheduleData, time: slot })}
+                          className={`py-2 px-1.5 rounded-xl text-xs font-semibold border transition-all text-center cursor-pointer ${
+                            active
+                              ? 'bg-[#5120C8] text-white border-[#5120C8] shadow-xs'
+                              : 'bg-white text-[#1E1B4B] border-[#E9E3FF] hover:border-[#5120C8]/50'
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {rescheduleData.time && (
+                <div className="rounded-2xl bg-[#EDE7FF] border border-[#DDD2FF] px-4 py-2 text-center text-xs font-bold text-[#5120C8]">
+                  Selected Slot: {rescheduleData.time}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 bg-white border-t border-[#E9E3FF] shrink-0">
+              <button
+                type="button"
+                onClick={handleReschedule}
+                disabled={!rescheduleData.time}
+                className="w-full py-3.5 oviaan-btn-primary text-sm disabled:opacity-50 cursor-pointer"
+              >
+                Update Schedule
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+      {/* Desktop Reschedule Modal (Original Untouched Layout) */}
+      <div className="hidden md:block">
       {rescheduleData && (
         <div className="fixed inset-0 z-[1001] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
           <div className="bg-white rounded-[2.5rem] p-8 w-full max-w-md shadow-2xl border border-slate-100 flex flex-col gap-6">
@@ -982,6 +1540,7 @@ const TrackAppointmentView = () => {
           </div>
         </div>
       )}
+      </div>
 
       {/* Cancel Modal */}
       {cancelData && (
@@ -1020,7 +1579,6 @@ const TrackAppointmentView = () => {
           </div>
         </div>
       )}
-
       {/* AI Summary Modal */}
       {aiSummaryData && (
         <div className="fixed inset-0 z-[1001] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
@@ -1154,7 +1712,7 @@ const TrackAppointmentView = () => {
       )}
 
 
-              </div>
+    </>
   );
 };
 

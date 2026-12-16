@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Building, MapPin, Phone, Mail, Plus, X, Globe, Stethoscope, Loader2, CheckCircle2 } from 'lucide-react';
 import api from '../../../services/api';
 import { toast } from 'react-toastify';
@@ -108,17 +109,18 @@ const MyClinicsTab = ({ user }) => {
   };
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-2xl border border-slate-200 dark:border-gray-700 shadow-sm overflow-hidden p-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 dark:border-gray-700 pb-5 mb-6 gap-4">
+    <div className="oviaan-card overflow-hidden p-4 sm:p-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[#F1ECFF] pb-4 mb-5 gap-3">
         <div>
-          <h3 className="text-lg font-black text-slate-900 dark:text-white uppercase tracking-tight">Clinic Branches</h3>
-          <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-1">
+          <h3 className="text-base sm:text-lg font-bold text-[#1E1B4B] tracking-tight">Clinic Branches</h3>
+          <p className="text-xs font-medium text-slate-500 mt-0.5">
             Manage your registered locations and switch clinic views dynamically.
           </p>
         </div>
         <button
+          type="button"
           onClick={() => setIsModalOpen(true)}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-black uppercase tracking-wider rounded-xl transition-all shadow-md shadow-indigo-600/10 shrink-0"
+          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#5120C8] hover:bg-[#4318AD] active:scale-95 text-white text-xs font-bold rounded-xl transition-all shadow-sm shrink-0 cursor-pointer"
         >
           <Plus size={16} />
           Add Second Clinic
@@ -186,47 +188,52 @@ const MyClinicsTab = ({ user }) => {
         </div>
       )}
 
-      {/* Modal Dialog Form */}
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-2xl border border-slate-100 dark:border-gray-700 shadow-2xl overflow-hidden my-8 animate-in zoom-in-95 duration-200">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 dark:border-gray-700 bg-slate-50 dark:bg-gray-800/50">
-              <div>
-                <h3 className="text-base font-black text-slate-950 dark:text-white uppercase tracking-tight">
+      {/* Modal Dialog Form (Portaled above fixed headers/bottom bar & scrollable on Android) */}
+      {isModalOpen && createPortal(
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white dark:bg-gray-800 rounded-t-3xl sm:rounded-3xl w-full max-w-2xl max-h-[92dvh] sm:max-h-[88dvh] border border-[#E9E3FF] dark:border-gray-700 shadow-2xl flex flex-col overflow-hidden">
+            {/* Drag handle on mobile */}
+            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 sm:hidden shrink-0" />
+
+            {/* Sticky Modal Header */}
+            <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#F1ECFF] dark:border-gray-700 bg-[#F7F5FF] dark:bg-gray-800/50 shrink-0">
+              <div className="min-w-0 pr-2">
+                <h3 className="text-sm sm:text-base font-bold text-[#1E1B4B] dark:text-white tracking-tight truncate">
                   Add Second Clinic Branch
                 </h3>
-                <p className="text-[10px] font-bold text-slate-500 mt-1">
-                  Create a new location branch to switch and manage from your admin panel.
+                <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
+                  Create a new location branch to switch and manage easily.
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-gray-700 transition-all"
+                className="p-2 rounded-full bg-white text-slate-500 hover:text-[#5120C8] border border-[#E9E3FF] transition-all shrink-0 cursor-pointer"
+                aria-label="Close"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Modal Form body */}
-            <form onSubmit={handleSubmit} className="p-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Scrollable Modal Form Body */}
+            <form id="addSecondClinicForm" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Clinic / Branch Name *
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Smile Dental Clinic - branch 2"
+                    placeholder="e.g. Smile Dental Clinic - Branch 2"
                     value={formData.name}
                     onChange={handleNameChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Business Email *
                   </label>
                   <input
@@ -236,12 +243,12 @@ const MyClinicsTab = ({ user }) => {
                     placeholder="branch@example.com"
                     value={formData.email}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Contact Phone
                   </label>
                   <input
@@ -250,19 +257,19 @@ const MyClinicsTab = ({ user }) => {
                     placeholder="Phone number"
                     value={formData.phone}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Specialty / Clinic Type
                   </label>
                   <select
                     name="clinicType"
                     value={formData.clinicType}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   >
                     <option value="General">General Physician</option>
                     <option value="Dental">Dental / Dentist</option>
@@ -274,30 +281,27 @@ const MyClinicsTab = ({ user }) => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Subdomain / Slug ID
                   </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      name="subdomain"
-                      placeholder="clinic-slug"
-                      value={formData.subdomain}
-                      onChange={handleChange}
-                      className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
-                    />
-                  </div>
+                  <input
+                    type="text"
+                    name="subdomain"
+                    placeholder="clinic-slug"
+                    value={formData.subdomain}
+                    onChange={handleChange}
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
+                  />
                 </div>
 
-                {/* Address block */}
-                <div className="md:col-span-2 mt-2 pt-2 border-t border-slate-100 dark:border-gray-700/50">
-                  <h4 className="text-xs font-black uppercase tracking-widest text-slate-400 mb-3 flex items-center gap-1.5">
-                    <MapPin size={12} /> Address / Location
+                <div className="md:col-span-2 mt-1 pt-2 border-t border-[#F1ECFF] dark:border-gray-700/50">
+                  <h4 className="text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-1 flex items-center gap-1.5">
+                    <MapPin size={12} className="text-[#5120C8]" /> Address / Location
                   </h4>
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Street Address
                   </label>
                   <input
@@ -306,26 +310,26 @@ const MyClinicsTab = ({ user }) => {
                     placeholder="123 Main St, Location area"
                     value={formData.street}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     City
                   </label>
                   <input
                     type="text"
                     name="city"
-                    placeholder=" लखनऊ"
+                    placeholder="Lucknow"
                     value={formData.city}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     State
                   </label>
                   <input
@@ -334,12 +338,12 @@ const MyClinicsTab = ({ user }) => {
                     placeholder="Uttar Pradesh"
                     value={formData.state}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Pincode / Zip Code
                   </label>
                   <input
@@ -348,33 +352,35 @@ const MyClinicsTab = ({ user }) => {
                     placeholder="226001"
                     value={formData.zipCode}
                     onChange={handleChange}
-                    className="w-full px-3 py-2.5 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-bold bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600 dark:text-white"
+                    className="w-full px-3.5 py-2.5 border border-[#E9E3FF] dark:border-gray-700 rounded-xl text-sm font-semibold bg-[#F7F5FF]/50 dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-[#5120C8]/20 focus:border-[#5120C8] dark:text-white"
                   />
                 </div>
               </div>
-
-              {/* Action buttons */}
-              <div className="flex justify-end items-center gap-3 mt-6 pt-5 border-t border-slate-100 dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-600 text-xs font-black uppercase tracking-wider transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitLoading}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase tracking-wider rounded-xl transition-all shadow-md shadow-indigo-600/10 disabled:opacity-75"
-                >
-                  {submitLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : 'Register Clinic Branch'}
-                </button>
-              </div>
             </form>
+
+            {/* Sticky Footer Buttons */}
+            <div className="flex items-center justify-end gap-2.5 px-4 sm:px-6 py-3.5 border-t border-[#F1ECFF] dark:border-gray-700 bg-white dark:bg-gray-800 shrink-0 pb-[calc(0.875rem+env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="flex-1 sm:flex-none px-4 py-2.5 bg-[#F7F5FF] hover:bg-[#EDE7FF] border border-[#E9E3FF] rounded-xl text-[#1E1B4B] text-xs font-bold transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="addSecondClinicForm"
+                disabled={submitLoading}
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 bg-[#5120C8] hover:bg-[#4318AD] text-white text-xs font-bold rounded-xl transition-all shadow-sm disabled:opacity-75 cursor-pointer"
+              >
+                {submitLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : 'Register Clinic Branch'}
+              </button>
+            </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

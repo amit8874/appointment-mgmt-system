@@ -162,6 +162,8 @@ const Header = ({
         targetTab = 'Patients';
       } else if (notification.category === 'appointment_booking') {
         targetTab = 'Calendar View';
+      } else if (notification.category === 'community_question') {
+        targetTab = 'Community Q&A';
       }
 
       setShowNotifications(false);
@@ -201,9 +203,9 @@ const Header = ({
     : planInfo.planName.replace(' Plan', '').toUpperCase();
 
   return (
-    <header className="flex items-center justify-between py-2 sm:py-4 px-3 sm:px-6 min-h-[50px] md:min-h-[76px] bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 shadow-sm md:shadow-md sticky top-0 z-20 transition-all duration-300">
+    <header className="flex items-center justify-between py-2 sm:py-4 pl-1 pr-3 sm:pl-2 sm:pr-6 min-h-[50px] md:min-h-[76px] bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 shadow-sm md:shadow-md sticky top-0 z-20 transition-all duration-300">
       {/* Left: Hamburger + Logo */}
-      <div className="flex items-center gap-2 sm:gap-4">
+      <div className="flex items-center gap-1 sm:gap-2">
         <button
           onClick={toggleSidebar}
           className="p-1 sm:p-2 rounded-lg text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 transition-colors md:hidden"
@@ -212,16 +214,13 @@ const Header = ({
           <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
         </button>
 
-        <div className="flex flex-col items-center justify-center select-none py-0.5 px-0.5 sm:px-1">
-          <img src="/logo.png" alt="Oviaan Logo" className="h-6 sm:h-8 md:h-9 w-auto object-contain" />
-          <span className="text-[8px] sm:text-[10px] md:text-[11px] font-black tracking-[0.2em] sm:tracking-[0.25em] text-indigo-950 dark:text-indigo-300 uppercase leading-none mt-0.5">
-            OVIAAN
-          </span>
+        <div className="flex items-center justify-center select-none shrink-0">
+          <img src="/logo.png" alt="Oviaan Logo" className="h-9 sm:h-11 md:h-14 w-auto object-contain" />
         </div>
 
         {/* Middle: Header Navigation Tabs */}
         {dashboardMode === 'admin' && (
-          <div className="hidden md:flex items-center gap-2.5 mx-4 border-l border-gray-200 dark:border-gray-700 pl-4">
+          <div className="hidden md:flex items-center gap-2.5 border-l border-gray-200 dark:border-gray-700 pl-2.5">
             {/* New Appointment */}
             <button
               onClick={() => setActiveTab('New Appointment')}

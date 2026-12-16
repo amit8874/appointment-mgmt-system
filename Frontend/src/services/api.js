@@ -886,6 +886,124 @@ export const superAdminApi = {
     const { data } = await api.delete(`/superadmin/doctors/${doctorId}`);
     return data;
   },
+  getCommunityUsers: async (params = {}) => {
+    const { data } = await api.get('/superadmin/community-users', { params });
+    return data;
+  },
+  toggleBlockCommunityUser: async (userId) => {
+    const { data } = await api.patch(`/superadmin/community-users/${userId}/block`);
+    return data;
+  },
+};
+
+const getCommunityAuthHeaders = () => {
+  const token = localStorage.getItem('community_token');
+  let anonId = localStorage.getItem('community_anon_id');
+  if (!anonId) {
+    anonId = `anon_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    localStorage.setItem('community_anon_id', anonId);
+  }
+  const headers = { 'x-anonymous-session': anonId };
+  if (token) headers['x-community-token'] = token;
+  return headers;
+};
+
+export const communityApi = {
+  sendOtp: async (phone) => {
+    const { data } = await api.post('/community/auth/send-otp', { phone });
+    return data;
+  },
+  verifyOtp: async (phone, otp) => {
+    const { data } = await api.post('/community/auth/verify-otp', { phone, otp });
+    return data;
+  },
+  getProfile: async () => {
+    const { data } = await api.get('/community/profile', { headers: getCommunityAuthHeaders() });
+    return data;
+  },
+  updateProfile: async (profileData) => {
+    const { data } = await api.put('/community/profile', profileData, { headers: getCommunityAuthHeaders() });
+    return data;
+  },
+  uploadImage: async (file) => {
+    const formData = new FormData();
+    formData.append('image', file);
+    const { data } = await api.post('/community/upload-image', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+        ...getCommunityAuthHeaders()
+      }
+    });
+    return data;
+  },
+  getDoctorStatus: async () => {
+    const { data } = await api.get('/community/doctor/status');
+    return data;
+  },
+  getQuestions: async (params = {}) => {
+    const { data } = await api.get('/community/questions', {
+      params,
+      headers: getCommunityAuthHeaders()
+    });
+    return data;
+  },
+  getQuestion: async (slugOrId) => {
+    const { data } = await api.get(`/community/questions/${encodeURIComponent(slugOrId)}`, {
+      headers: getCommunityAuthHeaders()
+    });
+    return data;
+  },
+  createQuestion: async (payload) => {
+    let anonId = localStorage.getItem('community_anon_id');
+    if (!anonId) {
+      anonId = `anon_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+      localStorage.setItem('community_anon_id', anonId);
+    }
+    const { data } = await api.post(
+      '/community/questions',
+      { ...payload, anonymousSessionId: anonId },
+      { headers: getCommunityAuthHeaders() }
+    );
+    return data;
+  },
+  replyToQuestion: async (questionId, message, doctorId) => {
+    const { data } = await api.post(`/community/questions/${questionId}/reply`, {
+      message,
+      ...(doctorId ? { doctorId } : {})
+    });
+    return data;
+  },
+  updateReply: async (questionId, replyId, message) => {
+    const { data } = await api.put(`/community/questions/${questionId}/replies/${replyId}`, { message });
+    return data;
+  },
+  deleteReply: async (questionId, replyId) => {
+    const { data } = await api.delete(`/community/questions/${questionId}/replies/${replyId}`);
+    return data;
+  },
+  generateAiDraft: async (questionId) => {
+    const { data } = await api.post(`/community/questions/${questionId}/ai-draft`);
+    return data;
+  },
+  toggleHelpful: async (questionId) => {
+    const { data } = await api.post(`/community/questions/${questionId}/helpful`, {}, { headers: getCommunityAuthHeaders() });
+    return data;
+  },
+  toggleReplyHelpful: async (questionId, replyId) => {
+    const { data } = await api.post(`/community/questions/${questionId}/replies/${replyId}/helpful`, {}, { headers: getCommunityAuthHeaders() });
+    return data;
+  },
+  reportQuestion: async (questionId) => {
+    const { data } = await api.post(`/community/questions/${questionId}/report`);
+    return data;
+  }
+};
+
+export const oviaanAiApi = {
+  chat: async ({ message, history = [], category = '', city = '' }) => {
+    const { data } = await api.post('/oviaan-ai/chat', { message, history, category, city });
+    return data;
+  }
 };
 
 export const contactApi = {

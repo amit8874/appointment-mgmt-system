@@ -12,6 +12,33 @@
     <priority>0.9</priority>
   </url>
   <url>
+    <loc>https://www.oviaan.com/community</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://www.oviaan.com/oviaan-ai</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <!-- SEO Doctor Discovery Keyword Landing Pages -->
+  <url><loc>https://www.oviaan.com/find-doctors/best-dentist-near-me</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-dental-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/dental-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-surgeon-near-me</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-skin-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-child-specialist-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-gynecologist-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-orthopedic-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-cardiologist-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-ent-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/best-eye-doctor-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/general-physician-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/dermatologist-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/pediatrician-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://www.oviaan.com/find-doctors/physiotherapist-near-me</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url>
     <loc>https://www.oviaan.com/order-online-medicine</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>

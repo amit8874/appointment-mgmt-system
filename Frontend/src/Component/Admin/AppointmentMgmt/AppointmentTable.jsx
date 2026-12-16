@@ -327,6 +327,18 @@ export default function AppointmentTable({ rebookData, activeTab }) {
     );
   }
 
+  if (viewMode === "calendar") {
+    return (
+      <div className="bg-white h-full w-full flex flex-col overflow-hidden pb-[56px] md:pb-0">
+        <AppointmentManagement
+          isEmbedded={true}
+          rebookData={rebookData}
+          onSwitchToList={() => setViewMode("list")}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="bg-gray-100 min-h-screen p-1 sm:p-2 md:p-3 pb-20 sm:pb-24 md:pb-6">
       <div className="w-full mx-auto">
@@ -380,11 +392,7 @@ export default function AppointmentTable({ rebookData, activeTab }) {
           </div>
         </div>
 
-        {viewMode === "calendar" ? (
-          <div className="mt-0 sm:mt-2">
-            <AppointmentManagement isEmbedded={true} rebookData={rebookData} />
-          </div>
-        ) : (
+        {
           <>
             {/* Stats Cards */}
             <div className="flex overflow-x-auto md:grid md:grid-cols-4 gap-4 mt-6 pb-2 md:pb-0">
@@ -685,7 +693,7 @@ export default function AppointmentTable({ rebookData, activeTab }) {
               />
             </div>
           </>
-        )}
+        }
       </div>
 
       {/* Details Modal */}

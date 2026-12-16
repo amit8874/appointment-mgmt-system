@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
 import {
@@ -31,12 +31,17 @@ import {
   Edit3,
   Grid,
   Save,
-  Loader2
+  Loader2,
+  Menu,
+  X,
+  Check
 } from 'lucide-react';
 import {
   format,
   addMonths,
   subMonths,
+  addYears,
+  subYears,
   startOfMonth,
   endOfMonth,
   startOfWeek,
@@ -62,7 +67,7 @@ import {
   AddToWaitlistModal
 } from './Modals';
 
-const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
+const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
 
@@ -76,6 +81,14 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [view, setView] = useState('month'); // 'month', 'week', 'day'
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [miniCalMonth, setMiniCalMonth] = useState(new Date());
+  const [showMobileSearch, setShowMobileSearch] = useState(false);
+  const [showMobileMiniCal, setShowMobileMiniCal] = useState(false);
+  const [showStatusSection, setShowStatusSection] = useState(true);
+  const [showDoctorSection, setShowDoctorSection] = useState(true);
+  const [now, setNow] = useState(() => new Date());
+  const weekScrollRef = useRef(null);
 
   // Filter/Search State
   const [doctorFilter, setDoctorFilter] = useState('all');
@@ -466,27 +479,61 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
     setIsWaitlistModalOpen(false);
   };
 
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (view === 'week' && weekScrollRef.current) {
+      // Scroll to ~7:30 AM (7.5 * 60px = 450px) so workday hours are centered immediately
+      weekScrollRef.current.scrollTop = 420;
+    }
+  }, [view]);
+
   // --- Navigation ---
   const next = () => {
-    if (view === 'month') setCurrentMonth(addMonths(currentMonth, 1));
-    else if (view === 'week') setCurrentMonth(addDays(currentMonth, 7));
-    else {
+    if (view === 'year') {
+      const y = addYears(currentMonth, 1);
+      setCurrentMonth(y);
+      setMiniCalMonth(y);
+    } else if (view === 'month') {
+      const m = addMonths(currentMonth, 1);
+      setCurrentMonth(m);
+      setMiniCalMonth(m);
+    } else if (view === 'week') {
+      const w = addDays(currentMonth, 7);
+      setCurrentMonth(w);
+      setMiniCalMonth(w);
+    } else {
       const nextDay = addDays(selectedDate, 1);
       setSelectedDate(nextDay);
       if (!isSameMonth(nextDay, currentMonth)) {
         setCurrentMonth(nextDay);
+        setMiniCalMonth(nextDay);
       }
     }
   };
 
   const prev = () => {
-    if (view === 'month') setCurrentMonth(subMonths(currentMonth, 1));
-    else if (view === 'week') setCurrentMonth(addDays(currentMonth, -7));
-    else {
+    if (view === 'year') {
+      const y = subYears(currentMonth, 1);
+      setCurrentMonth(y);
+      setMiniCalMonth(y);
+    } else if (view === 'month') {
+      const m = subMonths(currentMonth, 1);
+      setCurrentMonth(m);
+      setMiniCalMonth(m);
+    } else if (view === 'week') {
+      const w = addDays(currentMonth, -7);
+      setCurrentMonth(w);
+      setMiniCalMonth(w);
+    } else {
       const prevDay = addDays(selectedDate, -1);
       setSelectedDate(prevDay);
       if (!isSameMonth(prevDay, currentMonth)) {
         setCurrentMonth(prevDay);
+        setMiniCalMonth(prevDay);
       }
     }
   };
@@ -494,13 +541,35 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
   const goToToday = () => {
     const today = new Date();
     setCurrentMonth(today);
+    setMiniCalMonth(today);
     setSelectedDate(today);
   };
 
   const onDateClick = (day) => {
     setSelectedDate(day);
     setCurrentMonth(day);
+    setMiniCalMonth(day);
     setView('day');
+  };
+
+  const getEventPillClasses = (statusStr = '') => {
+    const s = (statusStr || '').toLowerCase();
+    if (s === 'completed' || s === 'checkout') {
+      return 'bg-[#0d9488] text-white hover:bg-[#0f766e]';
+    }
+    if (s === 'arrived' || s === 'waiting') {
+      return 'bg-[#f59e0b] text-slate-950 hover:bg-[#d97706]';
+    }
+    if (s === 'in-progress' || s === 'with-doctor') {
+      return 'bg-[#6366f1] text-white hover:bg-[#4f46e5]';
+    }
+    if (s === 'pending') {
+      return 'bg-[#e67c73] text-white hover:bg-[#d9655b]';
+    }
+    if (s === 'cancelled' || s === 'missed') {
+      return 'bg-rose-600/85 text-white line-through';
+    }
+    return 'bg-[#1a73e8] text-white hover:bg-[#1557b0]';
   };
 
   // --- Filtering ---
@@ -530,46 +599,481 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
   }, [appointments, doctorFilter, statusFilter, searchQuery]);
 
   // --- Rendering Helpers ---
-  const renderHeader = () => {
+  const renderMiniCalendar = (onPickDate) => {
+    const mStart = startOfMonth(miniCalMonth);
+    const mEnd = endOfMonth(mStart);
+    const sDate = startOfWeek(mStart);
+    const eDate = endOfWeek(mEnd);
+    const miniDays = eachDayOfInterval({ start: sDate, end: eDate });
+
     return (
-      <div className="flex flex-col md:flex-row items-center justify-between gap-2 md:gap-4 px-2.5 md:px-6 py-2 md:py-4 bg-white/80 backdrop-blur-md rounded-t-2xl md:rounded-t-3xl border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row items-center gap-2 md:gap-4 w-full md:w-auto">
-          <h2 className="text-sm sm:text-base md:text-2xl font-normal md:font-black text-slate-800 tracking-normal md:tracking-tight text-center md:text-left min-w-[130px] md:min-w-[180px]">
-            {format(currentMonth, view === 'day' ? 'MMMM d, yyyy' : 'MMMM yyyy')}
-          </h2>
-          <div className="flex bg-slate-100 p-0.5 sm:p-1 rounded-2xl gap-1 mx-auto md:mx-0">
-            <button onClick={prev} className="p-1 sm:p-1.5 md:p-2 hover:bg-white hover:shadow-sm rounded-xl transition-all">
-              <ChevronLeft size={15} className="text-slate-600" />
+      <div className="select-none">
+        <div className="flex items-center justify-between mb-2 px-1">
+          <span className="text-xs font-semibold text-slate-700">
+            {format(miniCalMonth, 'MMMM yyyy')}
+          </span>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setMiniCalMonth(subMonths(miniCalMonth, 1))}
+              className="p-1 rounded-full hover:bg-slate-100 text-slate-600 cursor-pointer"
+              title="Previous Month"
+            >
+              <ChevronLeft size={14} />
             </button>
-            <button onClick={goToToday} className="px-2.5 md:px-4 py-0.5 text-xs md:text-[10px] font-normal md:font-black text-slate-500 hover:text-blue-600 capitalize md:uppercase tracking-normal md:tracking-widest">Today</button>
-            <button onClick={next} className="p-1 sm:p-1.5 md:p-2 hover:bg-white hover:shadow-sm rounded-xl transition-all">
-              <ChevronRight size={15} className="text-slate-600" />
+            <button
+              type="button"
+              onClick={() => setMiniCalMonth(addMonths(miniCalMonth, 1))}
+              className="p-1 rounded-full hover:bg-slate-100 text-slate-600 cursor-pointer"
+              title="Next Month"
+            >
+              <ChevronRight size={14} />
             </button>
           </div>
         </div>
 
-        <div className="flex bg-slate-100 p-0.5 sm:p-1 rounded-2xl gap-1 w-full md:w-auto overflow-x-auto scrollbar-hide">
-          {['month', 'week', 'day'].map((v) => (
-            <button
-              key={v}
-              onClick={() => setView(v)}
-              className={`flex-1 md:flex-none px-3 md:px-6 py-1.5 md:py-2 text-xs md:text-[10px] font-normal md:font-black capitalize md:uppercase tracking-normal md:tracking-widest rounded-xl transition-all ${view === v ? 'bg-white text-blue-600 shadow-md font-medium md:font-black' : 'text-slate-400 hover:text-slate-600'
-                }`}
-            >
-              {v}
-            </button>
+        <div className="grid grid-cols-7 text-center mb-1">
+          {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, idx) => (
+            <div key={idx} className="text-[10px] font-medium text-slate-500 py-1">
+              {d}
+            </div>
           ))}
+        </div>
+
+        <div className="grid grid-cols-7 gap-y-0.5 text-center">
+          {miniDays.map((d) => {
+            const inMonth = isSameMonth(d, mStart);
+            const isTodayDate = isToday(d);
+            const isSelected = isSameDay(d, selectedDate);
+            return (
+              <button
+                key={d.toString()}
+                type="button"
+                onClick={() => {
+                  onDateClick(d);
+                  if (onPickDate) onPickDate(d);
+                }}
+                className={`w-7 h-7 mx-auto rounded-full flex items-center justify-center text-[11px] transition-colors cursor-pointer ${
+                  isTodayDate
+                    ? 'bg-[#1a73e8] text-white font-semibold'
+                    : isSelected
+                    ? 'bg-blue-100 text-[#1a73e8] font-semibold'
+                    : inMonth
+                    ? 'text-slate-700 hover:bg-slate-100'
+                    : 'text-slate-400 hover:bg-slate-50'
+                }`}
+              >
+                {format(d, 'd')}
+              </button>
+            );
+          })}
         </div>
       </div>
     );
   };
 
-  const renderDays = () => {
-    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const renderDesktopSidebar = () => {
+    if (!isSidebarOpen) return null;
+
+    const statusOptions = [
+      { id: 'all', label: 'All Appointments', color: 'bg-[#1a73e8] border-[#1a73e8]' },
+      { id: 'confirmed', label: 'Confirmed', color: 'bg-emerald-600 border-emerald-600' },
+      { id: 'pending', label: 'Pending', color: 'bg-amber-500 border-amber-500' },
+      { id: 'cancelled', label: 'Cancelled', color: 'bg-rose-600 border-rose-600' },
+    ];
+
     return (
-      <div className="grid grid-cols-7 bg-slate-50/50 border-b border-slate-100">
+      <aside className="hidden lg:flex w-64 shrink-0 border-r border-slate-200 bg-white flex-col gap-5 p-3.5 overflow-y-auto">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleSelectSlot(selectedDate)}
+            className="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-white border border-slate-200 shadow-sm hover:shadow-md hover:bg-blue-50/40 text-sm font-medium text-slate-700 transition-all cursor-pointer"
+          >
+            <Plus size={20} className="text-[#1a73e8]" />
+            <span>Create</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsWaitlistModalOpen(true)}
+            className="ml-auto px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+            title="View Waitlist"
+          >
+            Waitlist ({stats.waitlistCount})
+          </button>
+        </div>
+
+        {/* Mini Month Calendar */}
+        <div className="px-0.5">{renderMiniCalendar()}</div>
+
+        {/* Status Filters ("My calendars" style) */}
+        <div className="border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowStatusSection((s) => !s)}
+            className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 py-1.5 px-1 hover:bg-slate-50 rounded-lg cursor-pointer"
+          >
+            <span>Appointment Status</span>
+            <ChevronDown
+              size={15}
+              className={`text-slate-500 transition-transform ${showStatusSection ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {showStatusSection && (
+            <div className="mt-1.5 space-y-1">
+              {statusOptions.map((opt) => {
+                const active = statusFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className="w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors ${
+                        active ? opt.color : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      {active && <Check size={11} className="text-white stroke-[3]" />}
+                    </span>
+                    <span className="text-xs text-slate-700 truncate">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Doctors Filter */}
+        <div className="border-t border-slate-100 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowDoctorSection((s) => !s)}
+            className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 py-1.5 px-1 hover:bg-slate-50 rounded-lg cursor-pointer"
+          >
+            <span>Doctors</span>
+            <ChevronDown
+              size={15}
+              className={`text-slate-500 transition-transform ${showDoctorSection ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {showDoctorSection && (
+            <div className="mt-1.5 space-y-1 max-h-52 overflow-y-auto pr-1">
+              <button
+                type="button"
+                onClick={() => setDoctorFilter('all')}
+                className="w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer"
+              >
+                <span
+                  className={`w-4 h-4 rounded-[4px] border flex items-center justify-center ${
+                    doctorFilter === 'all' ? 'bg-[#1a73e8] border-[#1a73e8]' : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {doctorFilter === 'all' && <Check size={11} className="text-white stroke-[3]" />}
+                </span>
+                <span className="text-xs text-slate-700">All Doctors</span>
+              </button>
+              {doctors.map((doc) => {
+                const active = doctorFilter === doc.id;
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => setDoctorFilter(active ? 'all' : doc.id)}
+                    className="w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 ${
+                        active ? 'bg-teal-600 border-teal-600' : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      {active && <Check size={11} className="text-white stroke-[3]" />}
+                    </span>
+                    <span className="text-xs text-slate-700 truncate">Dr. {doc.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </aside>
+    );
+  };
+
+  const renderHeader = () => {
+    const todayDateNum = format(new Date(), 'd');
+    const periodLabel =
+      view === 'year'
+        ? format(currentMonth, 'yyyy')
+        : view === 'week'
+        ? `${format(startOfWeek(currentMonth), 'MMM d')} – ${format(endOfWeek(currentMonth), 'MMM d, yyyy')}`
+        : view === 'day'
+        ? format(selectedDate, 'MMMM d, yyyy')
+        : format(currentMonth, 'MMMM yyyy');
+
+    return (
+      <div className="bg-white border-b border-slate-200 shrink-0">
+        {/* Desktop Toolbar (Google Calendar style) */}
+        <div className="hidden md:flex items-center justify-between gap-3 px-4 h-14">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen((s) => !s)}
+              className="p-2 rounded-full hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+              title="Toggle sidebar"
+            >
+              <Menu size={20} />
+            </button>
+
+            <div className="flex items-center gap-2 pr-2">
+              <div className="w-8 h-8 rounded-lg bg-[#1a73e8] text-white flex flex-col items-center justify-center shadow-xs leading-none">
+                <span className="text-[7px] font-bold uppercase tracking-wider opacity-85">
+                  {format(new Date(), 'MMM')}
+                </span>
+                <span className="text-xs font-extrabold">{todayDateNum}</span>
+              </div>
+              <span className="text-lg font-normal text-slate-700 hidden xl:inline">Calendar</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={goToToday}
+              className="px-4 py-1.5 rounded-full border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              Today
+            </button>
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={prev}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                title="Previous"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={next}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                title="Next"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+
+            <h2 className="text-lg lg:text-xl font-normal text-slate-800 truncate">
+              {periodLabel}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Search Input */}
+            <div className="relative w-44 lg:w-56">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search patients..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-100 hover:bg-slate-200/70 focus:bg-white border border-transparent focus:border-[#1a73e8] rounded-full outline-none transition-all text-slate-700"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* View Switcher (Month / Week / Day / Year) */}
+            <div className="flex items-center bg-slate-100 p-0.5 rounded-full border border-slate-200/80">
+              {['month', 'week', 'day', 'year'].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setView(v)}
+                  className={`px-3.5 py-1 rounded-full text-xs font-medium capitalize transition-all cursor-pointer ${
+                    view === v
+                      ? 'bg-white text-[#1a73e8] shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+
+            {onSwitchToList && (
+              <button
+                type="button"
+                onClick={onSwitchToList}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                title="Switch to List View"
+              >
+                <List size={14} />
+                <span>List</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Mobile Toolbar (Google Calendar Phone App style) */}
+        <div className="flex md:hidden items-center justify-between gap-1.5 px-2.5 h-12 bg-[#fdf8f6]">
+          <div className="flex items-center gap-0.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowMobileMiniCal((s) => !s)}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-black/5 text-slate-800 font-medium text-base truncate cursor-pointer"
+            >
+              <span className="truncate">
+                {view === 'year' ? format(currentMonth, 'yyyy') : format(currentMonth, 'MMMM')}
+              </span>
+              {view !== 'year' && (
+                <span className="text-xs text-slate-500 font-normal">
+                  {format(currentMonth, 'yyyy') !== format(new Date(), 'yyyy') ? format(currentMonth, 'yy') : ''}
+                </span>
+              )}
+              <ChevronDown size={16} className={`text-slate-600 shrink-0 transition-transform ${showMobileMiniCal ? 'rotate-180' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={prev}
+              className="p-1 rounded-full hover:bg-black/5 text-slate-600 cursor-pointer"
+              aria-label="Previous"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={next}
+              className="p-1 rounded-full hover:bg-black/5 text-slate-600 cursor-pointer"
+              aria-label="Next"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowMobileSearch((s) => !s)}
+              className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                showMobileSearch || searchQuery ? 'bg-blue-100 text-[#1a73e8]' : 'text-slate-700 hover:bg-black/5'
+              }`}
+              aria-label="Search"
+            >
+              <Search size={18} />
+            </button>
+
+            {/* Today badge button like Google Calendar [8] */}
+            <button
+              type="button"
+              onClick={goToToday}
+              className="w-7 h-7 rounded-md border-[1.5px] border-slate-700 flex items-center justify-center text-[11px] font-bold text-slate-800 hover:bg-black/5 cursor-pointer"
+              title="Jump to Today"
+            >
+              {todayDateNum}
+            </button>
+
+            {/* Compact View Switcher */}
+            <div className="flex items-center bg-black/5 p-0.5 rounded-lg">
+              {[
+                { id: 'month', short: 'M' },
+                { id: 'week', short: 'W' },
+                { id: 'day', short: 'D' },
+                { id: 'year', short: 'Y' },
+              ].map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setView(v.id)}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                    view === v.id ? 'bg-white text-[#1a73e8] shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  {v.short}
+                </button>
+              ))}
+            </div>
+
+            {onSwitchToList && (
+              <button
+                type="button"
+                onClick={onSwitchToList}
+                className="p-1.5 rounded-full text-slate-700 hover:bg-black/5 cursor-pointer"
+                title="List View"
+              >
+                <List size={17} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Mobile Expandable Search & Doctor Filter */}
+        {showMobileSearch && (
+          <div className="md:hidden px-3 py-2 bg-white border-t border-slate-100 flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search patient or reason..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-100 rounded-lg outline-none text-slate-800"
+                autoFocus
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <select
+              value={doctorFilter}
+              onChange={(e) => setDoctorFilter(e.target.value)}
+              className="text-xs bg-slate-100 rounded-lg px-2 py-1.5 text-slate-700 outline-none max-w-[120px]"
+            >
+              <option value="all">All Drs</option>
+              {doctors.map((d) => (
+                <option key={d.id} value={d.id}>
+                  Dr. {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Mobile Expandable Mini Month Picker */}
+        {showMobileMiniCal && (
+          <div className="md:hidden px-3 py-2.5 bg-white border-t border-slate-200 shadow-md">
+            {renderMiniCalendar(() => setShowMobileMiniCal(false))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderDays = () => {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const todayDow = new Date().getDay();
+    return (
+      <div className="grid grid-cols-7 bg-[#fdf8f6] md:bg-white border-b border-slate-200/80 shrink-0">
         {days.map((day, i) => (
-          <div key={i} className="py-2 md:py-4 text-center text-[10px] font-normal md:font-black uppercase tracking-wider md:tracking-[0.2em] text-slate-400">
+          <div
+            key={i}
+            className={`py-1.5 md:py-2 text-center text-[11px] font-medium md:uppercase tracking-normal md:tracking-wider ${
+              i === todayDow ? 'text-[#8b5e3c] md:text-[#1a73e8] font-semibold' : 'text-slate-600 md:text-slate-500'
+            }`}
+          >
             {day}
           </div>
         ))}
@@ -583,211 +1087,311 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
     const startDate = startOfWeek(monthStart);
     const endDate = endOfWeek(monthEnd);
 
-    const rows = [];
-    let days = [];
-    let day = startDate;
+    const allDays = eachDayOfInterval({ start: startDate, end: endDate });
+    const weeksCount = Math.max(5, Math.ceil(allDays.length / 7));
 
-    while (day <= endDate) {
-      for (let i = 0; i < 7; i++) {
-        const cloneDay = day;
-        const dayAppointments = filteredAppointments
-          .filter(app => isSameDay(app.start, cloneDay))
-          .sort((a, b) => a.start - b.start);
-        const isCurrentMonth = isSameMonth(day, monthStart);
+    return (
+      <div
+        className="flex-1 grid grid-cols-7 min-h-0 bg-white overflow-hidden"
+        style={{ gridTemplateRows: `repeat(${weeksCount}, minmax(0, 1fr))` }}
+      >
+        {allDays.map((dayItem) => {
+          const cloneDay = dayItem;
+          const dayAppointments = filteredAppointments
+            .filter((app) => isSameDay(app.start, cloneDay))
+            .sort((a, b) => a.start - b.start);
+          const isCurrentMonth = isSameMonth(dayItem, monthStart);
+          const isTodayDate = isToday(dayItem);
+          const maxVisible = 3;
 
-        days.push(
-          <div
-            className={`min-h-[70px] md:min-h-[140px] bg-white border-r border-b border-slate-100 p-1.5 md:p-3 group transition-all hover:bg-blue-50/20 cursor-pointer relative ${!isCurrentMonth ? "bg-slate-50/50 opacity-40 shadow-inner" : ""
+          return (
+            <div
+              key={dayItem.toString()}
+              onClick={() => onDateClick(cloneDay)}
+              className={`border-r border-b border-slate-200/75 px-0.5 py-1 md:px-1.5 md:py-1 flex flex-col min-h-0 overflow-hidden cursor-pointer group transition-colors hover:bg-blue-50/20 relative ${
+                !isCurrentMonth ? 'bg-slate-50/40' : 'bg-white'
               }`}
-            key={day.toString()}
-            onClick={() => onDateClick(cloneDay)}
-          >
-            <div className="flex justify-between items-start mb-0.5 md:mb-2">
-              <div className="flex flex-col">
-                <span className={`text-[10px] md:text-sm font-normal md:font-bold transition-all ${isToday(day)
-                  ? "bg-blue-600 text-white w-5 h-5 md:w-8 md:h-8 flex items-center justify-center rounded-lg md:rounded-2xl shadow-lg shadow-blue-200 -mt-0.5 -ml-0.5 scale-105 font-medium md:font-bold"
-                  : isCurrentMonth ? "text-slate-700" : "text-slate-400"
-                  }`}>
-                  {format(day, "d")}
+            >
+              {/* Day Number */}
+              <div className="flex items-center justify-center mb-0.5 md:mb-1 shrink-0 relative">
+                <span
+                  className={`inline-flex items-center justify-center text-[11px] md:text-xs font-medium transition-colors ${
+                    isTodayDate
+                      ? 'bg-[#7c4d2b] md:bg-[#1a73e8] text-white rounded-full min-w-[26px] md:min-w-[26px] h-[20px] md:h-[26px] px-1.5 font-semibold shadow-2xs'
+                      : isCurrentMonth
+                      ? 'text-slate-800 h-[20px] md:h-[26px] px-1'
+                      : 'text-slate-400 h-[20px] md:h-[26px] px-1'
+                  }`}
+                >
+                  {format(dayItem, 'd')}
                 </span>
-                {dayAppointments.length > 0 && isCurrentMonth && (
-                  <span className="text-[8px] md:text-[10px] font-normal md:font-black text-blue-600 mt-0.5 uppercase tracking-normal">
-                    <span className="hidden md:inline">{dayAppointments.length} Appt{dayAppointments.length > 1 ? 's' : ''}</span>
-                    <span className="md:hidden">{dayAppointments.length}A</span>
-                  </span>
-                )}
-              </div>
-              {dayAppointments.length > 0 && isCurrentMonth && (
-                <div className="flex -space-x-1 hidden md:flex">
-                  {dayAppointments.slice(0, 3).map((_, i) => (
-                    <div key={i} className="w-1 md:w-1.5 h-1 md:h-1.5 rounded-full bg-blue-400 border border-white" />
-                  ))}
-                </div>
-              )}
-            </div>
 
-            <div className="space-y-1 md:space-y-1.5">
-              {/* Desktop View: Full Bars */}
-              <div className="hidden md:block space-y-1.5">
-                {dayAppointments.slice(0, 3).map((app, idx) => (
-                  <motion.div
-                    initial={{ opacity: 0, x: -5 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    key={app.id}
-                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold truncate transition-all hover:scale-[1.02] active:scale-95 shadow-sm border-l-4 ${app.resource.status === 'confirmed' ? 'bg-emerald-50 text-emerald-700 border-emerald-400' :
-                      app.resource.status === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-400' :
-                        app.resource.status === 'cancelled' ? 'bg-rose-50 text-rose-700 border-rose-400' :
-                          'bg-slate-50 text-slate-600 border-slate-300'
-                      }`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSelectEvent(app);
-                    }}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="opacity-60">{format(app.start, 'HH:mm')}</span>
-                      <span className="truncate">{app.resource.patientName}</span>
-                    </div>
-                  </motion.div>
-                ))}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectSlot(cloneDay);
+                  }}
+                  className="hidden md:flex absolute right-0.5 top-0 p-0.5 rounded bg-blue-50 text-[#1a73e8] opacity-0 group-hover:opacity-100 transition-opacity hover:bg-[#1a73e8] hover:text-white cursor-pointer"
+                  title="Book Appointment"
+                >
+                  <Plus size={12} />
+                </button>
               </div>
 
-              {/* Mobile View: Compact Circles (Hour Bubbles) */}
-              <div className="md:hidden flex flex-wrap gap-1">
-                {dayAppointments.slice(0, 4).map((app, idx) => (
+              {/* Events Stack (Google Calendar colored pills on BOTH mobile and desktop) */}
+              <div className="flex-1 flex flex-col gap-[2px] min-h-0 overflow-hidden">
+                {dayAppointments.slice(0, maxVisible).map((app) => (
                   <div
                     key={app.id}
-                    className={`w-4 h-4 rounded-full flex items-center justify-center text-[7px] font-black shadow-sm ${app.resource.status === 'confirmed' ? 'bg-emerald-500 text-white' :
-                      app.resource.status === 'pending' ? 'bg-amber-500 text-white' :
-                        app.resource.status === 'cancelled' ? 'bg-rose-500 text-white' :
-                          'bg-slate-400 text-white'
-                      }`}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectEvent(app);
                     }}
+                    className={`px-1 md:px-1.5 py-[1px] md:py-[2px] rounded-[4px] text-[10px] md:text-[11px] leading-[1.25] font-medium truncate cursor-pointer transition-opacity shrink-0 ${getEventPillClasses(
+                      app.resource?.status
+                    )}`}
+                    title={`${format(app.start, 'hh:mm a')} • ${app.resource?.patientName || ''}`}
                   >
-                    {format(app.start, 'H')}
+                    <span className="hidden md:inline opacity-90 mr-1">
+                      {format(app.start, 'h:mm')}
+                    </span>
+                    <span>{app.resource?.patientName || 'Patient'}</span>
                   </div>
                 ))}
-              </div>
 
-              {dayAppointments.length > 3 && (
-                <div className="text-[8px] md:text-[9px] font-black text-slate-400 text-center py-0.5 md:py-1 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-                  <span className="hidden md:inline">+ {dayAppointments.length - 3} MORE</span>
-                  <span className="md:hidden">+{dayAppointments.length - 4}</span>
-                </div>
-              )}
+                {dayAppointments.length > maxVisible && (
+                  <div className="text-[9px] md:text-[10px] font-semibold text-slate-600 px-1 truncate shrink-0">
+                    +{dayAppointments.length - maxVisible} more
+                  </div>
+                )}
+              </div>
             </div>
-
-            {/* Hover Tooltip - Chronological List */}
-            {dayAppointments.length > 0 && (
-              <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-64 bg-white/95 backdrop-blur-xl p-4 rounded-3xl shadow-2xl border border-slate-100 z-50 opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-300 scale-95 group-hover:scale-100 origin-bottom">
-                <div className="text-[10px] font-black uppercase text-blue-600 tracking-widest mb-3 border-b border-blue-50 pb-2">
-                  Daily Schedule • {format(cloneDay, 'MMM d')}
-                </div>
-                <div className="space-y-3 max-h-48 overflow-y-auto pr-1 scrollbar-hide">
-                  {dayAppointments.map((app, idx) => (
-                    <div key={app.id} className="flex gap-3 items-start border-l-2 border-blue-100 pl-3 py-0.5">
-                      <div className="text-[10px] font-black text-slate-400 whitespace-nowrap pt-0.5">
-                        {format(app.start, 'hh:mm a')}
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="text-[11px] font-bold text-slate-800 truncate">{app.resource.patientName}</span>
-                        <span className="text-[9px] font-bold text-slate-400 truncate uppercase tracking-tighter">Dr. {app.resource.doctorName}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 w-4 h-4 bg-white rotate-45 border-r border-b border-slate-100" />
-              </div>
-            )}
-
-            <button
-              className="absolute bottom-1 md:bottom-2 right-1 md:right-2 p-1 md:p-1.5 bg-blue-50 text-blue-600 rounded-lg opacity-0 group-hover:opacity-100 transition-all hover:bg-blue-600 hover:text-white"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleSelectSlot(cloneDay);
-              }}
-            >
-              <UserPlus size={12} className="md:w-[14px] md:h-[14px]" />
-            </button>
-          </div>
-        );
-        day = addDays(day, 1);
-      }
-      rows.push(
-        <div className="grid grid-cols-7" key={day.toString()}>
-          {days}
-        </div>
-      );
-      days = [];
-    }
-    return <div className="bg-white rounded-b-3xl overflow-hidden shadow-sm">{rows}</div>;
+          );
+        })}
+      </div>
+    );
   };
 
   const renderWeek = () => {
     const startDate = startOfWeek(currentMonth);
     const days = eachDayOfInterval({ start: startDate, end: addDays(startDate, 6) });
     const hours = Array.from({ length: 24 }, (_, i) => i);
+    const HOUR_HEIGHT = 60;
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
     return (
-      <div className="bg-white rounded-b-3xl overflow-hidden shadow-sm flex flex-col overflow-x-auto">
-        <div className="grid grid-cols-[60px_1fr] md:grid-cols-[80px_1fr] bg-slate-50/50 border-b border-slate-100 min-w-[600px] md:min-w-0">
-          <div className="py-4 border-r border-slate-100" />
-          <div className="grid grid-cols-7">
-            {days.map((day, i) => (
-              <div key={i} className={`py-4 text-center transition-all ${isToday(day) ? "bg-blue-50/50" : ""}`}>
-                <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">{format(day, 'EEE')}</div>
-                <div className={`text-lg font-bold ${isToday(day) ? "text-blue-600" : "text-slate-700"}`}>{format(day, 'd')}</div>
+      <div className="flex-1 flex flex-col min-h-0 bg-white overflow-hidden">
+        <div className="flex-1 flex flex-col min-h-0 overflow-x-auto">
+          <div className="min-w-[640px] md:min-w-0 flex-1 flex flex-col min-h-0">
+            {/* Week Day Column Headers */}
+            <div className="grid grid-cols-[52px_1fr] md:grid-cols-[64px_1fr] border-b border-slate-200 bg-white shrink-0">
+              <div className="py-2 pr-1.5 flex items-end justify-end text-[10px] font-medium text-slate-400 border-r border-slate-200">
+                IST
               </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto max-h-[600px] scrollbar-hide">
-          <div className="grid grid-cols-[80px_1fr]">
-            <div className="bg-slate-50/30">
-              {hours.map(hour => (
-                <div key={hour} className="h-16 md:h-20 border-r border-b border-slate-50 flex items-center justify-center text-[9px] md:text-[10px] font-bold text-slate-400">
-                  {format(setHours(currentMonth, hour), 'hh:mm a')}
-                </div>
-              ))}
+              <div className="grid grid-cols-7">
+                {days.map((day, i) => {
+                  const isTodayDate = isToday(day);
+                  return (
+                    <div
+                      key={i}
+                      onClick={() => onDateClick(day)}
+                      className="py-2 text-center cursor-pointer hover:bg-slate-50 transition-colors border-r border-slate-100 last:border-r-0"
+                    >
+                      <div
+                        className={`text-[10px] font-semibold uppercase tracking-wider mb-1 ${
+                          isTodayDate ? 'text-[#1a73e8]' : 'text-slate-500'
+                        }`}
+                      >
+                        {format(day, 'EEE')}
+                      </div>
+                      <div
+                        className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center text-lg font-normal ${
+                          isTodayDate ? 'bg-[#1a73e8] text-white font-medium' : 'text-slate-700'
+                        }`}
+                      >
+                        {format(day, 'd')}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-7 relative">
-              {days.map((day, dayIdx) => (
-                <div key={dayIdx} className="relative border-r border-slate-50">
-                  {hours.map(hour => (
+
+            {/* 24-Hour Scrollable Time Grid */}
+            <div ref={weekScrollRef} className="flex-1 overflow-y-auto min-h-0">
+              <div className="grid grid-cols-[52px_1fr] md:grid-cols-[64px_1fr]" style={{ height: `${24 * HOUR_HEIGHT}px` }}>
+                {/* Left Time Gutter */}
+                <div className="relative bg-white border-r border-slate-200 select-none">
+                  {hours.map((hour) => (
                     <div
                       key={hour}
-                      className="h-16 md:h-20 border-b border-slate-50 hover:bg-slate-50/50 transition-colors cursor-pointer group relative"
-                      onClick={() => handleSelectSlot(setHours(day, hour))}
+                      className="relative"
+                      style={{ height: `${HOUR_HEIGHT}px` }}
                     >
-                      <div className="absolute inset-0 flex flex-col gap-1 p-1">
-                        {filteredAppointments
-                          .filter(app => isSameDay(app.start, day) && app.start.getHours() === hour)
-                          .map(app => (
+                      {hour > 0 && (
+                        <span className="absolute -top-2 right-1.5 text-[10px] font-medium text-slate-400">
+                          {format(setHours(new Date(), hour), 'h a')}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* 7 Day Columns */}
+                <div className="grid grid-cols-7 relative">
+                  {days.map((day, dayIdx) => {
+                    const dayAppts = filteredAppointments
+                      .filter((app) => isSameDay(app.start, day))
+                      .sort((a, b) => a.start - b.start);
+                    const isTodayDate = isToday(day);
+
+                    return (
+                      <div key={dayIdx} className="relative border-r border-slate-200/80 last:border-r-0">
+                        {hours.map((hour) => (
+                          <div
+                            key={hour}
+                            style={{ height: `${HOUR_HEIGHT}px` }}
+                            onClick={() => handleSelectSlot(setHours(day, hour))}
+                            className="border-b border-slate-100 hover:bg-blue-50/30 transition-colors cursor-pointer"
+                          />
+                        ))}
+
+                        {/* Red Current-Time Line (Google Calendar style) */}
+                        {isTodayDate && (
+                          <div
+                            className="absolute left-0 right-0 z-20 pointer-events-none flex items-center"
+                            style={{ top: `${nowMinutes}px` }}
+                          >
+                            <div className="w-2.5 h-2.5 rounded-full bg-red-600 -ml-[5px] shrink-0" />
+                            <div className="flex-1 h-[2px] bg-red-600" />
+                          </div>
+                        )}
+
+                        {/* Positioned Appointment Blocks */}
+                        {dayAppts.map((app) => {
+                          const startMin = app.start.getHours() * 60 + app.start.getMinutes();
+                          const sameHourGroup = dayAppts.filter(
+                            (other) => other.start.getHours() === app.start.getHours()
+                          );
+                          const idxInSlot = sameHourGroup.findIndex((o) => o.id === app.id);
+                          const countInSlot = Math.max(1, sameHourGroup.length);
+                          const widthPct = 100 / countInSlot;
+                          const leftPct = idxInSlot * widthPct;
+
+                          return (
                             <div
                               key={app.id}
-                              className={`px-2 py-1.5 rounded-xl text-[9px] font-bold truncate shadow-sm border-l-4 cursor-pointer hover:scale-[1.02] active:scale-95 transition-all ${app.resource.status === 'confirmed' ? 'bg-emerald-50 text-emerald-700 border-emerald-400' :
-                                app.resource.status === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-400' :
-                                  'bg-blue-50 text-blue-700 border-blue-400'
-                                }`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleSelectEvent(app);
                               }}
+                              style={{
+                                top: `${startMin}px`,
+                                height: '28px',
+                                left: `calc(${leftPct}% + 2px)`,
+                                width: `calc(${widthPct}% - 4px)`,
+                              }}
+                              className={`absolute z-10 px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium shadow-xs cursor-pointer overflow-hidden leading-tight ${getEventPillClasses(
+                                app.resource?.status
+                              )}`}
+                              title={`${format(app.start, 'hh:mm a')} • ${app.resource?.patientName || ''}`}
                             >
-                              {format(app.start, 'HH:mm')} - {app.resource.patientName}
+                              <div className="truncate font-semibold">
+                                {app.resource?.patientName || 'Patient'}
+                              </div>
+                              <div className="truncate text-[9px] opacity-90">
+                                {format(app.start, 'h:mm a')}
+                              </div>
                             </div>
-                          ))}
+                          );
+                        })}
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderYear = () => {
+    const year = currentMonth.getFullYear();
+    const months = Array.from({ length: 12 }, (_, mIdx) => new Date(year, mIdx, 1));
+    const dayLetters = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+    return (
+      <div className="flex-1 overflow-y-auto min-h-0 bg-white px-3 sm:px-8 py-4 sm:py-6 pb-24 md:pb-8">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-4 sm:gap-x-8 gap-y-6 max-w-6xl mx-auto">
+          {months.map((monthDate) => {
+            const mStart = startOfMonth(monthDate);
+            const sDate = startOfWeek(mStart);
+            // Always render 6 full weeks (42 days) so every month aligns cleanly
+            const gridDays = Array.from({ length: 42 }, (_, idx) => addDays(sDate, idx));
+
+            return (
+              <div
+                key={monthDate.getMonth()}
+                onClick={() => {
+                  setCurrentMonth(monthDate);
+                  setMiniCalMonth(monthDate);
+                  setView('month');
+                }}
+                className="cursor-pointer select-none group"
+              >
+                <div className="mb-2 px-1">
+                  <span className="text-sm sm:text-[15px] font-medium text-slate-800 group-hover:text-[#1a73e8] transition-colors">
+                    {format(monthDate, 'MMMM')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-7 text-center mb-1">
+                  {dayLetters.map((letter, idx) => (
+                    <div key={idx} className="text-[10px] sm:text-[11px] font-medium text-slate-500 py-0.5">
+                      {letter}
                     </div>
                   ))}
                 </div>
-              ))}
-            </div>
-          </div>
+
+                <div className="grid grid-cols-7 gap-y-0.5 text-center">
+                  {gridDays.map((d) => {
+                    const inMonth = isSameMonth(d, mStart);
+                    const isTodayDate = isToday(d);
+                    const isSelected = inMonth && isSameDay(d, selectedDate);
+                    const hasAppt =
+                      inMonth && filteredAppointments.some((app) => isSameDay(app.start, d));
+
+                    return (
+                      <div
+                        key={d.toString()}
+                        className="flex flex-col items-center justify-center relative py-[1px]"
+                      >
+                        <span
+                          className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center text-[11px] sm:text-xs transition-colors ${
+                            isTodayDate && inMonth
+                              ? 'bg-[#1a73e8] text-white font-semibold'
+                              : isSelected
+                              ? 'bg-[#d2e3fc] text-[#174ea6] font-semibold'
+                              : inMonth
+                              ? 'text-slate-800 group-hover:bg-slate-50'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {format(d, 'd')}
+                        </span>
+                        {hasAppt && !isTodayDate && (
+                          <span className="w-1 h-1 rounded-full bg-[#1a73e8] -mt-0.5" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -829,9 +1433,9 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
     };
 
     return (
-      <div className="bg-slate-50/60 rounded-b-2xl md:rounded-b-3xl overflow-hidden shadow-sm flex flex-col">
+      <div className="bg-slate-50/60 flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* TOP BAR: Month Title, Quick Switch to Calendar, Print Button, Book Slot */}
-        <div className="p-2 sm:p-3 md:p-4 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="p-2 sm:p-3 md:p-4 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => setView('month')}
@@ -996,7 +1600,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
         </div>
 
         {/* APPOINTMENT ROWS (VERTICAL: ONE SINGLE COMPACT BOX PER PATIENT, NOTES IN FRONT OF IT) */}
-        <div className="p-2 sm:p-3 space-y-1.5 sm:space-y-2 max-h-[calc(100vh-240px)] overflow-y-auto pb-32 sm:pb-36 min-h-[260px]">
+        <div className="flex-1 overflow-y-auto p-2 sm:p-3 space-y-1.5 sm:space-y-2 pb-28 md:pb-6 min-h-0">
           {displayedAppointments.length === 0 ? (
             <div className="bg-white rounded-xl border border-dashed border-slate-200 p-4 sm:p-8 text-center flex flex-col items-center justify-center">
               <CalendarIcon size={24} className="text-slate-300 mb-1 sm:mb-1.5" />
@@ -1168,11 +1772,11 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
   };
 
   return (
-    <div className={`p-0 ${isEmbedded ? '' : 'md:p-6 min-h-screen'} transition-all duration-500 ${isEmbedded ? 'bg-transparent' : 'bg-slate-50'}`}>
+    <div className={`${isEmbedded ? 'h-full w-full flex flex-col bg-white overflow-hidden' : 'md:p-4 h-screen flex flex-col bg-slate-50 overflow-hidden'}`}>
       <ToastContainer position="bottom-right" theme="colored" />
 
       {!isEmbedded && (
-        <div className="mb-6 md:mb-10 grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 md:gap-6">
+        <div className="mb-4 grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4 shrink-0 px-2 md:px-0 pt-2 md:pt-0">
           <StatCard 
             title="Total Appts" 
             value={stats.total} 
@@ -1215,38 +1819,38 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData }) => {
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-8">
+      {/* Full-length & full-breadth Google Calendar Shell */}
+      <div className={`flex-1 flex flex-col min-h-0 bg-white overflow-hidden ${isEmbedded ? '' : 'rounded-2xl border border-slate-200 shadow-sm'}`}>
+        {renderHeader()}
 
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {renderDesktopSidebar()}
 
-        {/* Main Content Area */}
-        <div className="flex-1 min-w-0 flex flex-col gap-3 md:gap-6">
-          <div className="bg-white rounded-xl md:rounded-[2.5rem] shadow-lg md:shadow-2xl shadow-slate-200/40 border border-slate-100 overflow-hidden">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key="calendar-view"
-                initial={{ opacity: 0, scale: 0.99 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.99 }}
-                transition={{ duration: 0.3 }}
-              >
-                {renderHeader()}
-                {view === 'month' && renderDays()}
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={view + currentMonth}
-                    initial={{ opacity: 0, scale: 0.98 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.98 }}
-                    transition={{ duration: 0.2 }}
-                  >
-                    {view === 'month' ? renderCells() : view === 'week' ? renderWeek() : renderDay()}
-                  </motion.div>
-                </AnimatePresence>
-              </motion.div>
-            </AnimatePresence>
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+            {view === 'month' && renderDays()}
+            {view === 'year'
+              ? renderYear()
+              : view === 'month'
+              ? renderCells()
+              : view === 'week'
+              ? renderWeek()
+              : renderDay()}
           </div>
         </div>
       </div>
+
+      {/* Mobile Floating '+' Create Button (Google Calendar style) */}
+      {view !== 'day' && (
+        <button
+          type="button"
+          onClick={() => handleSelectSlot(selectedDate)}
+          className="md:hidden fixed bottom-[126px] right-4 z-30 w-13 h-13 rounded-2xl bg-[#f7d8c9] text-slate-900 border border-[#eabfb0] shadow-lg flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
+          aria-label="Create Appointment"
+          title="Book Appointment"
+        >
+          <Plus size={24} className="stroke-[2.2]" />
+        </button>
+      )}
 
       {/* Modals */}
       {isBookingModalOpen && (

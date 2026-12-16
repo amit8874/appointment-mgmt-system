@@ -40,6 +40,9 @@ import ConsultationVisits from './Expenses/ConsultationVisits.jsx';
 import FollowUpReminderPanel from './FollowUpReminderPanel.jsx';
 import DentistDashboard from './DentistDashboard.jsx';
 import LabWorkDashboard from './LabWork/LabWorkDashboard.jsx';
+import DoctorHomeDashboard from '../../components/doctor/DoctorHomeDashboard.jsx';
+import TeleEmergencyPanel from '../../components/doctor/TeleEmergencyPanel.jsx';
+import DoctorCommunityPanel from '../../components/Community/DoctorCommunityPanel.jsx';
 
 const MainContent = ({
   activeTab,
@@ -100,7 +103,15 @@ const MainContent = ({
   onEditMedicine,
   onAddStock,
   preSelectedMedicine,
-  recentAppointments = []
+  recentAppointments = [],
+  todayRevenue = 0,
+  totalAppointments = 0,
+  unreadNotificationsCount = 0,
+  onOpenNotifications,
+  notifications,
+  notificationsLoading = false,
+  onNotificationClick,
+  onMarkAllNotificationsRead
 }) => {
   const { isDentistClinic } = useAuth();
   const content = useMemo(() => {
@@ -118,21 +129,47 @@ const MainContent = ({
         return <FollowUpReminderPanel />;
       case 'Dashboard':
         return (
-          <DashboardPanel
-            stats={stats}
-            timeRange={timeRange}
-            setTimeRange={setTimeRange}
-            selectedDoctorFilter={selectedDoctorFilter}
-            setSelectedDoctorFilter={setSelectedDoctorFilter}
-            doctors={doctors}
-            openModal={openModal}
-            openPatientForm={openPatientForm}
-            openDoctorForm={openDoctorForm}
-            appointmentTrendsData={appointmentTrendsData}
-            revenueByDoctorData={revenueByDoctorData}
-            monthlyIncomeExpenseData={monthlyIncomeExpenseData}
-          />
+          <div className="oviaan-doctor-surface md:bg-transparent min-h-full">
+            <div className="md:hidden">
+              <DoctorHomeDashboard
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onOpenPatientForm={openPatientForm}
+                onOpenDoctorForm={openDoctorForm}
+                patients={patients}
+                totalPatients={patientsTotalItems}
+                todayRevenue={todayRevenue}
+                totalAppointments={totalAppointments}
+                doctors={doctors}
+                unreadNotificationsCount={unreadNotificationsCount}
+                onOpenNotifications={onOpenNotifications}
+                notifications={notifications}
+                notificationsLoading={notificationsLoading}
+                onNotificationClick={onNotificationClick}
+                onMarkAllNotificationsRead={onMarkAllNotificationsRead}
+              />
+            </div>
+            <div className="hidden md:block">
+              <DashboardPanel
+                stats={stats}
+                timeRange={timeRange}
+                setTimeRange={setTimeRange}
+                selectedDoctorFilter={selectedDoctorFilter}
+                setSelectedDoctorFilter={setSelectedDoctorFilter}
+                doctors={doctors}
+                openModal={openModal}
+                openPatientForm={openPatientForm}
+                openDoctorForm={openDoctorForm}
+                appointmentTrendsData={appointmentTrendsData}
+                revenueByDoctorData={revenueByDoctorData}
+                monthlyIncomeExpenseData={monthlyIncomeExpenseData}
+              />
+            </div>
+          </div>
         );
+      case 'TeleEmergency':
+        return <TeleEmergencyPanel onBack={() => setActiveTab('Dashboard')} />;
+      case 'Community Q&A':
+        return <DoctorCommunityPanel />;
       case 'Analysis':
         return <ClinicAnalytics />;
       case 'Patients':
@@ -212,7 +249,7 @@ const MainContent = ({
         );
       case 'New Appointment':
         return (
-          <div className="p-6">
+          <div className="p-0 md:p-6">
             <HorizontalAppointmentForm
               doctors={doctors}
               onSuccess={() => {
@@ -341,6 +378,14 @@ const MainContent = ({
     rebookData,
     preSelectedMedicine,
     isDentistClinic,
+    todayRevenue,
+    totalAppointments,
+    unreadNotificationsCount,
+    onOpenNotifications,
+    notifications,
+    notificationsLoading,
+    onNotificationClick,
+    onMarkAllNotificationsRead,
   ]);
 
   return (

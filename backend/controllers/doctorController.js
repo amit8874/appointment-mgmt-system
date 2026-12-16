@@ -9,6 +9,11 @@ import Review from '../models/Review.js';
 import Subscription from '../models/Subscription.js';
 import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
 import { resolveOrganizationUrls } from '../utils/fileUrlResolver.js';
+import {
+  parseDoctorSearchQuery,
+  getKeywordSuggestions,
+  escapeRegex
+} from '../utils/doctorSearchKeywords.js';
 
 // Helper function to generate time slots with range format
 const generateTimeSlots = (workingHours, intervalMinutes = 30) => {
@@ -84,53 +89,96 @@ export const getGlobalPublicDoctors = async (req, res) => {
   try {
     const { speciality, city, query } = req.query;
     const dbQuery = { status: { $in: ['Active', 'Verified'] } };
+    const parsed = parseDoctorSearchQuery(query);
 
-    // If 'query' is provided, search in name, specialization, department, and location fields
+    // If 'query' is provided, parse natural-language intents ("Best Dentist near me", etc.)
     if (query && query.trim() !== '') {
-      const regex = { $regex: query.trim(), $options: 'i' };
+      if (parsed.searchTerms.length > 0) {
+        const pattern = parsed.searchTerms.map(escapeRegex).join('|');
+        const regex = { $regex: pattern, $options: 'i' };
 
-      // Fetch organizations matching the search query by location fields (city, state, country, street)
-      const matchingOrgs = await Organization.find({
-        $or: [
-          { 'address.city': regex },
-          { 'address.street': regex },
-          { 'address.state': regex },
-          { 'address.country': regex }
-        ]
-      }).select('_id');
-      const matchingOrgIds = matchingOrgs.map(org => org._id);
+        const matchingOrgs = await Organization.find({
+          $or: [
+            { name: regex },
+            { 'address.city': regex },
+            { 'address.street': regex },
+            { 'address.state': regex },
+            { 'address.country': regex }
+          ]
+        }).select('_id');
+        const matchingOrgIds = matchingOrgs.map(org => org._id);
 
-      const queryFields = [
-        { name: regex },
-        { specialization: regex },
-        { department: regex },
-        { 'addressInfo.city': regex },
-        { 'addressInfo.state': regex },
-        { 'addressInfo.country': regex },
-        { 'addressInfo.address1': regex },
-        { 'addressInfo.address2': regex },
-        { 'address': regex },
-        { 'serviceLocation.address.city': regex },
-        { 'serviceLocation.address.street': regex },
-        { 'serviceLocation.address.state': regex }
-      ];
+        const queryFields = [
+          { name: regex },
+          { specialization: regex },
+          { department: regex },
+          { qualification: regex },
+          { clinicName: regex },
+          { 'addressInfo.city': regex },
+          { 'addressInfo.state': regex },
+          { 'addressInfo.country': regex },
+          { 'addressInfo.address1': regex },
+          { 'addressInfo.address2': regex },
+          { 'address': regex },
+          { 'serviceLocation.address.city': regex },
+          { 'serviceLocation.address.street': regex },
+          { 'serviceLocation.address.state': regex }
+        ];
 
-      if (matchingOrgIds.length > 0) {
-        queryFields.push({ 'organizationId': { $in: matchingOrgIds } });
+        if (matchingOrgIds.length > 0) {
+          queryFields.push({ 'organizationId': { $in: matchingOrgIds } });
+        }
+
+        dbQuery.$or = queryFields;
+      } else if (!parsed.isGenericDoctorSearch) {
+        const regex = { $regex: escapeRegex(query.trim()), $options: 'i' };
+
+        const matchingOrgs = await Organization.find({
+          $or: [
+            { name: regex },
+            { 'address.city': regex },
+            { 'address.street': regex },
+            { 'address.state': regex },
+            { 'address.country': regex }
+          ]
+        }).select('_id');
+        const matchingOrgIds = matchingOrgs.map(org => org._id);
+
+        const queryFields = [
+          { name: regex },
+          { specialization: regex },
+          { department: regex },
+          { qualification: regex },
+          { clinicName: regex },
+          { 'addressInfo.city': regex },
+          { 'addressInfo.state': regex },
+          { 'addressInfo.country': regex },
+          { 'addressInfo.address1': regex },
+          { 'addressInfo.address2': regex },
+          { 'address': regex },
+          { 'serviceLocation.address.city': regex },
+          { 'serviceLocation.address.street': regex },
+          { 'serviceLocation.address.state': regex }
+        ];
+
+        if (matchingOrgIds.length > 0) {
+          queryFields.push({ 'organizationId': { $in: matchingOrgIds } });
+        }
+
+        dbQuery.$or = queryFields;
       }
-
-      dbQuery.$or = queryFields;
     } else if (speciality && speciality !== 'Any' && speciality.trim() !== '') {
       // Search in both specialization and department
       const spec = speciality.trim();
-      const regex = { $regex: spec, $options: 'i' };
+      const parsedSpec = parseDoctorSearchQuery(spec);
+      const variations = parsedSpec.searchTerms.length > 0
+        ? parsedSpec.searchTerms.map(escapeRegex)
+        : [escapeRegex(spec)];
 
-      // Handle common variations like Cardiologist -> Cardiology
-      const variations = [spec];
-      if (spec.toLowerCase().endsWith('ist')) variations.push(spec.slice(0, -3) + 'y');
-      if (spec.toLowerCase().endsWith('ian')) variations.push(spec.slice(0, -3) + 's');
+      if (spec.toLowerCase().endsWith('ist')) variations.push(escapeRegex(spec.slice(0, -3) + 'y'));
+      if (spec.toLowerCase().endsWith('ian')) variations.push(escapeRegex(spec.slice(0, -3) + 's'));
 
-      const variationRegex = variations.join('|');
+      const variationRegex = Array.from(new Set(variations)).join('|');
       const fuzzyRegex = { $regex: variationRegex, $options: 'i' };
 
       dbQuery.$or = [
@@ -139,8 +187,12 @@ export const getGlobalPublicDoctors = async (req, res) => {
       ];
     }
 
-    if (city && city !== 'Any' && city !== 'Select Location' && city.trim() !== '') {
-      const cityRegex = { $regex: city.trim(), $options: 'i' };
+    const effectiveCity = (city && city !== 'Any' && city !== 'Select Location' && city.trim() !== '')
+      ? city.trim()
+      : parsed.extractedCity;
+
+    if (effectiveCity) {
+      const cityRegex = { $regex: escapeRegex(effectiveCity), $options: 'i' };
 
       // Fetch organizations matching the city/location search criteria
       const matchingOrgs = await Organization.find({
@@ -244,42 +296,49 @@ export const getGlobalPublicDoctors = async (req, res) => {
   }
 };
 
-// Get search suggestions for specialities and doctors
+// Get search suggestions for specialities, doctors, and popular search keywords
 export const getSearchSuggestions = async (req, res) => {
   try {
     const { q } = req.query;
-    if (!q || q.trim() === '') {
-      return res.json([]);
+    const trimmed = (q || '').trim();
+    if (!trimmed) {
+      return res.json(getKeywordSuggestions('', 10));
     }
 
-    const regex = { $regex: q.trim(), $options: 'i' };
+    const keywordMatches = getKeywordSuggestions(trimmed, 8);
+    const parsed = parseDoctorSearchQuery(trimmed);
+    const pattern = parsed.searchTerms.length > 0
+      ? parsed.searchTerms.map(escapeRegex).join('|')
+      : escapeRegex(trimmed);
+    const regex = { $regex: pattern, $options: 'i' };
 
     // Find specializations, departments and doctor names matching the query
     const results = await Doctor.find({ status: { $in: ['Active', 'Verified'] } })
       .or([{ name: regex }, { specialization: regex }, { department: regex }])
       .select('name specialization department')
-      .limit(10);
+      .limit(12);
 
-    // Extract unique specializations, departments and names
-    const suggestionsSet = new Set();
+    const dbSuggestions = new Set();
+    const lowerQ = trimmed.toLowerCase();
     results.forEach(doc => {
-      if (doc.specialization && doc.specialization.toLowerCase().includes(q.toLowerCase())) {
-        suggestionsSet.add(doc.specialization);
+      if (doc.specialization && (doc.specialization.toLowerCase().includes(lowerQ) || parsed.searchTerms.length > 0)) {
+        dbSuggestions.add(doc.specialization);
       }
-      if (doc.department && doc.department.toLowerCase().includes(q.toLowerCase())) {
-        suggestionsSet.add(doc.department);
+      if (doc.department && (doc.department.toLowerCase().includes(lowerQ) || parsed.searchTerms.length > 0)) {
+        dbSuggestions.add(doc.department);
       }
-      if (doc.name && doc.name.toLowerCase().includes(q.toLowerCase())) {
-        suggestionsSet.add(doc.name);
+      if (doc.name && doc.name.toLowerCase().includes(lowerQ)) {
+        dbSuggestions.add(doc.name);
       }
     });
 
-    // Convert Set to sorted array and limit
-    const suggestions = Array.from(suggestionsSet)
-      .sort()
-      .slice(0, 10);
+    // Combine keyword phrases first (exact user intent) + live DB entities
+    const merged = Array.from(new Set([
+      ...keywordMatches,
+      ...Array.from(dbSuggestions)
+    ])).slice(0, 12);
 
-    res.json(suggestions);
+    res.json(merged);
   } catch (error) {
     console.error('Error fetching search suggestions:', error);
     res.status(500).json({ message: 'Server error' });

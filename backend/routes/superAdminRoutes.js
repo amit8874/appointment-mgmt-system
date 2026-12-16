@@ -33,6 +33,11 @@ import {
 const router = express.Router();
 
 import {
+  getSuperAdminCommunityUsers,
+  toggleBlockCommunityUser
+} from '../controllers/communityController.js';
+
+import {
   registerPharmacy,
   approvePharmacy
 } from '../controllers/superAdminController.js';
@@ -238,5 +243,19 @@ router.put('/doctors/:id', updateDoctorBySuperAdmin);
  * @access  Super Admin
  */
 router.delete('/doctors/:id', deleteDoctorBySuperAdmin);
+
+/**
+ * @route   GET /api/superadmin/community-users
+ * @desc    Get Community users directory (privacy-first: only user metadata, never questions)
+ * @access  Super Admin
+ */
+router.get('/community-users', getSuperAdminCommunityUsers);
+
+/**
+ * @route   PATCH /api/superadmin/community-users/:id/block
+ * @desc    Toggle block status of a community user
+ * @access  Super Admin
+ */
+router.patch('/community-users/:id/block', toggleBlockCommunityUser);
 
 export default router;

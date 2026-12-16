@@ -6,6 +6,7 @@ import dotenv from "dotenv";
 import multer from "multer";
 import { uploadToS3 } from "./utils/uploadToS3.js";
 import path from "path";
+import fs from "fs";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -67,6 +68,9 @@ import consultationVisitRoutes from "./routes/consultationVisitRoutes.js";
 import dentalLabRoutes from "./routes/dentalLabRoutes.js";
 import { registerOviaanVoiceSocket } from "./socket/oviaanVoiceSocket.js";
 import { clinicActivityMiddleware } from "./utils/clinicActivityNotifier.js";
+import seoRoutes, { injectSeoMeta } from "./routes/seoRoutes.js";
+import communityRoutes from "./routes/communityRoutes.js";
+import oviaanAiRoutes from "./routes/oviaanAiRoutes.js";
 
 // Load environment variables based on NODE_ENV (restarted)
 const nodeEnv = (process.env.NODE_ENV || 'development').toLowerCase();
@@ -286,6 +290,11 @@ app.use("/api/progress-notes", progressNoteRoutes);
 app.use("/api/prescription-content-templates", prescriptionContentTemplateRoutes);
 app.use("/api/dentist", dentistRoutes);
 app.use("/api/dev", devRoutes);
+app.use("/api/community", communityRoutes);
+app.use("/api/oviaan-ai", oviaanAiRoutes);
+
+// Dynamic SEO routes (/sitemap.xml, /robots.txt)
+app.use("/", seoRoutes);
 
 // Seed Data
 seedGlobalComplaints();
@@ -370,10 +379,32 @@ Serve Frontend (Production)
 
 if (process.env.NODE_ENV === "production") {
 
-  app.use(express.static(__dirname));
+  app.use(express.static(__dirname, { index: false }));
 
-  app.get("*", (req, res) => {
-    res.sendFile(path.join(__dirname, "index.html"));
+  const PRIVATE_SEO_PREFIXES = [
+    "/api",
+    "/admin",
+    "/superadmin",
+    "/organization",
+    "/receptionist",
+    "/patient-dashboard",
+    "/pharmacy",
+    "/login"
+  ];
+
+  app.get("*", async (req, res) => {
+    const indexPath = path.join(__dirname, "index.html");
+    const isPrivate = PRIVATE_SEO_PREFIXES.some(prefix => req.path.startsWith(prefix));
+    if (!isPrivate) {
+      try {
+        const html = await fs.promises.readFile(indexPath, "utf8");
+        const enrichedHtml = await injectSeoMeta(html, req);
+        return res.type("html").send(enrichedHtml);
+      } catch (e) {
+        console.error("SEO HTML injection fallback:", e.message);
+      }
+    }
+    res.sendFile(indexPath);
   });
 }
 

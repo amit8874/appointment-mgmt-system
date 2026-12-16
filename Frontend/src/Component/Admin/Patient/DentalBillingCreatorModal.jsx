@@ -6,14 +6,14 @@ import { billingApi, dentistApi } from '../../../services/api';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import { createPortal } from 'react-dom';
-import { STANDARD_DENTAL_PROCEDURES } from './dentalUtils';
+import { STANDARD_DENTAL_PROCEDURES, sanitizeNumericInput } from './dentalUtils';
 
 const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments = [], onClose, onComplete }) => {
   const { user } = useAuth();
   const clinicInfo = user?.organization || user?.organizationId || {};
 
   const [items, setItems] = useState([
-    { description: '', toothNumber: '', qty: 1, price: 0, discount: 0, subtotal: 0, paymentMode: 'UPI', status: 'Paid', paidAmount: 0, dueAmount: 0 }
+    { description: '', toothNumber: '', qty: 1, price: '', discount: '', subtotal: 0, paymentMode: 'UPI', status: 'Paid', paidAmount: '', dueAmount: '' }
   ]);
   const [customProcedures, setCustomProcedures] = useState([]);
 
@@ -42,9 +42,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
   const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
   const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
   const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
-  const [overallDiscount, setOverallDiscount] = useState(0);
+  const [overallDiscount, setOverallDiscount] = useState('');
   const [discountType, setDiscountType] = useState('percentage'); // 'percentage' or 'fixed'
-  const [taxRate, setTaxRate] = useState(0);
+  const [taxRate, setTaxRate] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [transactionId, setTransactionId] = useState('');
@@ -79,32 +79,34 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
       if (field === 'status') {
         cur.status = value;
         const sub = cur.subtotal || 0;
+        const isEmptyRow = sub === 0 && (cur.price === '' || cur.price === undefined);
         if (value === 'Paid') {
-          cur.paidAmount = sub;
-          cur.dueAmount = 0;
+          cur.paidAmount = isEmptyRow ? '' : sub;
+          cur.dueAmount = isEmptyRow ? '' : 0;
         } else if (value === 'Pending') {
-          cur.paidAmount = 0;
-          cur.dueAmount = sub;
+          cur.paidAmount = isEmptyRow ? '' : 0;
+          cur.dueAmount = isEmptyRow ? '' : sub;
         } else if (value === 'Partial') {
-          if (cur.paidAmount <= 0 || cur.paidAmount >= sub) {
-            cur.paidAmount = Math.round((sub / 2) * 100) / 100;
+          const curPaid = parseFloat(cur.paidAmount) || 0;
+          if (curPaid <= 0 || curPaid >= sub) {
+            cur.paidAmount = isEmptyRow ? '' : Math.round((sub / 2) * 100) / 100;
           }
-          cur.dueAmount = Math.max(0, Math.round((sub - cur.paidAmount) * 100) / 100);
+          cur.dueAmount = isEmptyRow ? '' : Math.max(0, Math.round((sub - (parseFloat(cur.paidAmount) || 0)) * 100) / 100);
         }
       } else if (field === 'paidAmount') {
         const sub = cur.subtotal || 0;
-        const val = value === '' ? 0 : parseFloat(value);
-        const p = Math.min(sub, Math.max(0, isNaN(val) ? 0 : val));
-        cur.paidAmount = p;
-        cur.dueAmount = Math.max(0, Math.round((sub - p) * 100) / 100);
-        cur.status = cur.dueAmount === 0 ? 'Paid' : (p > 0 ? 'Partial' : 'Pending');
+        const cleaned = sanitizeNumericInput(value, { max: sub });
+        const p = cleaned === '' ? 0 : (parseFloat(cleaned) || 0);
+        cur.paidAmount = cleaned;
+        cur.dueAmount = (cleaned === '' && sub === 0) ? '' : Math.max(0, Math.round((sub - p) * 100) / 100);
+        cur.status = (parseFloat(cur.dueAmount) || 0) === 0 && sub > 0 ? 'Paid' : (p > 0 ? 'Partial' : (sub > 0 ? 'Pending' : cur.status));
       } else if (field === 'dueAmount') {
         const sub = cur.subtotal || 0;
-        const val = value === '' ? 0 : parseFloat(value);
-        const d = Math.min(sub, Math.max(0, isNaN(val) ? 0 : val));
-        cur.dueAmount = d;
-        cur.paidAmount = Math.max(0, Math.round((sub - d) * 100) / 100);
-        cur.status = d === 0 ? 'Paid' : (cur.paidAmount > 0 ? 'Partial' : 'Pending');
+        const cleaned = sanitizeNumericInput(value, { max: sub });
+        const d = cleaned === '' ? 0 : (parseFloat(cleaned) || 0);
+        cur.dueAmount = cleaned;
+        cur.paidAmount = (cleaned === '' && sub === 0) ? '' : Math.max(0, Math.round((sub - d) * 100) / 100);
+        cur.status = d === 0 && sub > 0 ? 'Paid' : ((parseFloat(cur.paidAmount) || 0) > 0 ? 'Partial' : (sub > 0 ? 'Pending' : cur.status));
       } else {
         cur[field] = value;
         // Calculate item subtotal
@@ -116,15 +118,17 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
         const sub = Math.max(0, parseFloat((basePrice - discountAmount).toFixed(2)));
         cur.subtotal = sub;
 
+        const isEmptyRow = sub === 0 && (cur.price === '' || cur.price === undefined);
         if (cur.status === 'Paid') {
-          cur.paidAmount = sub;
-          cur.dueAmount = 0;
+          cur.paidAmount = isEmptyRow ? '' : sub;
+          cur.dueAmount = isEmptyRow ? '' : 0;
         } else if (cur.status === 'Pending') {
-          cur.paidAmount = 0;
-          cur.dueAmount = sub;
+          cur.paidAmount = isEmptyRow ? '' : 0;
+          cur.dueAmount = isEmptyRow ? '' : sub;
         } else {
-          cur.paidAmount = Math.min(sub, cur.paidAmount || 0);
-          cur.dueAmount = Math.max(0, Math.round((sub - cur.paidAmount) * 100) / 100);
+          const prevPaid = parseFloat(cur.paidAmount) || 0;
+          cur.paidAmount = isEmptyRow ? '' : Math.min(sub, prevPaid);
+          cur.dueAmount = isEmptyRow ? '' : Math.max(0, Math.round((sub - cur.paidAmount) * 100) / 100);
         }
       }
 
@@ -138,13 +142,13 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
       description: '', 
       toothNumber: '', 
       qty: 1, 
-      price: 0, 
-      discount: 0, 
+      price: '', 
+      discount: '', 
       subtotal: 0, 
       paymentMode: paymentMode || 'UPI',
       status: 'Paid',
-      paidAmount: 0,
-      dueAmount: 0
+      paidAmount: '',
+      dueAmount: ''
     }]);
   };
 
@@ -182,11 +186,12 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
     const subtotal = calculateItemsSubtotal();
     const itemDiscounts = calculateItemsDiscount();
     const subtotalAfterItemDiscounts = Math.max(0, subtotal - itemDiscounts);
+    const discVal = parseFloat(overallDiscount) || 0;
 
     if (discountType === 'percentage') {
-      return parseFloat(((subtotalAfterItemDiscounts * (overallDiscount || 0)) / 100).toFixed(2));
+      return parseFloat(((subtotalAfterItemDiscounts * discVal) / 100).toFixed(2));
     }
-    return parseFloat((overallDiscount || 0).toFixed(2));
+    return parseFloat(discVal.toFixed(2));
   };
 
   const calculateTotalDiscount = () => {
@@ -201,7 +206,8 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
 
   const calculateTaxValue = () => {
     const taxable = calculateTaxableAmount();
-    return parseFloat(((taxable * (taxRate || 0)) / 100).toFixed(2));
+    const taxVal = parseFloat(taxRate) || 0;
+    return parseFloat(((taxable * taxVal) / 100).toFixed(2));
   };
 
   const calculateNetPayable = () => {
@@ -219,7 +225,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
   // Sync total paid amount and due from itemized treatment payments
   useEffect(() => {
     const totalItemPaid = items.reduce((sum, it) => sum + (parseFloat(it.paidAmount) || 0), 0);
-    setAmountPaid(totalItemPaid.toString());
+    setAmountPaid(totalItemPaid > 0 ? totalItemPaid.toString() : '');
   }, [items]);
 
   const handleSubmit = async (action) => {
@@ -307,9 +313,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
               procedureName: it.description || 'Procedure',
               transactionId: transactionId.trim() || '',
               receiptNumber: items.length > 1 ? `${baseRcpt}-${idx + 1}` : baseRcpt,
-              notes: it.dueAmount === 0 
+              notes: (parseFloat(it.dueAmount) || 0) === 0 
                 ? `Full payment for ${it.description || 'Procedure'}` 
-                : `Part payment for ${it.description || 'Procedure'} (Pending: ₹${it.dueAmount})`
+                : `Part payment for ${it.description || 'Procedure'} (Pending: ₹${parseFloat(it.dueAmount) || 0})`
             });
             remainingToAllocate = Math.round((remainingToAllocate - alloc) * 100) / 100;
           }
@@ -567,8 +573,8 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         type="number"
                         required
                         min="1"
-                        value={item.qty}
-                        onChange={(e) => handleItemChange(idx, 'qty', e.target.value === '' ? '' : (parseInt(e.target.value) || 0))}
+                        value={item.qty ?? ''}
+                        onChange={(e) => handleItemChange(idx, 'qty', sanitizeNumericInput(e.target.value))}
                         className="border border-slate-300 focus:border-indigo-600 rounded-xl px-3 py-2 text-xs font-black text-slate-900 outline-none text-center bg-white w-full shadow-2xs"
                       />
                     </div>
@@ -580,9 +586,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         type="number"
                         required
                         min="0"
-                        value={item.price || ''}
-                        placeholder="0"
-                        onChange={(e) => handleItemChange(idx, 'price', parseFloat(e.target.value) || 0)}
+                        value={item.price === 0 ? '' : (item.price ?? '')}
+                        placeholder=""
+                        onChange={(e) => handleItemChange(idx, 'price', sanitizeNumericInput(e.target.value))}
                         className="border border-slate-300 focus:border-indigo-600 rounded-xl px-3.5 py-2 text-xs font-black text-slate-900 outline-none bg-white w-full placeholder:text-slate-400 shadow-2xs text-right"
                       />
                     </div>
@@ -597,12 +603,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                           type="number"
                           min="0"
                           max="100"
-                          value={item.discount || ''}
-                          placeholder="0"
-                          onChange={(e) => {
-                            const val = e.target.value === '' ? 0 : parseFloat(e.target.value);
-                            handleItemChange(idx, 'discount', Math.min(100, Math.max(0, isNaN(val) ? 0 : val)));
-                          }}
+                          value={item.discount === 0 ? '' : (item.discount ?? '')}
+                          placeholder=""
+                          onChange={(e) => handleItemChange(idx, 'discount', sanitizeNumericInput(e.target.value, { max: 100 }))}
                           className="border border-slate-300 focus:border-indigo-600 rounded-xl px-2.5 py-2 pr-6 text-xs font-black text-slate-900 outline-none bg-white w-full placeholder:text-slate-400 shadow-2xs text-right"
                         />
                         <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400 pointer-events-none">%</span>
@@ -638,12 +641,12 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                     <div>
                       <label className="text-[9px] font-black text-indigo-700 uppercase tracking-wider mb-1 block">Status</label>
                       <select
-                        value={item.status || (item.dueAmount === 0 ? 'Paid' : (item.paidAmount > 0 ? 'Partial' : 'Pending'))}
+                        value={item.status || ((parseFloat(item.dueAmount) || 0) === 0 ? 'Paid' : ((parseFloat(item.paidAmount) || 0) > 0 ? 'Partial' : 'Pending'))}
                         onChange={(e) => handleItemChange(idx, 'status', e.target.value)}
                         className={`border rounded-xl px-2 py-2 text-xs font-black outline-none w-full shadow-2xs cursor-pointer ${
-                          (item.status === 'Paid' || item.dueAmount === 0)
+                          (item.status === 'Paid' || (parseFloat(item.dueAmount) || 0) === 0)
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : (item.status === 'Partial' || item.paidAmount > 0 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-800 border-rose-300')
+                            : (item.status === 'Partial' || (parseFloat(item.paidAmount) || 0) > 0 ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-800 border-rose-300')
                         }`}
                       >
                         <option value="Paid">Paid</option>
@@ -659,7 +662,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         type="number"
                         min="0"
                         max={item.subtotal || 0}
-                        value={item.paidAmount !== undefined ? item.paidAmount : (item.status === 'Pending' ? 0 : item.subtotal)}
+                        value={item.paidAmount !== undefined ? item.paidAmount : (item.status === 'Pending' ? '' : (item.subtotal || ''))}
                         onChange={(e) => handleItemChange(idx, 'paidAmount', e.target.value)}
                         className="border border-emerald-300 focus:border-emerald-600 rounded-xl px-2.5 py-2 text-xs font-black text-emerald-800 outline-none bg-white w-full text-right shadow-2xs"
                         title="Amount paid for this treatment"
@@ -673,7 +676,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         type="number"
                         min="0"
                         max={item.subtotal || 0}
-                        value={item.dueAmount !== undefined ? item.dueAmount : 0}
+                        value={item.dueAmount !== undefined ? item.dueAmount : ''}
                         onChange={(e) => handleItemChange(idx, 'dueAmount', e.target.value)}
                         className="border border-rose-300 focus:border-rose-600 rounded-xl px-2.5 py-2 text-xs font-black text-rose-800 outline-none bg-white w-full text-right shadow-2xs"
                         title="Amount pending for this treatment"
@@ -697,7 +700,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                   <div className="flex-1">
                     <div className="flex items-center justify-between mb-1.5">
                       <label className="text-[9px] font-bold text-black uppercase tracking-widest block">Overall Discount</label>
-                      {discountType === 'percentage' && overallDiscount > 0 && (
+                      {discountType === 'percentage' && (parseFloat(overallDiscount) || 0) > 0 && (
                         <span className="text-[10px] font-bold text-emerald-600">
                           = -₹{calculateOverallDiscountValue()}
                         </span>
@@ -708,9 +711,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         type="number"
                         min="0"
                         max={discountType === 'percentage' ? 100 : undefined}
-                        value={overallDiscount || ''}
+                        value={overallDiscount === 0 ? '' : (overallDiscount ?? '')}
                         placeholder={discountType === 'percentage' ? "e.g. 10%" : "Enter discount (₹)"}
-                        onChange={(e) => setOverallDiscount(parseFloat(e.target.value) || 0)}
+                        onChange={(e) => setOverallDiscount(sanitizeNumericInput(e.target.value, { max: discountType === 'percentage' ? 100 : undefined }))}
                         className="border border-slate-350 rounded-xl px-4 py-2 text-xs font-black text-black outline-none bg-white w-full placeholder:text-slate-400"
                       />
                       {discountType === 'percentage' && (
@@ -739,9 +742,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                   <input
                     type="number"
                     min="0"
-                    value={taxRate || ''}
+                    value={taxRate === 0 ? '' : (taxRate ?? '')}
                     placeholder="e.g. 5"
-                    onChange={(e) => setTaxRate(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setTaxRate(sanitizeNumericInput(e.target.value))}
                     className="border border-slate-350 rounded-xl px-4 py-2 text-xs font-black text-black outline-none bg-white w-full placeholder:text-slate-400"
                   />
                 </div>
@@ -797,10 +800,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                     <label className="text-[9px] font-bold text-black uppercase tracking-widest mb-1.5 block">Amount Paid (₹)</label>
                     <input
                       type="number"
-                      required
                       min="0"
-                      value={amountPaid}
-                      onChange={(e) => setAmountPaid(e.target.value)}
+                      value={amountPaid ?? ''}
+                      onChange={(e) => setAmountPaid(sanitizeNumericInput(e.target.value))}
                       className="border border-slate-350 rounded-xl px-4 py-2.5 text-xs font-black text-emerald-800 outline-none bg-white w-full"
                     />
                   </div>

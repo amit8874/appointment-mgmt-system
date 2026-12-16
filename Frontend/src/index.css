@@ -1,6 +1,61 @@
 @import '@fortawesome/fontawesome-free/css/all.min.css';
 @import "tailwindcss";
 
+:root {
+  --oviaan-primary: #5120C8;
+  --oviaan-primary-dark: #3B149C;
+  --oviaan-secondary: #EDE7FF;
+  --oviaan-bg: #F7F5FF;
+  --oviaan-card: #FFFFFF;
+  --oviaan-navy: #1E1B4B;
+  --oviaan-muted: #64748B;
+  --oviaan-border: #E9E3FF;
+}
+
+.oviaan-doctor-surface {
+  background-color: var(--oviaan-bg);
+  color: var(--oviaan-navy);
+}
+
+.oviaan-card {
+  background-color: #ffffff;
+  border: 1px solid #ece7ff;
+  border-radius: 1.25rem;
+  box-shadow: 0 2px 12px rgba(81, 32, 200, 0.05);
+}
+
+.oviaan-hero-purple {
+  background: linear-gradient(135deg, #5B28D6 0%, #5120C8 55%, #3B149C 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 24px -8px rgba(81, 32, 200, 0.45);
+}
+
+.oviaan-btn-primary {
+  background-color: #5120C8;
+  color: #ffffff;
+  border-radius: 0.9rem;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.oviaan-btn-primary:hover {
+  background-color: #4318AD;
+}
+
+.oviaan-btn-primary:active {
+  transform: scale(0.98);
+}
+
+.oviaan-btn-lavender {
+  background-color: #EDE7FF;
+  color: #5120C8;
+  border-radius: 0.85rem;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.oviaan-btn-lavender:hover {
+  background-color: #E0D6FF;
+}
+
 @keyframes fadeIn {
   from {
     opacity: 0;

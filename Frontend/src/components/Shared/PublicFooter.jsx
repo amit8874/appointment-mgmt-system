@@ -28,6 +28,7 @@ const PublicFooter = () => {
 For patients</h4>
             <ul className="space-y-3 text-sm font-medium text-slate-300">
               <li><Link to="/find-doctors" className="hover:text-white transition-colors">Search for doctors</Link></li>
+              <li><Link to="/community" className="hover:text-white transition-colors">Oviaan Community Q&amp;A</Link></li>
               <li><Link to="/find-doctors?location=all&speciality=clinic" className="hover:text-white transition-colors">Search for clinics</Link></li>
               <li><Link to="/find-doctors?location=all&speciality=hospital" className="hover:text-white transition-colors">Search for hospitals</Link></li>
             </ul>

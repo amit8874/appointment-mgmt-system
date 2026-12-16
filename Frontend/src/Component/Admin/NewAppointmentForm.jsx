@@ -5,6 +5,7 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { extractCleanNameAndDesignation } from '../../utils/patientNameUtils';
+import MobileAppointmentWizard from '../../components/doctor/MobileAppointmentWizard';
 
 export default function NewAppointmentForm({ onClose, onSuccess, initialData, isDashboardIntegrated = false }) {
   const { user } = useAuth();
@@ -269,6 +270,9 @@ export default function NewAppointmentForm({ onClose, onSuccess, initialData, is
     if (stateData) {
       const patient = stateData.patient || stateData;
       const { cleanFullName, designation } = extractCleanNameAndDesignation(patient);
+      if (patient.patientId || patient._id) {
+        setSelectedExistingId(patient.patientId || patient._id);
+      }
       setFormData(prev => ({
         ...prev,
         fullName: cleanFullName,
@@ -605,19 +609,19 @@ export default function NewAppointmentForm({ onClose, onSuccess, initialData, is
       const response = await api.post('/appointments/book-patient', appointmentData);
 
       if (response.status === 200 || response.status === 201) {
-        // Execute callbacks if provided
+        toast.success('Appointment booked successfully!');
+        const patientIdStr = response.data?.patientDbId || response.data?.patientId;
         if (onSuccess) onSuccess();
         if (onClose) onClose();
-        
-        // Final action: Navigate and refresh as per user requirement
+
         if (!isDashboardIntegrated) {
-          if (user?.role === 'receptionist') {
+          if (patientIdStr) {
+            const basePath = ['receptionist', 'doctor'].includes((user?.role || '').toLowerCase()) ? '/receptionist' : '/admin';
+            navigate(`${basePath}/patient/${patientIdStr}`);
+          } else if (['receptionist', 'doctor'].includes((user?.role || '').toLowerCase())) {
             navigate('/receptionist/appointments');
-            window.location.reload();
           } else {
-            // Default for Admin or others
             navigate('/admin-dashboard');
-            window.location.reload();
           }
         }
       } else {
@@ -636,7 +640,42 @@ export default function NewAppointmentForm({ onClose, onSuccess, initialData, is
   const doctorHasPhone = Boolean(selectedDoctor?.phone || selectedDoctor?.mobile);
 
   return (
-    <div className={`${isDashboardIntegrated ? 'bg-transparent shadow-none border-none' : 'bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800'} overflow-hidden transition-all duration-500`}>
+    <>
+      <MobileAppointmentWizard
+        formData={formData}
+        setFormData={setFormData}
+        handleChange={handleChange}
+        handleSubmit={handleSubmit}
+        doctors={doctors}
+        departments={departments}
+        selectedDoctor={selectedDoctor}
+        doctorHasPhone={doctorHasPhone}
+        selectedExistingId={selectedExistingId}
+        setSelectedExistingId={setSelectedExistingId}
+        existingPatients={existingPatients}
+        setExistingPatients={setExistingPatients}
+        isCheckingPhone={isCheckingPhone}
+        handleUseExistingPatient={handleUseExistingPatient}
+        handleRegenerateId={fetchPatientId}
+        activeExtraFields={activeExtraFields}
+        toggleExtraField={toggleExtraField}
+        availableSlots={availableSlots}
+        isFetchingSlots={isFetchingSlots}
+        slotError={slotError}
+        sendWhatsApp={sendWhatsApp}
+        setSendWhatsApp={setSendWhatsApp}
+        sendWhatsAppToDoctor={sendWhatsAppToDoctor}
+        setSendWhatsAppToDoctor={setSendWhatsAppToDoctor}
+        skipBilling={formData.skipBilling}
+        setSkipBilling={(val) => setFormData((prev) => ({ ...prev, skipBilling: val }))}
+        paymentMode={formData.paymentMode}
+        setPaymentMode={(mode) => setFormData((prev) => ({ ...prev, paymentMode: mode }))}
+        isLoading={isLoading}
+        onBack={() => (onClose ? onClose() : navigate(-1))}
+        isRebook={Boolean(location.state?.rebookData || initialData)}
+      />
+
+      <div className={`hidden md:block ${isDashboardIntegrated ? 'bg-transparent shadow-none border-none' : 'bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800'} overflow-hidden transition-all duration-500`}>
       {!isDashboardIntegrated && (
         <div className="bg-blue-600 px-6 py-4 flex justify-between items-center text-white">
           <h2 className="text-xl font-bold tracking-tight">Assign New Appointment</h2>
@@ -1655,5 +1694,6 @@ export default function NewAppointmentForm({ onClose, onSuccess, initialData, is
         </div>
       </form>
     </div>
+    </>
   );
 }

@@ -49,6 +49,7 @@ import TrialModal from '../Component/Shared/TrialModal';
 import ChatBot from '../Component/Shared/ChatBot';
 import Skeleton from '../components/Shared/Skeleton';
 import PricingComparisonTables from '../components/common/PricingComparisonTables';
+import { getLocalKeywordSuggestions, searchQueryToSlug } from '../utils/doctorSearchKeywords';
 
 const SpecialtyCard = ({ image, name, onClick }) => (
   <motion.div 
@@ -808,22 +809,28 @@ const LandingPage = () => {
 
 
   useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    const localMatches = getLocalKeywordSuggestions(trimmed, cityInput, 8);
+    setSuggestions(localMatches);
+
     const fetchSuggestions = async () => {
-      if (searchQuery.trim().length < 2) {
-        setSuggestions([]);
-        return;
-      }
       try {
-        const res = await api.get(`/doctors/public/suggestions?q=${searchQuery}`);
-        setSuggestions(res.data);
+        const res = await api.get(`/doctors/public/suggestions?q=${encodeURIComponent(trimmed)}`);
+        const merged = Array.from(new Set([...localMatches, ...(res.data || [])])).slice(0, 10);
+        setSuggestions(merged);
       } catch (err) {
         console.error("Error fetching suggestions:", err);
       }
     };
 
-    const debounceTimer = setTimeout(fetchSuggestions, 300);
+    const debounceTimer = setTimeout(fetchSuggestions, 250);
     return () => clearTimeout(debounceTimer);
-  }, [searchQuery]);
+  }, [searchQuery, cityInput]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -890,24 +897,26 @@ const LandingPage = () => {
 
   const handleSearch = () => {
     const params = new URLSearchParams();
-    if (searchQuery) params.append("query", searchQuery);
     const loc = cityInput || locationName;
     if (loc && loc !== "Fetching location..." && loc !== "Select Location") {
       params.append("location", loc);
     }
-    navigate(`/find-doctors?${params.toString()}`);
+    const slug = searchQuery ? searchQueryToSlug(searchQuery) : '';
+    const qs = params.toString();
+    navigate(slug ? `/find-doctors/${slug}${qs ? `?${qs}` : ''}` : `/find-doctors${qs ? `?${qs}` : ''}`);
   };
 
   const handleSuggestionClick = (suggestion) => {
     setSearchQuery(suggestion);
     setShowSuggestions(false);
     const params = new URLSearchParams();
-    params.append("query", suggestion);
     const loc = cityInput || locationName;
     if (loc && loc !== "Fetching location..." && loc !== "Select Location") {
       params.append("location", loc);
     }
-    navigate(`/find-doctors?${params.toString()}`);
+    const slug = searchQueryToSlug(suggestion);
+    const qs = params.toString();
+    navigate(slug ? `/find-doctors/${slug}${qs ? `?${qs}` : ''}` : `/find-doctors${qs ? `?${qs}` : ''}`);
   };
 
   const handleCitySelect = (city) => {
@@ -1052,6 +1061,24 @@ const LandingPage = () => {
                 </button>
               ))}
             </div>
+
+            {/* Direct Oviaan AI & Community Bar */}
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                to="/oviaan-ai"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-bold text-sm rounded-full shadow-md shadow-indigo-500/20 transition-all"
+              >
+                <Sparkles size={16} />
+                Ask Oviaan AI (Free Health Guidance)
+              </Link>
+              <Link
+                to="/community"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-white hover:bg-slate-50 text-slate-800 font-bold text-sm rounded-full border border-slate-200 shadow-xs transition-all"
+              >
+                <MessageSquare size={15} className="text-emerald-600" />
+                Oviaan Community Q&amp;A
+              </Link>
+            </div>
           
           </div>
         </div>
@@ -1103,6 +1130,7 @@ const LandingPage = () => {
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
             transition={{ delay: 0.3 }}
+            className="flex flex-wrap items-center justify-center gap-4"
           >
             <Link 
               to="/register-organization"
@@ -1111,7 +1139,13 @@ const LandingPage = () => {
               Start 14 Days Free Trial Now!
               <ChevronRight size={18} className="group-hover:translate-x-1 transition-transform" />
             </Link>
-
+            <Link 
+              to="/oviaan-ai"
+              className="inline-flex items-center gap-2 px-7 py-4 bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold text-lg rounded-2xl hover:bg-indigo-100 transition-all tracking-tight"
+            >
+              <Sparkles size={18} />
+              Try Oviaan AI
+            </Link>
           </motion.div>
         </div>
 

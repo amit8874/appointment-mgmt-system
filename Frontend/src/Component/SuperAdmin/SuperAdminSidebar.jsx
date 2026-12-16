@@ -14,7 +14,8 @@ import {
   Store,
   Activity,
   Stethoscope,
-  MessageSquare
+  MessageSquare,
+  Users
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -79,6 +80,12 @@ const SuperAdminSidebar = ({ isSidebarOpen, toggleSidebar }) => {
       name: 'Messages', 
       icon: MessageSquare,
       color: 'text-amber-500'
+    },
+    { 
+      path: '/superadmin/community-users', 
+      name: 'Community Users', 
+      icon: Users,
+      color: 'text-teal-500'
     },
     { 
       path: '/superadmin/settings', 

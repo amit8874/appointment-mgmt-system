@@ -1,10 +1,7 @@
+import { DoctorScreenHeader, DoctorStatusBadge } from '../../components/doctor/OviaanDoctorUI';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  User as UserIcon, Building2, Settings, Activity, 
-  CreditCard, LayoutDashboard, ChevronRight, Upload, LogOut,
-  CheckCircle, AlertCircle, Info, MapPin, MessageSquare
-} from 'lucide-react';
+import { User as UserIcon, Building2, Settings, Activity, CreditCard, LayoutDashboard, ChevronRight, Upload, LogOut, CheckCircle, AlertCircle, Info, MapPin, MessageSquare, ArrowLeft, Lock, Bell, HelpCircle, User } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { getUserById, updateUser as updateUserData, updatePassword } from '../../api/userApi';
@@ -31,6 +28,10 @@ const ProfilePage = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const [activeTab, setActiveTab] = useState('personal');
+    const [mobileSectionOpen, setMobileSectionOpen] = useState(false);
+    const [mobileNotifsEnabled, setMobileNotifsEnabled] = useState(() => localStorage.getItem('oviaan_notifs_enabled') !== 'false');
+    const [showAboutModal, setShowAboutModal] = useState(false);
+    const [showSupportModal, setShowSupportModal] = useState(false);
     const [profile, setProfile] = useState({});
     const [organization, setOrganization] = useState({});
     const [subscription, setSubscription] = useState({});
@@ -332,10 +333,215 @@ const ProfilePage = () => {
         );
     }
 
+    const openMobileTab = (tabId) => {
+        setActiveTab(tabId);
+        setMobileSectionOpen(true);
+    };
+
+    const doctorDisplayName = `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || user?.name || organization.name || 'Doctor';
+
     return (
-        <div className="min-h-screen bg-slate-50 pb-20 w-full max-w-full overflow-x-hidden">
-            {/* Header Section */}
-            <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm w-full">
+        <div className="min-h-screen oviaan-doctor-surface md:bg-slate-50 pb-24 md:pb-20 w-full max-w-full overflow-x-hidden">
+            {/* Mobile Purple-Theme Profile Header */}
+            <div className="md:hidden">
+              <DoctorScreenHeader
+                title={mobileSectionOpen ? (tabs.find((t) => t.id === activeTab)?.label || 'Settings') : 'Profile'}
+                onBack={() => {
+                  if (mobileSectionOpen) setMobileSectionOpen(false);
+                  else navigate(getDashboardPath());
+                }}
+                rightSlot={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clinicTab = tabs.find((t) => t.id === 'clinic')?.id || 'personal';
+                      openMobileTab(clinicTab);
+                    }}
+                    className="w-9 h-9 rounded-xl bg-white border border-[#E9E3FF] text-[#1E1B4B] flex items-center justify-center shadow-2xs cursor-pointer"
+                    aria-label="Settings"
+                  >
+                    <Settings size={17} />
+                  </button>
+                }
+              />
+
+              {!mobileSectionOpen && (
+                <div className="px-4 pt-4 space-y-4">
+                  {/* Centered Doctor Card */}
+                  <div className="oviaan-card p-5 flex flex-col items-center text-center">
+                    <div className="relative mb-3">
+                      <div className="w-20 h-20 rounded-full bg-[#EDE7FF] border-4 border-white shadow-sm overflow-hidden flex items-center justify-center">
+                        {organization.branding?.logo ? (
+                          <img src={getImageUrl(organization.branding.logo)} alt="Profile" className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="text-2xl font-bold text-[#5120C8]">{doctorDisplayName.charAt(0).toUpperCase()}</span>
+                        )}
+                      </div>
+                      <label className="absolute bottom-0 right-0 p-1.5 bg-[#5120C8] text-white rounded-full shadow-sm cursor-pointer">
+                        <Upload size={11} />
+                        <input type="file" className="hidden" onChange={handleLogoUpload} accept="image/*" />
+                      </label>
+                    </div>
+                    <h2 className="text-lg font-bold text-[#1E1B4B]">
+                      {doctorDisplayName}
+                    </h2>
+                    <p className="text-xs font-medium text-slate-500 mt-0.5">
+                      {organization.clinicType || (user?.role === 'admin' ? 'Clinic Doctor / Admin' : user?.role || 'Consultant Physician')} • {organization.name || 'Oviaan Clinic'}
+                    </p>
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <DoctorStatusBadge status="Active" />
+                      <span className="text-[11px] font-semibold text-[#5120C8] bg-[#EDE7FF] px-2.5 py-0.5 rounded-full">
+                        {profileCompletion}% Complete
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Grouped Settings Menu */}
+                  <div className="oviaan-card divide-y divide-[#F1ECFF] overflow-hidden">
+                    {tabs.some((t) => t.id === 'clinic') && (
+                      <button type="button" onClick={() => openMobileTab('clinic')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><Settings size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Clinic Settings</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    <button type="button" onClick={() => openMobileTab('personal')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center"><User size={17} /></div>
+                        <span className="text-sm font-semibold text-[#1E1B4B]">My Profile</span>
+                      </div>
+                      <ChevronRight size={17} className="text-slate-400" />
+                    </button>
+
+                    {tabs.some((t) => t.id === 'my-clinics') && (
+                      <button type="button" onClick={() => openMobileTab('my-clinics')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><Building2 size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">My Clinics</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'clinic-profile') && (
+                      <button type="button" onClick={() => openMobileTab('clinic-profile')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><Sparkles size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Clinic Profile</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'public-profile') && (
+                      <button type="button" onClick={() => openMobileTab('public-profile')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#E9F9F0] text-[#059669] flex items-center justify-center"><Stethoscope size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Public Profile</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    <div className="w-full px-4 py-3.5 flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#FFF5E8] text-[#D97706] flex items-center justify-center"><Bell size={17} /></div>
+                        <span className="text-sm font-semibold text-[#1E1B4B]">Notifications</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const val = !mobileNotifsEnabled;
+                          setMobileNotifsEnabled(val);
+                          localStorage.setItem('oviaan_notifs_enabled', String(val));
+                        }}
+                        className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${mobileNotifsEnabled ? 'bg-[#5120C8]' : 'bg-slate-300'}`}
+                        aria-label="Toggle Notifications"
+                      >
+                        <div className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${mobileNotifsEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                      </button>
+                    </div>
+
+                    {tabs.some((t) => t.id === 'prescription') && (
+                      <button type="button" onClick={() => openMobileTab('prescription')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#E9F9F0] text-[#059669] flex items-center justify-center"><Activity size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Prescription Template</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'billing') && (
+                      <button type="button" onClick={() => openMobileTab('billing')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><CreditCard size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Subscription & Plan</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'whatsapp') && (
+                      <button type="button" onClick={() => openMobileTab('whatsapp')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#E9F9F0] text-[#059669] flex items-center justify-center"><MessageSquare size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">WhatsApp Credits</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'activity') && (
+                      <button type="button" onClick={() => openMobileTab('activity')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center"><Activity size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Activity Logs</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    <button type="button" onClick={() => setShowAboutModal(true)} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center"><Info size={17} /></div>
+                        <span className="text-sm font-semibold text-[#1E1B4B]">About Oviaan</span>
+                      </div>
+                      <ChevronRight size={17} className="text-slate-400" />
+                    </button>
+
+                    <button type="button" onClick={() => setShowSupportModal(true)} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><HelpCircle size={17} /></div>
+                        <span className="text-sm font-semibold text-[#1E1B4B]">Help & Support</span>
+                      </div>
+                      <ChevronRight size={17} className="text-slate-400" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        logout();
+                        navigate('/login');
+                      }}
+                      className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-rose-50 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center"><LogOut size={17} /></div>
+                        <span className="text-sm font-semibold text-rose-600">Logout</span>
+                      </div>
+                      <ChevronRight size={17} className="text-rose-400" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Header Section */}
+            <div className="hidden md:block bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm w-full">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-0 sm:h-24 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 md:gap-6">
                     <div className="flex items-center gap-3 sm:gap-6 w-full md:w-auto min-w-0">
                         {/* Back Navigation Button */}
@@ -423,7 +629,7 @@ const ProfilePage = () => {
             </div>
 
             {/* Main Content Area */}
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 mt-6 sm:mt-10 w-full overflow-hidden">
+            <div className={`max-w-7xl mx-auto px-4 sm:px-6 mt-4 sm:mt-8 w-full overflow-hidden ${!mobileSectionOpen ? 'hidden md:block' : 'block'}`}>
                 <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 sm:gap-10">
                     <div className="lg:col-span-3 min-w-0">
                         <AnimatePresence mode="wait">
@@ -516,6 +722,36 @@ const ProfilePage = () => {
                     </div>
                 </div>
             </div>
+
+            {showAboutModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+                <div className="oviaan-card w-full max-w-sm p-6 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center mx-auto"><Info size={24} /></div>
+                  <h3 className="text-base font-bold text-[#1E1B4B]">Oviaan Clinic Management</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">Complete healthcare clinic management system with appointments, prescriptions, billing, analytics & AI voice assistant.</p>
+                  <button type="button" onClick={() => setShowAboutModal(false)} className="w-full py-2.5 oviaan-btn-primary text-xs cursor-pointer">Close</button>
+                </div>
+              </div>
+            )}
+
+            {showSupportModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+                <div className="oviaan-card w-full max-w-sm p-6 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><HelpCircle size={20} /></div>
+                    <div>
+                      <h3 className="text-base font-bold text-[#1E1B4B]">Help & Support</h3>
+                      <p className="text-[11px] text-slate-500">24/7 Doctor Support Desk</p>
+                    </div>
+                  </div>
+                  <div className="bg-[#F7F5FF] rounded-2xl p-3.5 text-xs space-y-1.5 text-[#1E1B4B]">
+                    <p><span className="font-semibold">Phone:</span> <a href="tel:8874614138" className="text-[#5120C8] font-bold">8874614138</a></p>
+                    <p><span className="font-semibold">Email:</span> <a href="mailto:amitmaurya3276@gmail.com" className="text-[#5120C8] font-bold">amitmaurya3276@gmail.com</a></p>
+                  </div>
+                  <button type="button" onClick={() => setShowSupportModal(false)} className="w-full py-2.5 oviaan-btn-primary text-xs cursor-pointer">Done</button>
+                </div>
+              </div>
+            )}
 
             {/* Notification Banner */}
             <AnimatePresence>

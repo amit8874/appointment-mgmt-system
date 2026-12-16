@@ -1,5 +1,8 @@
+import PatientPickerModal from '../../../components/doctor/PatientPickerModal';
+import DentalBillingCreatorModal from '../Patient/DentalBillingCreatorModal';
+import { DoctorScreenHeader, DoctorStatusBadge, DoctorStatTile, DoctorEmptyState } from '../../../components/doctor/OviaanDoctorUI';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Search, PlusCircle, FileText, User, Filter, ChevronLeft, ChevronRight, Send, Phone, Trash2, CheckCircle, Clock, AlertCircle, Eye, Printer, X, Download, Plus, Minus, Stethoscope } from 'lucide-react';
+import { Search, PlusCircle, FileText, User, Filter, ChevronLeft, ChevronRight, Send, Phone, Trash2, CheckCircle, Clock, AlertCircle, Eye, Printer, X, Download, Plus, Minus, Stethoscope, ArrowLeft, Receipt, IndianRupee, Wallet } from 'lucide-react';
 import { billingApi, appointmentApi, centralDoctorApi, authApi, pharmacyApi, medicineApi, productApi } from '../../../services/api';
 import { useAuth } from '../../../context/AuthContext';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
@@ -20,6 +23,151 @@ const StatusBadge = ({ status }) => {
 };
 
 // --- Invoice List View Component ---
+const MobileInvoiceList = React.memo(({
+  filteredInvoices,
+  summaryMetrics,
+  activeFilter,
+  setActiveFilter,
+  searchTerm,
+  setSearchTerm,
+  setViewMode,
+  handleAction,
+  billingTab,
+  currentPage,
+  totalPages,
+  onPageChange,
+  totalItems,
+  itemsPerPage
+}) => (
+  <>
+    <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-3 border-b pb-2">
+      <h2 className="text-lg font-black text-gray-800 mb-1 md:mb-0">
+        Invoice List ({filteredInvoices.length} Found)
+      </h2>
+    </div>
+
+    {/* Filtering & Search Bar */}
+    <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 mb-4">
+      <div className="text-sm font-bold text-[#1E1B4B]">Recent Bills</div>
+      <div className="relative w-full sm:max-w-xs">
+        <div className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none">
+          <SearchIcon />
+        </div>
+        <input
+          type="text"
+          placeholder="Search bill ID, patient or phone..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="w-full pl-10 pr-4 py-2.5 bg-white border border-[#E9E3FF] rounded-2xl text-sm text-[#1E1B4B] placeholder-slate-400 focus:border-[#5120C8] focus:ring-2 focus:ring-[#5120C8]/20 outline-none shadow-2xs"
+        />
+      </div>
+    </div>
+
+    {/* Bills List / Grid */}
+    {filteredInvoices.length === 0 ? (
+      <DoctorEmptyState
+        icon={Receipt}
+        title="No bills found"
+        description="Create a new invoice or adjust your status filter."
+        actionLabel="Create Bill"
+        onAction={() => setViewMode('generate')}
+      />
+    ) : (
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+        {filteredInvoices.map((invoice) => {
+          const initial = (invoice.patient || 'P').charAt(0).toUpperCase();
+          return (
+            <div
+              key={invoice.id}
+              onClick={() => handleAction('View', invoice.id)}
+              className="oviaan-card p-3.5 sm:p-4 cursor-pointer hover:shadow-md transition-all flex flex-col justify-between gap-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-[#EDE7FF] text-[#5120C8] font-bold text-sm flex items-center justify-center shrink-0">
+                    {initial}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#1E1B4B] truncate">
+                      #{invoice.id}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {invoice.patient} • {invoice.date}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                  <span className="text-sm font-bold text-[#1E1B4B]">
+                    {formatCurrency(invoice.amount)}
+                  </span>
+                  <DoctorStatusBadge status={invoice.status || 'Pending'} />
+                </div>
+              </div>
+
+              {invoice.billType === 'DoctorVisit' && invoice.visitingDoctorDetails?.doctorName ? (
+                <div className="text-xs text-slate-600 bg-[#F7F5FF] rounded-xl px-3 py-2 flex items-center justify-between">
+                  <span className="truncate font-medium">Dr. {invoice.visitingDoctorDetails.doctorName}</span>
+                  <span className="font-semibold text-[#5120C8]">Paid: {formatCurrency(invoice.visitingDoctorDetails.paidToDoctor || invoice.amount || 0)}</span>
+                </div>
+              ) : (
+                invoice.doctor && (
+                  <div className="text-[11px] text-slate-500 px-1 truncate">
+                    Doctor: <span className="font-medium text-slate-700">{invoice.doctor}</span>
+                  </div>
+                )
+              )}
+
+              <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[#F1ECFF]" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => handleAction('View', invoice.id)}
+                  className="flex items-center justify-center gap-1 py-2 bg-[#EDE7FF] text-[#5120C8] hover:bg-[#E1D7FF] rounded-xl text-[11px] font-semibold cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAction('Print', invoice.id)}
+                  className="flex items-center justify-center gap-1 py-2 bg-[#F7F5FF] text-slate-700 hover:bg-[#EDE7FF] rounded-xl text-[11px] font-semibold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAction('WhatsApp', invoice.id)}
+                  className="flex items-center justify-center gap-1 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-xl text-[11px] font-semibold cursor-pointer"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  WA
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAction('Email', invoice.id)}
+                  className="flex items-center justify-center gap-1 py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-[11px] font-semibold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Email
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    )}
+
+    {/* Pagination Component */}
+    <Pagination
+      currentPage={currentPage}
+      totalPages={totalPages}
+      onPageChange={onPageChange}
+      totalItems={totalItems}
+      itemsPerPage={itemsPerPage}
+    />
+  </>
+));
+
 const InvoiceList = React.memo(({
   filteredInvoices,
   summaryMetrics,
@@ -1857,6 +2005,7 @@ const BillingDashboard = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [pagination, setPagination] = useState({ total: 0, totalPages: 0, limit: 15 });
   const [summary, setSummary] = useState({ totalPaid: 0, totalPending: 0, totalBilled: 0, averageInvoice: 0 });
+  const [todayCollection, setTodayCollection] = useState(0);
   const itemsPerPage = 15;
   const [error, setError] = useState(null);
   const [statusMessage, setStatusMessage] = useState('');
@@ -1866,6 +2015,8 @@ const BillingDashboard = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedInvoice, setSelectedInvoice] = useState(null); // State for modal
   const [printingInvoice, setPrintingInvoice] = useState(null); // State for single invoice printing
+  const [showDentalPatientPicker, setShowDentalPatientPicker] = useState(false);
+  const [selectedDentalPatient, setSelectedDentalPatient] = useState(null);
 
   // --- Session Sync ---
   // Ensure we have the latest organization data populated
@@ -1923,6 +2074,9 @@ const BillingDashboard = () => {
 
       setAppointments(appointmentData || []);
       setDoctors(doctorData?.doctors || (Array.isArray(doctorData) ? doctorData : []));
+      billingApi.getStats().then((st) => {
+        if (st && typeof st.todayRevenue === 'number') setTodayCollection(st.todayRevenue);
+      }).catch(() => {});
     } catch (error) {
       console.error('Error fetching billing dashboard data:', error);
       setError('Failed to load billing data. Please try again.');
@@ -2134,6 +2288,164 @@ const BillingDashboard = () => {
         }
       `}} />
 
+      <div className="md:hidden no-print">
+      <div className="min-h-screen oviaan-doctor-surface pb-24 sm:pb-8 no-print">
+        <DoctorScreenHeader
+          title="Billing"
+          subtitle="Invoices, payments & collections"
+          onMenu={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
+          rightSlot={
+            <button
+              type="button"
+              onClick={() => {
+                if (viewMode === 'generate') setViewMode('list');
+                else setShowDentalPatientPicker(true);
+              }}
+              className="px-3.5 py-2 oviaan-btn-primary text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              {viewMode === 'list' ? <><PlusCircle className="w-4 h-4" /> Create Bill</> : 'Back to Bills'}
+            </button>
+          }
+        />
+
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 space-y-4">
+          {/* Status Message Display */}
+          {statusMessage && (
+            <div className={`p-3 ${statusMessage.startsWith('Error') ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-[#EDE7FF] text-[#5120C8] border-[#DDD2FF]'} rounded-2xl border text-xs font-semibold`}>
+              {statusMessage}
+            </div>
+          )}
+
+          {viewMode === 'list' && (
+            <>
+              {/* Deep Purple Today's Collection Hero */}
+              <div className="oviaan-hero-purple rounded-3xl p-5 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                    <IndianRupee className="w-6 h-6 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-purple-100">Today's Collection</p>
+                    <p className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-0.5 truncate">
+                      {formatCurrency(todayCollection)}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right hidden sm:block">
+                  <p className="text-[11px] text-purple-100 uppercase tracking-wider">Avg Invoice</p>
+                  <p className="text-base font-bold text-white">{formatCurrency(summary.averageInvoice || 0)}</p>
+                </div>
+              </div>
+
+              {/* 2x2 Summary KPI Grid */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <DoctorStatTile
+                  icon={IndianRupee}
+                  label="Total Bills"
+                  value={pagination.total ?? invoices.length}
+                  tone="blue"
+                />
+                <DoctorStatTile
+                  icon={Clock}
+                  label="Pending"
+                  value={formatCurrency(summary.totalPending || 0)}
+                  tone="amber"
+                  onClick={() => setActiveFilter('Pending')}
+                />
+                <DoctorStatTile
+                  icon={CheckCircle}
+                  label="Paid"
+                  value={formatCurrency(summary.totalPaid || 0)}
+                  tone="green"
+                  onClick={() => setActiveFilter('Paid')}
+                />
+                <DoctorStatTile
+                  icon={Wallet}
+                  label="Average Bill"
+                  value={formatCurrency(summary.averageInvoice || 0)}
+                  tone="lavender"
+                  onClick={() => setActiveFilter('All')}
+                />
+              </div>
+
+              {/* Category Tabs */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+                {[
+                  { id: 'General', label: 'Consultation & OPD', icon: User },
+                  { id: 'Pharmacy', label: 'Pharmacy', icon: PlusCircle },
+                  { id: 'Dental', label: 'Dental', icon: FileText },
+                  { id: 'DoctorVisit', label: 'Dr Visit', icon: Stethoscope },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const active = billingTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setBillingTab(tab.id);
+                        setViewMode('list');
+                      }}
+                      className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#5120C8] text-white shadow-sm'
+                          : 'bg-white border border-[#E9E3FF] text-[#1E1B4B] hover:bg-[#EDE7FF]/60'
+                      }`}
+                    >
+                      <Icon size={14} />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+        {/* Main Card Container */}
+        <div className="space-y-4">
+          {viewMode === 'list' ? (
+            <MobileInvoiceList
+              filteredInvoices={paginatedInvoices}
+              summaryMetrics={summaryMetrics}
+              activeFilter={activeFilter}
+              setActiveFilter={setActiveFilter}
+              searchTerm={searchTerm}
+              setSearchTerm={setSearchTerm}
+              setViewMode={setViewMode}
+              handleAction={handleAction}
+              billingTab={billingTab}
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPageChange={fetchData}
+              totalItems={pagination.total}
+              itemsPerPage={itemsPerPage}
+            />
+          ) : (
+            <GenerateBillForm
+              onSave={handleSaveNewInvoice}
+              onCancel={() => setViewMode('list')}
+              setStatusMessage={setStatusMessage}
+              appointments={appointments}
+              doctors={doctors}
+              billType={billingTab}
+            />
+          )}
+        </div>
+
+        {viewMode === 'list' && (
+          <button
+            type="button"
+            onClick={() => setShowDentalPatientPicker(true)}
+            className="w-full py-3.5 oviaan-btn-primary text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+          >
+            <IndianRupee className="w-4 h-4" />
+            Create Bill
+          </button>
+        )}
+        </div>
+      </div>
+      </div>
+      <div className="hidden md:block no-print">
       <div className="min-h-screen bg-gray-100 p-2 sm:p-4 font-['Inter'] no-print">
 
         {/* Header and Title */}
@@ -2236,7 +2548,34 @@ const BillingDashboard = () => {
             />
           )}
         </div>
-
+      </div>
+      </div>
+        <PatientPickerModal
+          isOpen={showDentalPatientPicker}
+          onClose={() => setShowDentalPatientPicker(false)}
+          title="Select Patient for Bill"
+          subtitle="Creates a bill in the Dental Billing section"
+          onSelectPatient={(p) => {
+            setShowDentalPatientPicker(false);
+            setSelectedDentalPatient(p);
+          }}
+        />
+        {selectedDentalPatient && (
+          <DentalBillingCreatorModal
+            patientId={selectedDentalPatient._id || selectedDentalPatient.patientId}
+            patientData={selectedDentalPatient}
+            appointments={(Array.isArray(appointments) ? appointments : []).filter(
+              (a) => String(a.patientId?._id || a.patientId || '') === String(selectedDentalPatient._id || '')
+            )}
+            onClose={() => setSelectedDentalPatient(null)}
+            onComplete={() => {
+              setSelectedDentalPatient(null);
+              setBillingTab('Dental');
+              setViewMode('list');
+              fetchData(1, 'Dental');
+            }}
+          />
+        )}
         {/* Invoice Detail Modal */}
         {selectedInvoice && (
           <InvoiceDetailModal
@@ -2250,7 +2589,6 @@ const BillingDashboard = () => {
             onUpdateBill={handleUpdateBill}
           />
         )}
-      </div>
 
       {/* Dedicated Print Portal */}
       <div className="print-only bg-white text-black">

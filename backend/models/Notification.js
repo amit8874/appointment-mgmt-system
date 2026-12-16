@@ -57,6 +57,7 @@ const notificationSchema = new mongoose.Schema({
       'pharmacy',
       'doctor',
       'clinic_activity',
+      'community_question',
       'system',
       'subscription',
     ],

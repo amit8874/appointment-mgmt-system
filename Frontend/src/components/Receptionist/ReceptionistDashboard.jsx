@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { LayoutDashboard, Calendar, Users, FileText, BarChart3, Bell, User, LogOut, Stethoscope, Grid, ChevronRight, ChevronLeft } from 'lucide-react';
+import { LayoutDashboard, Calendar, Users, FileText, BarChart3, Bell, User, LogOut, Stethoscope, Grid, ChevronRight, ChevronLeft, MessageSquare } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import TopNav from './components/TopNav';
 import Notification from './components/Notification';
@@ -26,12 +26,12 @@ const ReceptionistLayout = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Redirect to patients list on mobile view to show patient data first
+  // Listen for sidebar toggle events from mobile DoctorScreenHeader
   useEffect(() => {
-    if (window.innerWidth < 768 && (location.pathname === '/receptionist' || location.pathname === '/receptionist/')) {
-      navigate('/receptionist/patients', { replace: true });
-    }
-  }, [location.pathname, navigate]);
+    const handleSidebarToggle = () => setSidebarOpen((prev) => !prev);
+    window.addEventListener('oviaan:toggle-sidebar', handleSidebarToggle);
+    return () => window.removeEventListener('oviaan:toggle-sidebar', handleSidebarToggle);
+  }, []);
 
   // Handle window resize to auto-hide sidebar on mobile
   useEffect(() => {
@@ -91,6 +91,7 @@ const ReceptionistLayout = () => {
     },
     { name: 'Patients', href: '/receptionist/patients', icon: Users },
     { name: 'Notes', href: '/receptionist/notes', icon: FileText },
+    { name: 'Community Q&A', href: '/receptionist/community', icon: MessageSquare },
 
     { name: 'Billing', href: '/receptionist/billing', icon: FileText },
     {
@@ -172,7 +173,8 @@ const ReceptionistLayout = () => {
 
       {/* Main content */}
       <div className={`flex-1 flex flex-col min-w-0 transition-all duration-300`}>
-        {/* Top navigation */}
+        {/* Top navigation (hidden on mobile for redesigned screens that render their own header) */}
+        <div className={`${['/receptionist', '/receptionist/', '/receptionist/patients', '/receptionist/track-appointments', '/receptionist/appointments', '/receptionist/new-appointment', '/receptionist/billing', '/receptionist/reports', '/receptionist/tele-emergency', '/receptionist/intelligence', '/receptionist/profile'].some((p) => location.pathname === p) ? 'hidden md:block' : ''}`}>
         <TopNav
           sidebarOpen={sidebarOpen}
           setSidebarOpen={setSidebarOpen}
@@ -181,12 +183,13 @@ const ReceptionistLayout = () => {
           onNotificationClick={markAsRead}
           onLogout={() => setIsLogoutModalOpen(true)}
         />
+        </div>
 
         {/* Main content area */}
-        <main className="flex-1 overflow-y-auto bg-gray-200 focus:outline-none relative">
+        <main className="flex-1 overflow-y-auto oviaan-doctor-surface md:bg-gray-200 focus:outline-none relative">
 
-          <div className="bg-gray-200 h-full">
-            <div className="w-full px-0">
+          <div className="oviaan-doctor-surface md:bg-gray-200 h-full">
+            <div className="w-full h-full px-0">
               <AnimatePresence mode="wait">
                 <PageTransition>
                   <Outlet context={{ limits: subscriptionLimits, doctorCount, limitsLoading }} />
@@ -224,7 +227,7 @@ const PageTransition = ({ children }) => {
         damping: 20,
         duration: 1.0
       }}
-      className="w-full"
+      className="w-full h-full"
     >
       {children}
     </motion.div>

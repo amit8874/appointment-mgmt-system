@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useLocation, useNavigate, Link } from "react-router-dom";
+import { useLocation, useNavigate, useParams, Link } from "react-router-dom";
 import { 
   Search, MapPin, Star, Clock, Heart, 
   Filter, ChevronDown, ChevronRight, Stethoscope, 
@@ -16,6 +16,13 @@ import { ChevronLeft, Loader2 } from "lucide-react";
 import { DoctorCardSkeleton, SlotSelectorSkeleton, ReviewSkeleton } from "../components/Shared/DoctorSkeletons";
 import Skeleton from "../components/Shared/Skeleton";
 import { getDoctorPhoto } from "../utils/doctorUtils";
+import {
+  getLocalKeywordSuggestions,
+  isNearMeQuery,
+  searchQueryToSlug,
+  slugToSearchQuery,
+  buildFindDoctorsSeo
+} from "../utils/doctorSearchKeywords";
 
 const SlotSelector = ({ doctorId, onSelect }) => {
   const [availabilitySummary, setAvailabilitySummary] = useState([]);
@@ -511,13 +518,15 @@ const FindDoctors = () => {
 
   const location = useLocation();
   const navigate = useNavigate();
+  const { seoSlug } = useParams();
   const queryParams = new URLSearchParams(location.search);
   
-  const initialQuery = queryParams.get("query") || "";
+  const initialQuery = queryParams.get("query") || (seoSlug ? slugToSearchQuery(seoSlug) : "");
   const initialSpeciality = queryParams.get("speciality") || "";
   const initialLocation = queryParams.get("location") || "";
+  const effectiveUrlQuery = initialQuery || initialSpeciality;
 
-  const [searchQuery, setSearchQuery] = useState(initialQuery || initialSpeciality);
+  const [searchQuery, setSearchQuery] = useState(effectiveUrlQuery);
   const [city, setCity] = useState(initialLocation);
 
   const [doctors, setDoctors] = useState([]);
@@ -536,6 +545,11 @@ const FindDoctors = () => {
   const [expandedDoctorId, setExpandedDoctorId] = useState(null);
   const [expandedContactId, setExpandedContactId] = useState(null);
 
+  // Keyword Search Autocomplete States
+  const [keywordSuggestions, setKeywordSuggestions] = useState([]);
+  const [showKeywordDropdown, setShowKeywordDropdown] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
+
   // Location Autocomplete States
   const [locationSuggestions, setLocationSuggestions] = useState([]);
   const [showLocationDropdown, setShowLocationDropdown] = useState(false);
@@ -545,15 +559,17 @@ const FindDoctors = () => {
   const [isStoriesModalOpen, setIsStoriesModalOpen] = useState(false);
   const [selectedDoctorForStories, setSelectedDoctorForStories] = useState(null);
 
-
+  // Keep search input and city synced when URL params or SEO slug change
+  useEffect(() => {
+    setSearchQuery(effectiveUrlQuery);
+    setCity(initialLocation);
+  }, [effectiveUrlQuery, initialLocation]);
 
   useEffect(() => {
-    // Only auto-detect location when user explicitly searches (has query or has manually set location)
-    const hasSearchQuery = initialQuery || initialSpeciality;
-    const hasManualLocation = queryParams.get('location') && queryParams.get('location') !== '';
-    
-    // Auto-detect only when user has searched for something or manually entered location
-    if (!initialLocation && hasSearchQuery && "geolocation" in navigator) {
+    const hasSearchQuery = Boolean(effectiveUrlQuery);
+    const shouldDetectNearMe = isNearMeQuery(effectiveUrlQuery);
+
+    if (!initialLocation && (hasSearchQuery || shouldDetectNearMe) && "geolocation" in navigator) {
       navigator.geolocation.getCurrentPosition(
         async (position) => {
           try {
@@ -567,7 +583,7 @@ const FindDoctors = () => {
               setCity(detectedCity);
               const params = new URLSearchParams(location.search);
               params.set("location", detectedCity);
-              navigate(`/find-doctors?${params.toString()}`, { replace: true });
+              navigate(`${location.pathname}?${params.toString()}`, { replace: true });
             }
           } catch (error) {
             console.error("Error fetching location:", error);
@@ -576,7 +592,78 @@ const FindDoctors = () => {
       );
     }
     fetchDoctors();
-  }, [location.search]);
+  }, [location.pathname, location.search]);
+
+  // Keyword suggestions (1,500+ local keyword bank + live DB suggestions)
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const localMatches = getLocalKeywordSuggestions(trimmed, city, 10);
+    setKeywordSuggestions(localMatches);
+    setHighlightedIdx(-1);
+
+    if (trimmed.length < 2) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.get(`/doctors/public/suggestions?q=${encodeURIComponent(trimmed)}`);
+        const merged = Array.from(new Set([...localMatches, ...(res.data || [])])).slice(0, 12);
+        setKeywordSuggestions(merged);
+      } catch (err) {
+        console.error("Error fetching keyword suggestions:", err);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, city]);
+
+  // Dynamic SEO title, meta tags, canonical link & JSON-LD structured data
+  useEffect(() => {
+    const { title, description, keywords, canonicalUrl, schema } = buildFindDoctorsSeo(
+      effectiveUrlQuery,
+      initialLocation,
+      filteredDoctors
+    );
+
+    document.title = title;
+
+    const upsertMeta = (selector, attrName, attrValue, content) => {
+      let tag = document.head.querySelector(selector);
+      if (!tag) {
+        tag = document.createElement("meta");
+        tag.setAttribute(attrName, attrValue);
+        document.head.appendChild(tag);
+      }
+      tag.setAttribute("content", content);
+    };
+
+    upsertMeta('meta[name="description"]', "name", "description", description);
+    upsertMeta('meta[name="keywords"]', "name", "keywords", keywords);
+    upsertMeta('meta[property="og:title"]', "property", "og:title", title);
+    upsertMeta('meta[property="og:description"]', "property", "og:description", description);
+    upsertMeta('meta[property="og:url"]', "property", "og:url", canonicalUrl);
+
+    let canonical = document.head.querySelector('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement("link");
+      canonical.setAttribute("rel", "canonical");
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute("href", canonicalUrl);
+
+    let jsonLd = document.getElementById("find-doctors-jsonld");
+    if (!jsonLd) {
+      jsonLd = document.createElement("script");
+      jsonLd.id = "find-doctors-jsonld";
+      jsonLd.type = "application/ld+json";
+      document.head.appendChild(jsonLd);
+    }
+    jsonLd.textContent = JSON.stringify(schema);
+
+    return () => {
+      const scriptEl = document.getElementById("find-doctors-jsonld");
+      if (scriptEl) scriptEl.remove();
+    };
+  }, [effectiveUrlQuery, initialLocation, filteredDoctors]);
 
   // Handle Location Autocomplete
   useEffect(() => {
@@ -618,10 +705,13 @@ const FindDoctors = () => {
       if (showLocationDropdown && !e.target.closest('.location-container')) {
         setShowLocationDropdown(false);
       }
+      if (showKeywordDropdown && !e.target.closest('.keyword-search-container')) {
+        setShowKeywordDropdown(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [activeDropdown, showLocationDropdown]);
+  }, [activeDropdown, showLocationDropdown, showKeywordDropdown]);
 
   const fetchDoctors = async () => {
     try {
@@ -669,11 +759,19 @@ const FindDoctors = () => {
     setFilteredDoctors(result);
   }, [filters, doctors]);
 
-  const handleSearch = () => {
+  const handleSearch = (overrideQuery) => {
+    const chosen = (typeof overrideQuery === "string" ? overrideQuery : searchQuery).trim();
+    if (typeof overrideQuery === "string") {
+      setSearchQuery(overrideQuery);
+    }
+    setShowKeywordDropdown(false);
+
     const params = new URLSearchParams();
-    if (searchQuery) params.append("query", searchQuery);
     if (city) params.append("location", city);
-    navigate(`/find-doctors?${params.toString()}`);
+
+    const slug = chosen ? searchQueryToSlug(chosen) : "";
+    const qs = params.toString();
+    navigate(slug ? `/find-doctors/${slug}${qs ? `?${qs}` : ""}` : `/find-doctors${qs ? `?${qs}` : ""}`);
   };
 
 
@@ -756,7 +854,7 @@ const FindDoctors = () => {
                               setCity(detected);
                               const params = new URLSearchParams(location.search);
                               params.set("location", detected);
-                              navigate(`/find-doctors?${params.toString()}`);
+                              navigate(`${location.pathname}?${params.toString()}`);
                             }
                           });
                         }
@@ -787,7 +885,7 @@ const FindDoctors = () => {
                             setShowLocationDropdown(false);
                             const params = new URLSearchParams(location.search);
                             params.set("location", suggestion.city);
-                            navigate(`/find-doctors?${params.toString()}`);
+                            navigate(`${location.pathname}?${params.toString()}`);
                           }}
                           className="w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex flex-col gap-0.5"
                         >
@@ -803,16 +901,84 @@ const FindDoctors = () => {
                   </div>
                 )}
             </div>
-            <div className="flex-[2] w-full flex items-center px-4 py-2">
-                <Search size={16} className="text-slate-400 mr-2" />
+            <div className="flex-[2] w-full flex items-center px-4 py-2 relative keyword-search-container">
+                <Search size={16} className="text-slate-400 mr-2 shrink-0" />
                 <input 
                     type="text" 
                     className="w-full bg-transparent outline-none text-slate-700 font-medium placeholder:text-slate-400"
-                    placeholder="Search doctors, clinics, hospitals, etc."
+                    placeholder="Search doctors, specialists (e.g. Best Dentist near me), clinics..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyPress={(e) => e.key === 'Enter' && handleSearch()}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setShowKeywordDropdown(true);
+                    }}
+                    onFocus={() => setShowKeywordDropdown(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setShowKeywordDropdown(true);
+                        setHighlightedIdx(prev => (prev + 1) % Math.max(keywordSuggestions.length, 1));
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setHighlightedIdx(prev => (prev <= 0 ? keywordSuggestions.length - 1 : prev - 1));
+                      } else if (e.key === 'Enter') {
+                        if (showKeywordDropdown && highlightedIdx >= 0 && keywordSuggestions[highlightedIdx]) {
+                          handleSearch(keywordSuggestions[highlightedIdx]);
+                        } else {
+                          handleSearch();
+                        }
+                      } else if (e.key === 'Escape') {
+                        setShowKeywordDropdown(false);
+                      }
+                    }}
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setShowKeywordDropdown(true);
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-600 transition-colors shrink-0 mr-1"
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSearch()}
+                  className="ml-1 px-4 py-1.5 bg-[#14bef0] hover:bg-[#10a8d6] text-white text-xs font-bold rounded-lg transition-colors shrink-0"
+                >
+                  Search
+                </button>
+
+                {/* Keyword & Doctor Autocomplete Dropdown */}
+                {showKeywordDropdown && keywordSuggestions.length > 0 && (
+                  <div className="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl shadow-2xl border border-slate-100 py-2 z-[120] max-h-80 overflow-y-auto">
+                    <div className="px-4 py-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400 border-b border-slate-50">
+                      {searchQuery.trim() ? "Matching Searches & Specialists" : "Popular Searches"}
+                    </div>
+                    {keywordSuggestions.map((kw, idx) => (
+                      <button
+                        key={`${kw}-${idx}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSearch(kw);
+                        }}
+                        className={`w-full text-left px-4 py-2.5 text-sm font-semibold flex items-center gap-3 transition-colors border-b border-slate-50 last:border-0 ${
+                          highlightedIdx === idx
+                            ? "bg-blue-50 text-[#28328c]"
+                            : "text-slate-700 hover:bg-slate-50 hover:text-[#28328c]"
+                        }`}
+                      >
+                        <Search size={14} className="text-slate-400 shrink-0" />
+                        <span>{kw}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
             </div>
 
         </div>
@@ -859,7 +1025,9 @@ const FindDoctors = () => {
         <div className="flex-1 min-w-0">
           <div className="mb-8 border-b border-slate-100 pb-4">
             <h1 className="text-xl font-bold text-slate-900 mb-2">
-              {loading ? "Searching..." : `${filteredDoctors.length} doctors available in ${initialLocation || "your location"}`}
+              {loading
+                ? "Searching..."
+                : `${effectiveUrlQuery ? `${effectiveUrlQuery} — ` : ""}${filteredDoctors.length} doctors available in ${initialLocation || "your location"}`}
               {filters.gender !== "Any" && <span className="text-[#14bef0] ml-2">({filters.gender})</span>}
             </h1>
             <div className="flex items-center text-sm text-slate-500 font-medium">
