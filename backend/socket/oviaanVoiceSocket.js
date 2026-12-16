@@ -63,6 +63,7 @@ export const registerOviaanVoiceSocket = (io) => {
   voiceNs.on('connection', (socket) => {
     let liveController = null;
     let isStarting = false;
+    let startCancelled = false;
     let meterInterval = null;
     let lastMeterTickAt = 0;
 
@@ -90,21 +91,23 @@ export const registerOviaanVoiceSocket = (io) => {
       }
     };
 
-    const cleanupSession = () => {
+    const cleanupSession = ({ closeController = true } = {}) => {
+      startCancelled = true;
       if (meterInterval) {
         clearInterval(meterInterval);
         meterInterval = null;
       }
       flushRemainingSeconds();
-      if (liveController) {
+      if (closeController && liveController) {
         liveController.close();
-        liveController = null;
       }
+      liveController = null;
     };
 
     socket.on('oviaan:start', async ({ skipGreet = false } = {}) => {
       if (liveController || isStarting) return;
       isStarting = true;
+      startCancelled = false;
       emitToClient('oviaan:status', { state: 'connecting' });
 
       try {
@@ -112,6 +115,7 @@ export const registerOviaanVoiceSocket = (io) => {
           socket.data.organizationId,
           socket.data.user?.role
         );
+        if (startCancelled || !socket.connected) return;
         emitToClient('oviaan:ai_status', aiStatus);
 
         if (!aiStatus.eligible) {
@@ -127,14 +131,22 @@ export const registerOviaanVoiceSocket = (io) => {
           return;
         }
 
-        liveController = await createOviaanLiveSession({
+        const createdSession = await createOviaanLiveSession({
           user: socket.data.user,
           organizationId: socket.data.organizationId,
           clinicName: socket.data.clinicName,
           emitToClient,
           io,
           aiStatus,
+          onSessionClosed: () => cleanupSession({ closeController: false }),
         });
+
+        if (startCancelled || !socket.connected) {
+          createdSession?.close();
+          return;
+        }
+
+        liveController = createdSession;
 
         lastMeterTickAt = Date.now();
         meterInterval = setInterval(async () => {

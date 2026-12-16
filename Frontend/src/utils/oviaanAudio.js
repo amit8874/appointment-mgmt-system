@@ -172,6 +172,7 @@ export class OviaanAudioEngine {
   async enqueuePcm24k(base64Chunk, onPlayingChange) {
     if (!base64Chunk) return;
     const ctx = await this.ensureOutputContext();
+    if (ctx.state !== 'running') return;
     const int16 = base64ToInt16(base64Chunk);
     if (!int16.length) return;
 

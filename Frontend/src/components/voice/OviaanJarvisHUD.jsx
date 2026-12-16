@@ -504,6 +504,14 @@ export default function OviaanJarvisHUD() {
       }
       await audioRef.current.ensureOutputContext();
 
+      if (socketRef.current) {
+        try {
+          socketRef.current.removeAllListeners?.();
+          socketRef.current.disconnect();
+        } catch (e) {}
+        socketRef.current = null;
+      }
+
       const token = sessionStorage.getItem('token') || localStorage.getItem('token');
       const socketUrl = `${getSocketUrl()}/oviaan-voice`;
 
@@ -513,16 +521,20 @@ export default function OviaanJarvisHUD() {
           organizationId: user?.organizationId?._id || user?.organizationId || undefined,
         },
         transports: ['websocket', 'polling'],
+        reconnection: false,
       });
       socketRef.current = socket;
 
-      socket.on('connect', () => {
+      socket.once('connect', () => {
         socket.emit('oviaan:start', { skipGreet: false });
       });
 
       socket.on('connect_error', (err) => {
         setErrorMsg(err.message || 'Voice connection failed');
         setSessionState('error');
+        if (socketRef.current === socket) {
+          socketRef.current = null;
+        }
         toast.error(err.message || 'Could not connect to Oviaan Voice');
       });
 
@@ -556,11 +568,31 @@ export default function OviaanJarvisHUD() {
         } else if (state === 'closed' || state === 'standby') {
           cancelTurnOffAndReactivate();
           setSessionState('standby');
+          setIsSpeaking(false);
+          setMicLevel(0);
+          setActiveTool(null);
           audioRef.current?.stopMic();
+          audioRef.current?.clearPlaybackQueue(setIsSpeaking);
+          if (socketRef.current === socket) {
+            try {
+              socket.disconnect();
+            } catch (e) {}
+            socketRef.current = null;
+          }
         } else if (state === 'error') {
           cancelTurnOffAndReactivate();
           setSessionState('error');
+          setIsSpeaking(false);
+          setMicLevel(0);
+          setActiveTool(null);
           audioRef.current?.stopMic();
+          audioRef.current?.clearPlaybackQueue(setIsSpeaking);
+          if (socketRef.current === socket) {
+            try {
+              socket.disconnect();
+            } catch (e) {}
+            socketRef.current = null;
+          }
         }
       });
 

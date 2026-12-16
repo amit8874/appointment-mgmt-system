@@ -104,13 +104,31 @@ const syncKeyHealth = (keys) => {
 export const isGeminiFailoverError = (errOrReason) => {
   if (!errOrReason) return false;
   const code = Number(errOrReason?.status || errOrReason?.code || 0);
-  if ([401, 402, 403, 429, 1008, 1013].includes(code)) return true;
 
   const text = String(
     errOrReason?.message ||
     errOrReason?.reason ||
     (typeof errOrReason === 'string' ? errOrReason : '')
   ).toLowerCase();
+
+  // Normal lifecycle / client-side closes (e.g. Gemini Live's 120s idle timeout sends WS 1008
+  // with "Session closed due to client inactivity.") must NEVER mark an API key as failed.
+  const nonFailoverReasons = [
+    'inactivity',
+    'client inactivity',
+    'session closed due to client',
+    'idle',
+    'normal closure',
+    'invalid_argument',
+    'invalid argument',
+    'malformed',
+    'unsupported',
+    'not_found',
+    'not found',
+  ];
+  if (nonFailoverReasons.some((reason) => text.includes(reason))) {
+    return false;
+  }
 
   const keywords = [
     'resource_exhausted',
@@ -127,15 +145,27 @@ export const isGeminiFailoverError = (errOrReason) => {
     'api key not valid',
     'api_key_invalid',
     'invalid api key',
+    'key expired',
+    'api key expired',
+    'revoked',
     'permission_denied',
     'permission denied',
+    'unauthorized',
+    'unauthenticated',
+    'forbidden',
     'suspended',
     'exhausted',
     'limit reached',
     '429',
   ];
 
-  return keywords.some((kw) => text.includes(kw));
+  if (keywords.some((kw) => text.includes(kw))) return true;
+
+  if ([401, 402, 403, 429, 1013].includes(code)) return true;
+
+  // WebSocket 1008 (POLICY_VIOLATION) is used by Gemini Live for both key/policy errors and
+  // non-key closes; only fail over on 1008 if it matched a failover keyword above.
+  return false;
 };
 
 /**

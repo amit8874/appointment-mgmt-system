@@ -121,7 +121,15 @@ STRICT CLINICAL SAFETY WORKFLOW (DRAFT -> READ-BACK -> CONFIRM -> SAVE):
 /**
  * Opens and manages a bidirectional Gemini Live API session for a connected doctor/staff socket.
  */
-export const createOviaanLiveSession = async ({ user, organizationId, clinicName, emitToClient, io = null, aiStatus = null }) => {
+export const createOviaanLiveSession = async ({
+  user,
+  organizationId,
+  clinicName,
+  emitToClient,
+  io = null,
+  aiStatus = null,
+  onSessionClosed = null,
+}) => {
   const capabilityTier = aiStatus?.capabilityTier || 'ai_basic';
   const allowedDeclarations = filterDeclarationsForTier(oviaanToolDeclarations, capabilityTier);
   const initialCandidates = getOrderedGeminiCandidateKeys();
@@ -267,25 +275,36 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
             try { localSession?.close(); } catch {}
             try {
               const nextConnected = await connectWithFailover(new Set([key]), { isResume: true });
+              if (sessionState.manuallyClosed || sessionState.closed) {
+                try { nextConnected?.close(); } catch {}
+                sessionState.reconnecting = false;
+                return;
+              }
               session = nextConnected;
               sessionState.reconnecting = false;
               return;
             } catch (failoverErr) {
               sessionState.reconnecting = false;
+              if (sessionState.manuallyClosed) return;
               sessionState.closed = true;
-              emitToClient('oviaan:error', {
-                message: failoverErr?.message || 'All Gemini API keys exhausted',
-              });
+              const failMsg = failoverErr?.message || 'All Gemini API keys exhausted';
+              emitToClient('oviaan:error', { message: failMsg });
               emitToClient('oviaan:status', {
                 state: 'closed',
-                reason: failoverErr?.message || 'All Gemini API keys exhausted',
+                reason: failMsg,
               });
+              onSessionClosed?.(failMsg);
               return;
             }
           }
         }
 
+        const closeReason = reasonText || 'Session closed';
+        console.log(
+          `[OviaanVoice] ${label} session ${kind} (code=${errOrEvent?.code ?? 'n/a'}): ${closeReason}`
+        );
         sessionState.closed = true;
+        session = null;
         if (kind === 'error') {
           emitToClient('oviaan:error', {
             message: reasonText || 'Oviaan voice connection error',
@@ -293,8 +312,9 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
         }
         emitToClient('oviaan:status', {
           state: 'closed',
-          reason: reasonText || 'Session closed',
+          reason: closeReason,
         });
+        onSessionClosed?.(closeReason);
       };
 
       ai.live
@@ -438,12 +458,22 @@ export const createOviaanLiveSession = async ({ user, organizationId, clinicName
 
     let lastError = null;
     for (const candidate of candidates) {
+      if (sessionState.manuallyClosed || sessionState.closed) {
+        throw new Error('Session closed');
+      }
       try {
         console.log(`[OviaanVoice] Connecting Gemini Live (${model}) using ${candidate.label}...`);
         const connectedSession = await connectWithCandidate(candidate, { isResume });
+        if (sessionState.manuallyClosed || sessionState.closed) {
+          try { connectedSession?.close(); } catch {}
+          throw new Error('Session closed');
+        }
         console.log(`[OviaanVoice] Connected successfully using ${candidate.label}`);
         return connectedSession;
       } catch (err) {
+        if (sessionState.manuallyClosed || sessionState.closed) {
+          throw err;
+        }
         lastError = err;
         const msg = err?.reason || err?.message || String(err);
         console.warn(`[OviaanVoice] ${candidate.label} failed: ${msg}`);
