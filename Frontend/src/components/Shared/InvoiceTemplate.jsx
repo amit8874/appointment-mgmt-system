@@ -187,15 +187,16 @@ const InvoiceTemplate = ({ invoiceData = {}, clinicInfo = {}, template = null })
         .replace(/[^a-z0-9]/g, '');
     const fallbackWebsite = `www.${cleanClinicName}.in`;
 
+    const resolvedAddress = String(formatAddress(clinicInfo.address || clinicInfo.clinicAddress || clinicInfo.location));
     const info = {
         ...clinicInfo,
         name: parsedClinic.name,
         subtitle: parsedClinic.subtitle,
-        address: String(formatAddress(clinicInfo.address || clinicInfo.clinicAddress || clinicInfo.location)),
+        address: resolvedAddress,
         phone: String(clinicInfo.phone || clinicInfo.mobile || clinicInfo.contact || ''),
         email: String(clinicInfo.email || clinicInfo.clinicEmail || clinicInfo.contactEmail || ''),
         logo: clinicInfo.branding?.logo || clinicInfo.logo || clinicInfo.clinicLogo || null,
-        website: clinicInfo.website || clinicInfo.branding?.website || (info?.address ? '' : fallbackWebsite)
+        website: clinicInfo.website || clinicInfo.branding?.website || (resolvedAddress ? '' : fallbackWebsite)
     };
 
     const formatCurrency = (amount) => {
