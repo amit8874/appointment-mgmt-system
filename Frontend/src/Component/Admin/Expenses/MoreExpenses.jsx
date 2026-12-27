@@ -12,9 +12,11 @@ import {
   exportOtherExpensesExcel,
   downloadExpensePdfResponse
 } from '../../../utils/expenseExport';
+import DateInput from '../../../components/common/DateInput';
 import RecordVault from './RecordVault';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
 import MoreExpensesDashboard from './MoreExpensesDashboard';
+import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const MoreExpenses = () => {
   // Page toggle: 'list' (existing More Expenses view) or 'dashboard' (dedicated More Expenses Dashboard)
@@ -47,7 +49,7 @@ const MoreExpenses = () => {
     expenseName: '',
     category: 'Other',
     vendor: '',
-    purchaseDate: new Date().toISOString().split('T')[0],
+    purchaseDate: getLocalTodayYMD(),
     invoiceNumber: '',
     quantity: 1,
     unitPrice: 0,
@@ -184,7 +186,7 @@ const MoreExpenses = () => {
         expenseName: '',
         category: 'Other',
         vendor: '',
-        purchaseDate: new Date().toISOString().split('T')[0],
+        purchaseDate: getLocalTodayYMD(),
         invoiceNumber: '',
         quantity: 1,
         unitPrice: 0,
@@ -201,7 +203,7 @@ const MoreExpenses = () => {
         expenseName: expense.expenseName || '',
         category: expense.category || 'Other',
         vendor: expense.vendor || '',
-        purchaseDate: expense.purchaseDate ? new Date(expense.purchaseDate).toISOString().split('T')[0] : '',
+        purchaseDate: expense.purchaseDate ? formatDateToYMD(expense.purchaseDate) : '',
         invoiceNumber: expense.invoiceNumber || '',
         quantity: expense.quantity || 1,
         unitPrice: expense.unitPrice || 0,
@@ -480,15 +482,13 @@ const MoreExpenses = () => {
 
           {filterType === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customStartDate}
                 onChange={(e) => setCustomStartDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
               />
               <span className="text-xs text-slate-400">to</span>
-              <input
-                type="date"
+              <DateInput
                 value={customEndDate}
                 onChange={(e) => setCustomEndDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
@@ -769,8 +769,7 @@ const MoreExpenses = () => {
                   {/* Expense Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Expense Date *</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="purchaseDate"
                       value={formData.purchaseDate}
                       onChange={handleInputChange}

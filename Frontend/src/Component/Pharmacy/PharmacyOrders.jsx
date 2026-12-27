@@ -198,7 +198,7 @@ const PharmacyOrders = () => {
                                     </td>
                                     <td className="px-5 py-3">
                                         <span className="text-xs font-bold text-slate-500">
-                                            {new Date(order.createdAt).toLocaleDateString([], { day: 'numeric', month: 'short' })} • {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                            {new Date(order.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} • {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                         </span>
                                     </td>
                                     <td className="px-5 py-3 text-right">
@@ -295,7 +295,7 @@ const PharmacyOrders = () => {
                                     </td>
                                     <td className="px-5 py-3">
                                         <span className="text-xs font-bold text-slate-500">
-                                            {new Date(pres.createdAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}
+                                            {new Date(pres.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}
                                         </span>
                                     </td>
                                     <td className="px-5 py-3 text-right">

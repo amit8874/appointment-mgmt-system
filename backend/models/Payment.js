@@ -37,6 +37,14 @@ const paymentSchema = new mongoose.Schema({
     enum: ['created', 'paid', 'failed'],
     default: 'created',
   },
+  paymentType: {
+    type: String,
+    enum: ['subscription', 'ai_addon', 'ai_topup', 'whatsapp_credits'],
+    default: 'subscription',
+  },
+  paidAt: {
+    type: Date,
+  },
   paymentGateway: {
     type: String,
     default: 'razorpay',
@@ -57,6 +65,6 @@ const paymentSchema = new mongoose.Schema({
 });
 
 paymentSchema.index({ organizationId: 1 });
-paymentSchema.index({ razorpayOrderId: 1 });
+paymentSchema.index({ razorpayOrderId: 1 }, { unique: true });
 
 export default mongoose.model('Payment', paymentSchema);

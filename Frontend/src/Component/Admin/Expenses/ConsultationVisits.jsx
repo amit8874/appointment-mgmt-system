@@ -33,6 +33,7 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { consultationVisitApi } from '../../../services/api';
+import DateInput from '../../../components/common/DateInput';
 
 const MONTHS = [
   { value: 1, label: 'January', short: 'Jan' },
@@ -1152,8 +1153,7 @@ const ConsultationVisits = () => {
                   <label className="block text-xs font-bold uppercase text-gray-600 dark:text-gray-300 mb-1">
                     Visit Date *
                   </label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={formData.visitDate}
                     onChange={(e) => setFormData({ ...formData, visitDate: e.target.value })}

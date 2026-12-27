@@ -1,10 +1,8 @@
 import Organization from '../models/Organization.js';
 import Subscription from '../models/Subscription.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
 
-export const getISTDateYMD = () => {
-  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
-  return ist.toISOString().split('T')[0];
-};
+export const getISTDateYMD = getIstDateYMD;
 
 export const OVIAAN_AI_PLANS = {
   trial: {
@@ -470,27 +468,51 @@ export const consumeOviaanVoiceSeconds = async (organizationId, secondsDelta, us
     return getOviaanAiStatusForOrg(organizationId, userRole);
   }
 
-  const org = await Organization.findById(organizationId);
-  if (!org) return { eligible: false, reasonCode: 'ORG_NOT_FOUND', remainingSeconds: 0 };
+  const maxAttempts = 5;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const org = await Organization.findById(organizationId);
+    if (!org) return { eligible: false, reasonCode: 'ORG_NOT_FOUND', remainingSeconds: 0 };
 
-  await syncDailyAndMonthlyResets(org);
+    await syncDailyAndMonthlyResets(org);
 
-  const curAvail = Math.max(0, Number(org.oviaanAi?.totalSecondsAvailable) || 0);
-  const curTopup = Math.max(0, Number(org.oviaanAi?.purchasedTopupSeconds) || 0);
-  const deducted = Math.min(curAvail, delta);
+    const curAvail = Math.max(0, Number(org.oviaanAi?.totalSecondsAvailable) || 0);
+    const curTopup = Math.max(0, Number(org.oviaanAi?.purchasedTopupSeconds) || 0);
+    const usedBefore = Math.max(0, Number(org.oviaanAi?.usedSecondsThisMonth) || 0);
+    const monthlyIncluded = Math.max(0, Number(org.oviaanAi?.monthlyIncludedSeconds) || 0);
+    const deducted = Math.min(curAvail, delta);
 
-  org.oviaanAi.totalSecondsAvailable = Math.max(0, curAvail - deducted);
-  org.oviaanAi.usedSecondsThisMonth = (Number(org.oviaanAi.usedSecondsThisMonth) || 0) + deducted;
-  org.oviaanAi.usedSecondsToday = (Number(org.oviaanAi.usedSecondsToday) || 0) + deducted;
+    if (deducted <= 0) {
+      return getOviaanAiStatusForOrg(organizationId, userRole);
+    }
 
-  // Consume monthly included seconds first; deduct topup overflow if monthly pool depleted
-  const monthlyIncluded = Number(org.oviaanAi.monthlyIncludedSeconds) || 0;
-  if (org.oviaanAi.usedSecondsThisMonth > monthlyIncluded && curTopup > 0) {
-    const overflow = Math.min(curTopup, deducted);
-    org.oviaanAi.purchasedTopupSeconds = Math.max(0, curTopup - overflow);
+    // Consume monthly included seconds first; deduct ONLY exact new overflow from topup pool
+    const prevOverflow = Math.max(0, usedBefore - monthlyIncluded);
+    const newOverflow = Math.max(0, usedBefore + deducted - monthlyIncluded);
+    const deltaOverflow = Math.max(0, Math.min(curTopup, newOverflow - prevOverflow));
+
+    const updated = await Organization.findOneAndUpdate(
+      {
+        _id: organizationId,
+        'oviaanAi.totalSecondsAvailable': { $gte: deducted },
+        'oviaanAi.usedSecondsThisMonth': usedBefore,
+        'oviaanAi.purchasedTopupSeconds': curTopup,
+      },
+      {
+        $inc: {
+          'oviaanAi.totalSecondsAvailable': -deducted,
+          'oviaanAi.usedSecondsThisMonth': deducted,
+          'oviaanAi.usedSecondsToday': deducted,
+          ...(deltaOverflow > 0 ? { 'oviaanAi.purchasedTopupSeconds': -deltaOverflow } : {}),
+        },
+      },
+      { new: true }
+    );
+
+    if (updated) {
+      return getOviaanAiStatusForOrg(organizationId, userRole);
+    }
   }
 
-  await org.save();
   return getOviaanAiStatusForOrg(organizationId, userRole);
 };
 

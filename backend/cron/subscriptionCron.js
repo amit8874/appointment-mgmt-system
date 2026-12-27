@@ -3,6 +3,10 @@ import { checkSubscriptionExpiry, checkTrialExpiry, checkUsageLimits } from '../
 import Organization from '../models/Organization.js';
 import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
 
+let isExpiryJobRunning = false;
+let isUsageJobRunning = false;
+let isWaResetJobRunning = false;
+
 /**
  * Setup cron jobs for subscription management
  * Run daily at midnight
@@ -10,19 +14,42 @@ import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
 export const setupSubscriptionCron = () => {
   // Check subscription and trial expiry daily at midnight
   cron.schedule('0 0 * * *', async () => {
-    console.log('Running subscription expiry check...');
-    await checkSubscriptionExpiry();
-    await checkTrialExpiry();
+    if (isExpiryJobRunning) {
+      console.warn('[Cron] Skipping subscription expiry check: previous run still active');
+      return;
+    }
+    isExpiryJobRunning = true;
+    try {
+      console.log('Running subscription expiry check...');
+      await checkSubscriptionExpiry();
+      await checkTrialExpiry();
+    } finally {
+      isExpiryJobRunning = false;
+    }
   });
 
   // Check usage limits daily at 6 AM
   cron.schedule('0 6 * * *', async () => {
-    console.log('Running usage limits check...');
-    await checkUsageLimits();
+    if (isUsageJobRunning) {
+      console.warn('[Cron] Skipping usage limits check: previous run still active');
+      return;
+    }
+    isUsageJobRunning = true;
+    try {
+      console.log('Running usage limits check...');
+      await checkUsageLimits();
+    } finally {
+      isUsageJobRunning = false;
+    }
   });
   
   // Check for monthly WhatsApp credit resets daily at 3 AM
   cron.schedule('0 3 * * *', async () => {
+    if (isWaResetJobRunning) {
+      console.warn('[Cron] Skipping monthly WhatsApp credit reset check: previous run still active');
+      return;
+    }
+    isWaResetJobRunning = true;
     console.log('Running monthly WhatsApp credit reset check...');
     try {
       const now = new Date();
@@ -42,7 +69,11 @@ export const setupSubscriptionCron = () => {
       console.log(`Found ${orgsToReset.length} organizations needing WhatsApp credit reset.`);
       
       for (const org of orgsToReset) {
-        const planName = org.subscriptionId?.planName || 'Active Plan';
+        const planName =
+          org.subscriptionId?.planName ||
+          org.subscriptionId?.plan ||
+          org.planType ||
+          'Active Plan';
         await applyPlanWhatsappCredits({
           orgId: org._id,
           planName: planName,
@@ -52,6 +83,8 @@ export const setupSubscriptionCron = () => {
       }
     } catch (error) {
       console.error('WhatsApp credit reset cron error:', error);
+    } finally {
+      isWaResetJobRunning = false;
     }
   });
 

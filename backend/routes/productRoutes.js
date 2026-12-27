@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
 import {
   getProducts,
@@ -13,6 +13,7 @@ const router = express.Router();
 
 router.use(authenticateToken);
 router.use(requireTenant);
+router.use(requireAdminOrReceptionistOrDoctor);
 
 // Product CRUD
 router.get('/', getProducts);

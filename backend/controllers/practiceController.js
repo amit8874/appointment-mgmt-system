@@ -1,4 +1,5 @@
 import Practice from '../models/Practice.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 export const getPractices = async (req, res) => {
   try {
@@ -18,8 +19,8 @@ export const createPractice = async (req, res) => {
 
     // Check for existing practice in this city (case-insensitive)
     const existing = await Practice.findOne({
-      name: { $regex: new RegExp(`^${name}$`, 'i') },
-      city: { $regex: new RegExp(`^${city}$`, 'i') }
+      name: { $regex: new RegExp(`^${escapeRegex(String(name).trim())}$`, 'i') },
+      city: { $regex: new RegExp(`^${escapeRegex(String(city).trim())}$`, 'i') }
     });
 
     if (existing) {

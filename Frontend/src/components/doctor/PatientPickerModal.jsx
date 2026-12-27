@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Search, ChevronRight, Users, Loader2 } from 'lucide-react';
 import api from '../../services/api';
+import OviaanSourceBadge from '../common/OviaanSourceBadge';
 
 /**
  * Reusable Patient Picker modal for Doctor Home Quick Actions and Billing Create Bill.
@@ -141,7 +142,10 @@ const PatientPickerModal = ({
                       {fullName.charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-[#1E1B4B] truncate">{fullName}</div>
+                      <div className="text-sm font-bold text-[#1E1B4B] truncate flex items-center gap-1.5">
+                        <OviaanSourceBadge record={p} size="xs" />
+                        <span className="truncate">{fullName}</span>
+                      </div>
                       <div className="text-[11px] text-slate-500 truncate">
                         P. ID: {p.patientId || 'N/A'} {phone ? `• ${phone}` : ''}
                       </div>

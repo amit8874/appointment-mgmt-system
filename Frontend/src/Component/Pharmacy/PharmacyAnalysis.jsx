@@ -168,7 +168,7 @@ const PharmacyAnalysis = () => {
                                     tick={{ fontSize: 10, fontWeight: 700, fill: '#94a3b8' }}
                                     tickFormatter={(str) => {
                                         const date = new Date(str);
-                                        return date.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+                                        return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
                                     }}
                                 />
                                 <YAxis 

@@ -1,4 +1,5 @@
 import ComplaintMaster from '../models/ComplaintMaster.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 /**
  * Get all master complaints (Global + Organization-specific).
@@ -33,7 +34,7 @@ export const addMasterComplaint = async (req, res) => {
 
     const normalizedName = name.trim();
     const existing = await ComplaintMaster.findOne({
-      name: { $regex: new RegExp(`^${normalizedName}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegex(normalizedName)}$`, 'i') },
       $or: [
         { organizationId: null },
         { organizationId: req.tenantId }

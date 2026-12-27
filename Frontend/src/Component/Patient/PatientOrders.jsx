@@ -222,7 +222,7 @@ const PatientOrders = () => {
 
                                             <div>
                                                 <h3 className="font-black text-slate-900 uppercase text-xs tracking-widest">Prescription Request</h3>
-                                                <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase">ID: {order._id.slice(-8)} • {new Date(order.createdAt).toLocaleDateString()}</p>
+                                                <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase">ID: {order._id.slice(-8)} • {new Date(order.createdAt).toLocaleDateString('en-GB')}</p>
                                             </div>
                                         </div>
                                         <StatusBadge status={order.status} />
@@ -402,7 +402,7 @@ const PatientOrders = () => {
                                             </div>
                                             <div>
                                                 <h3 className="font-black text-slate-900 uppercase text-xs tracking-widest">Medicine Order</h3>
-                                                <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase">Order: {order._id.slice(-8)} • {new Date(order.createdAt).toLocaleDateString()}</p>
+                                                <p className="text-[10px] font-bold text-slate-400 mt-1 uppercase">Order: {order._id.slice(-8)} • {new Date(order.createdAt).toLocaleDateString('en-GB')}</p>
                                             </div>
                                         </div>
                                         <StatusBadge status={order.status} />

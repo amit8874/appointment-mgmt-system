@@ -19,7 +19,7 @@ import Skeleton from '../components/Shared/Skeleton';
 import { useAuth } from '../context/AuthContext';
 import { getPaymentPrefillDetails, validatePaymentDetails } from '../utils/paymentUtils';
 import PricingComparisonTables from '../components/common/PricingComparisonTables';
-import toast from 'react-hot-toast';
+import { toast } from 'react-toastify';
 
 const ChoosePlan = () => {
   const navigate = useNavigate();
@@ -102,7 +102,7 @@ const ChoosePlan = () => {
       const validationError = validatePaymentDetails(prefillDetails);
       
       if (validationError) {
-        toast.error(validationError, { duration: 5000 });
+        toast.error(validationError, { autoClose: 5000 });
         setProcessing(false);
         return;
       }
@@ -136,7 +136,7 @@ const ChoosePlan = () => {
         order_id: response.order.id,
         handler: async function (rzpResponse) {
           try {
-            toast.loading('Verifying payment...', { id: 'payment-verify' });
+            const verifyToastId = toast.loading('Verifying payment...', { toastId: 'payment-verify' });
             
             // 5. Verify Payment with Backend
             const verifyRes = await subscriptionApi.verifyPayment({
@@ -148,15 +148,15 @@ const ChoosePlan = () => {
             });
 
             if (verifyRes.success) {
-              toast.success('Subscription activated successfully!', { id: 'payment-verify' });
+              toast.update(verifyToastId, { render: 'Subscription activated successfully!', type: 'success', isLoading: false, autoClose: 3000 });
               // Redirect to dashboard or success page
               setTimeout(() => navigate('/organization-dashboard', { state: { paymentSuccess: true } }), 2000);
             } else {
-              toast.error(verifyRes.message || 'Payment verification failed', { id: 'payment-verify' });
+              toast.update(verifyToastId, { render: verifyRes.message || 'Payment verification failed', type: 'error', isLoading: false, autoClose: 4000 });
             }
           } catch (err) {
             console.error('Verification error:', err);
-            toast.error('An error occurred during verification', { id: 'payment-verify' });
+            toast.update('payment-verify', { render: 'An error occurred during verification', type: 'error', isLoading: false, autoClose: 4000 });
           } finally {
             setProcessing(false);
           }
@@ -557,6 +557,9 @@ const PlanCard = ({ planKey, plan, billingCycle, isSelected, onSelect }) => {
         <FeatureItem text={`${plan.features.receptionists === -1 ? 'Unlimited' : plan.features.receptionists} Staff Members`} />
         <FeatureItem text={`${plan.features.appointmentsPerMonth === -1 ? 'Unlimited' : plan.features.appointmentsPerMonth.toLocaleString()} Appointments/mo`} />
         <FeatureItem text={`${plan.features.patients === -1 ? 'Unlimited' : plan.features.patients.toLocaleString()} Patients`} />
+        {plan.features?.storageGB !== undefined && (
+          <FeatureItem text={`${plan.features.storageGB === -1 ? 'Unlimited' : `${plan.features.storageGB} GB`} Cloud Storage`} />
+        )}
         {(plan.features?.aiFeatures || plan.aiFeatures) && (
           <FeatureItem text={plan.features?.aiFeatures || plan.aiFeatures} highlighted />
         )}

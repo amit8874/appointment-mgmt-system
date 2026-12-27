@@ -14,6 +14,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import SuperAdminSidebar from './SuperAdminSidebar.jsx';
 import { TableSkeleton } from '../../components/Shared/DashboardSkeletons';
+import DateInput from '../../components/common/DateInput';
 
 const AuditLogsPage = () => {
   const [logs, setLogs] = useState([]);
@@ -80,15 +81,13 @@ const AuditLogsPage = () => {
             </div>
             
             <div className="flex items-center gap-3">
-              <input 
-                type="date"
+              <DateInput 
                 className="px-4 py-3 bg-gray-50 border border-transparent rounded-2xl focus:bg-white transition-all outline-none text-sm"
                 value={filters.startDate}
                 onChange={(e) => setFilters({ ...filters, startDate: e.target.value })}
               />
               <ArrowRight size={16} className="text-gray-300" />
-              <input 
-                type="date"
+              <DateInput 
                 className="px-4 py-3 bg-gray-50 border border-transparent rounded-2xl focus:bg-white transition-all outline-none text-sm"
                 value={filters.endDate}
                 onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
@@ -164,7 +163,7 @@ const AuditLogsPage = () => {
                           </td>
                           <td className="px-6 py-5 text-right">
                             <p className="text-sm font-bold text-gray-900 leading-none">
-                              {new Date(log.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                              {new Date(log.createdAt).toLocaleDateString('en-GB')}
                             </p>
                             <p className="text-[10px] font-medium text-gray-400 mt-1 uppercase tracking-tighter">
                               {new Date(log.createdAt).toLocaleTimeString()} • {log.ipAddress}

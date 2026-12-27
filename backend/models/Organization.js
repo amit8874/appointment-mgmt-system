@@ -78,6 +78,32 @@ const organizationSchema = new mongoose.Schema({
       default: ''
     },
   },
+  themePreference: {
+    colorMode: { type: String, enum: ['light', 'dark', 'system'], default: 'light' },
+    presetId: { type: String, trim: true, default: 'oviaan' },
+    themeName: { type: String, trim: true, default: 'Oviaan' },
+    accentColor: { type: String, trim: true, default: '#5B1DB1' },
+    isCustom: { type: Boolean, default: false },
+  },
+  calendarStatuses: [
+    {
+      key: { type: String, required: true, trim: true },
+      label: { type: String, required: true, trim: true },
+      color: { type: String, default: '#1A73E8', trim: true },
+      baseStatus: {
+        type: String,
+        enum: ['pending', 'confirmed', 'cancelled', 'completed', 'in-progress', 'missed', 'arrived', 'waiting', 'with-doctor', 'checkout'],
+        default: 'confirmed',
+      },
+      queueGroup: {
+        type: String,
+        enum: ['scheduled', 'waiting', 'engaged', 'done'],
+        default: 'scheduled',
+      },
+      isSystem: { type: Boolean, default: false },
+      order: { type: Number, default: 0 },
+    }
+  ],
   // New clinic fields
   clinicType: {
     type: String,
@@ -136,12 +162,32 @@ const organizationSchema = new mongoose.Schema({
       end: { type: String, default: '17:00' },
     },
     services: [String], // Available services
+    // Disabled by default: only clinic admins can opt in to automatic 8:30 AM patient reminders
+    morningAppointmentReminderEnabled: {
+      type: Boolean,
+      default: false,
+    },
   },
   // Organization owner/admin
   ownerId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
     required: true,
+  },
+  // 1-way Google Calendar integration (managed only by organization owner/admin)
+  googleCalendar: {
+    connected: { type: Boolean, default: false },
+    googleEmail: { type: String, default: '' },
+    calendarId: { type: String, default: 'primary' },
+    accessToken: { type: String, select: false },
+    refreshToken: { type: String, select: false },
+    tokenExpiry: { type: Date },
+    syncEnabled: { type: Boolean, default: true },
+    connectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    connectedAt: { type: Date },
+    lastSyncedAt: { type: Date },
+    lastSyncCount: { type: Number, default: 0 },
+    lastSyncError: { type: String, default: '' },
   },
   // Parent organization reference for multi-branch clinics
   parentOrganizationId: {
@@ -377,7 +423,81 @@ const organizationSchema = new mongoose.Schema({
   footerSubText: {
     type: String,
     default: ''
-  }
+  },
+  practiceLocations: [
+    {
+      type: {
+        type: String,
+        enum: ['physical', 'phone', 'google_meet', 'zoom', 'doxy', 'teams', 'other_video', 'oviaan_video'],
+        default: 'physical',
+      },
+      displayName: {
+        type: String,
+        required: true,
+        trim: true,
+      },
+      subtitle: {
+        type: String,
+        default: '',
+        trim: true,
+      },
+      address: {
+        type: String,
+        default: '',
+        trim: true,
+      },
+      phone: {
+        type: String,
+        default: '',
+        trim: true,
+      },
+      link: {
+        type: String,
+        default: '',
+        trim: true,
+      },
+      isDefault: {
+        type: Boolean,
+        default: false,
+      },
+      createdAt: {
+        type: Date,
+        default: Date.now,
+      },
+    },
+  ],
+  onboardingProgress: {
+    locations: {
+      status: { type: String, enum: ['pending', 'completed', 'skipped'], default: 'pending' },
+      updatedAt: Date,
+    },
+    services: {
+      status: { type: String, enum: ['pending', 'completed', 'skipped'], default: 'pending' },
+      updatedAt: Date,
+    },
+    team: {
+      status: { type: String, enum: ['pending', 'completed', 'skipped'], default: 'pending' },
+      updatedAt: Date,
+    },
+    patients: {
+      status: { type: String, enum: ['pending', 'completed', 'skipped'], default: 'pending' },
+      updatedAt: Date,
+    },
+  },
+  teamSettings: {
+    inviteToken: { type: String, default: '', trim: true },
+    inviteLinkActive: { type: Boolean, default: true },
+    defaultPermissions: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    serviceAccessMode: { type: String, enum: ['all', 'specific'], default: 'all' },
+    allowedServices: { type: [String], default: [] },
+    invitedEmails: [
+      {
+        email: { type: String, trim: true, lowercase: true },
+        invitedAt: { type: Date, default: Date.now },
+        invitedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      },
+    ],
+  },
 });
 
 // Generate slug from name

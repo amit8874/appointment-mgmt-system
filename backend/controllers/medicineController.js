@@ -1,13 +1,7 @@
 import Medicine from '../models/Medicine.js';
 import DiagnosisMaster from '../models/DiagnosisMaster.js';
-import Groq from 'groq-sdk';
-import dotenv from 'dotenv';
-
-dotenv.config();
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "gsk_dummy",
-});
+import { escapeRegex } from '../utils/securityHelpers.js';
+import { createGroqChatCompletion } from '../utils/groqHelper.js';
 
 // GET /api/medicines/master
 export const getMedicineMaster = async (req, res) => {
@@ -40,7 +34,7 @@ export const searchMedicines = async (req, res) => {
         .sort({ isCommon: -1, usageCount: -1, name: 1 })
         .limit(50);
     } else {
-      const regex = new RegExp(q.trim(), 'i');
+      const regex = new RegExp(escapeRegex(q.trim()), 'i');
       query = Medicine.find({
         ...tenantFilter,
         $or: [
@@ -69,7 +63,7 @@ export const addMedicineMaster = async (req, res) => {
   try {
     const { name, strength, form } = req.body;
     const existing = await Medicine.findOne({ 
-      name: { $regex: new RegExp(`^${name}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegex(String(name || '').trim())}$`, 'i') },
       strength,
       form,
       $or: [{ organizationId: null }, { organizationId: req.tenantId }]
@@ -368,7 +362,7 @@ export const saveMedicineNames = async (names) => {
     if (!Array.isArray(names)) return;
     
     for (const name of names) {
-      const exists = await Medicine.findOne({ name: { $regex: new RegExp(`^${name}$`, 'i') } });
+      const exists = await Medicine.findOne({ name: { $regex: new RegExp(`^${escapeRegex(String(name || '').trim())}$`, 'i') } });
       if (!exists) {
         await Medicine.create({ 
           name, 
@@ -391,7 +385,7 @@ export const getMedicineRecommendations = async (req, res) => {
     // 1. Check if diagnosis exists in Database and has recommended medicines
     if (diagnosis) {
       const dbDiagnosis = await DiagnosisMaster.findOne({ 
-        name: { $regex: new RegExp(`^${diagnosis}$`, 'i') } 
+        name: { $regex: new RegExp(`^${escapeRegex(String(diagnosis).trim())}$`, 'i') } 
       });
       
       if (dbDiagnosis && dbDiagnosis.recommendedMedicines && dbDiagnosis.recommendedMedicines.length > 0) {
@@ -418,7 +412,7 @@ export const getMedicineRecommendations = async (req, res) => {
       { role: "system", content: prompt }
     ];
     
-    const response = await groq.chat.completions.create({
+    const response = await createGroqChatCompletion({
       model: "llama-3.1-8b-instant",
       messages: apiMessages,
       max_tokens: 1500,

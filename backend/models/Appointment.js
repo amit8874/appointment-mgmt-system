@@ -105,6 +105,15 @@ const appointmentSchema = new mongoose.Schema({
     enum: ['pending', 'confirmed', 'cancelled', 'completed', 'in-progress', 'missed', 'arrived', 'waiting', 'with-doctor', 'checkout'],
     default: 'pending',
   },
+  calendarStatusKey: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isStarred: {
+    type: Boolean,
+    default: false,
+  },
   visitType: {
     type: String,
     enum: ["APPOINTMENT", "WALK_IN"],
@@ -127,6 +136,27 @@ const appointmentSchema = new mongoose.Schema({
   isRescheduled: {
     type: Boolean,
     default: false,
+  },
+  bookingSource: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isOviaanBooked: {
+    type: Boolean,
+    default: false,
+  },
+  isForSelf: {
+    type: Boolean,
+    default: true,
+  },
+  googleEventId: {
+    type: String,
+    default: null,
+  },
+  googleCalendarId: {
+    type: String,
+    default: null,
   },
   createdAt: {
     type: Date,

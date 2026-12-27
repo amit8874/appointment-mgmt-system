@@ -24,10 +24,10 @@ const SecurityPrivacyTab = ({
     const diffInMins = Math.floor(diffInMs / (1000 * 60));
     
     if (diffInMins < 5) return 'Active Now';
-    if (diffInMins < 60) return `\${diffInMins} minutes ago`;
+    if (diffInMins < 60) return `${diffInMins} minutes ago`;
     const diffInHours = Math.floor(diffInMins / 60);
-    if (diffInHours < 24) return `\${diffInHours} hours ago`;
-    return date.toLocaleDateString();
+    if (diffInHours < 24) return `${diffInHours} hours ago`;
+    return date.toLocaleDateString('en-GB');
   };
 
   return (

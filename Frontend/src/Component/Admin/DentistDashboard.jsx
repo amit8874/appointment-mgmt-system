@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { dentistApi } from '../../services/api';
 import { 
   Stethoscope, 
@@ -13,27 +13,30 @@ import {
   CalendarCheck,
   ChevronRight
 } from 'lucide-react';
+import OviaanSourceBadge from '../../components/common/OviaanSourceBadge';
 
 const DentistDashboard = ({ setActiveTab }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    const fetchDashboardData = async () => {
-      try {
-        setLoading(true);
-        const result = await dentistApi.getDashboard();
-        setData(result);
-      } catch (err) {
-        console.error('Error fetching dentist dashboard:', err);
-        setError('Failed to load Dentist Dashboard data.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchDashboardData();
+  const fetchDashboardData = useCallback(async () => {
+    try {
+      setError(null);
+      setLoading(true);
+      const result = await dentistApi.getDashboard();
+      setData(result);
+    } catch (err) {
+      console.error('Error fetching dentist dashboard:', err);
+      setError('Failed to load Dentist Dashboard data.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchDashboardData();
+  }, [fetchDashboardData]);
 
   if (loading) {
     return (
@@ -49,7 +52,7 @@ const DentistDashboard = ({ setActiveTab }) => {
         <ShieldAlert className="w-10 h-10 mx-auto mb-3" />
         <p className="font-semibold text-base">{error}</p>
         <button 
-          onClick={() => window.location.reload()} 
+          onClick={fetchDashboardData} 
           className="mt-3 px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition-all text-xs"
         >
           Retry
@@ -119,7 +122,7 @@ const DentistDashboard = ({ setActiveTab }) => {
           </p>
         </div>
         <button
-          onClick={() => setActiveTab('Patients')}
+          onClick={() => setActiveTab?.('Patients')}
           className="inline-flex items-center justify-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold transition-all active:scale-95 text-xs shadow-sm"
         >
           <PlusSquare className="w-4 h-4 mr-1.5" />
@@ -223,7 +226,10 @@ const DentistDashboard = ({ setActiveTab }) => {
                   {data.todayAppointments.map((appt) => (
                     <tr key={appt._id} className="hover:bg-slate-50/50 dark:hover:bg-gray-700/10 transition-colors">
                       <td className="py-3">
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{appt.patientId?.name || 'Walk-in Patient'}</p>
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                          <OviaanSourceBadge record={appt.patientId || appt} size="xs" />
+                          <span>{appt.patientId?.name || 'Walk-in Patient'}</span>
+                        </p>
                         <p className="text-[10px] text-slate-400">{appt.patientId?.mobile || appt.patientPhone || 'N/A'}</p>
                       </td>
                       <td className="py-3 text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -245,7 +251,7 @@ const DentistDashboard = ({ setActiveTab }) => {
                         <button 
                           onClick={() => {
                             if (appt.patientId) {
-                              setActiveTab('Patients');
+                              setActiveTab?.('Patients');
                               // Allow page jump to patient profile
                               setTimeout(() => {
                                 const btn = document.querySelector(`[data-patient-id="${appt.patientId._id || appt.patientId}"]`);
@@ -289,8 +295,9 @@ const DentistDashboard = ({ setActiveTab }) => {
                 >
                   <div className="flex justify-between items-start">
                     <div>
-                      <h4 className="font-bold text-slate-800 dark:text-slate-200 text-xs">
-                        {item.patientId?.name || 'Walk-in Patient'}
+                      <h4 className="font-bold text-slate-800 dark:text-slate-200 text-xs inline-flex items-center gap-1.5">
+                        <OviaanSourceBadge record={item.patientId || item} size="xs" />
+                        <span>{item.patientId?.name || 'Walk-in Patient'}</span>
                       </h4>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         Tooth {item.toothNumber} • {item.procedure}
@@ -311,7 +318,7 @@ const DentistDashboard = ({ setActiveTab }) => {
                     <button
                       onClick={() => {
                         if (item.patientId) {
-                          setActiveTab('Patients');
+                          setActiveTab?.('Patients');
                         }
                       }}
                       className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 transition-colors"

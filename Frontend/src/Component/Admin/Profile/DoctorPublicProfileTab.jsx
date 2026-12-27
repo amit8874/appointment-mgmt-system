@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Stethoscope, Award, GraduationCap, Briefcase, IndianRupee, FileText, Image as ImageIcon, Trash2, Plus, Loader2, AlertCircle, Info, X } from 'lucide-react';
-import { commonApi } from '../../../services/api';
+import { commonApi, getServerUrl } from '../../../services/api';
 
 const getImageUrl = (path) => {
   if (!path) return null;
   if (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://')) return path;
-  const baseUrl = import.meta.env.VITE_API_URL || '';
-  const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+  const serverUrl = getServerUrl();
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   return `${serverUrl}${cleanPath}`;
 };

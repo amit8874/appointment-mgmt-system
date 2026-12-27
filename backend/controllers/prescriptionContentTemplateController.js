@@ -1,5 +1,6 @@
 import PrescriptionContentTemplate from '../models/PrescriptionContentTemplate.js';
 import mongoose from 'mongoose';
+import { moveToTrash } from '../utils/trashHelper.js';
 
 // Create a new template or overwrite an existing one with the same name for that doctor
 export const createTemplate = async (req, res) => {
@@ -136,6 +137,17 @@ export const deleteTemplate = async (req, res) => {
     }
 
     await PrescriptionContentTemplate.findByIdAndDelete(id);
+
+    await moveToTrash({
+      req,
+      organizationId: template.organizationId || req.tenantId || req.user?.organizationId,
+      category: 'Templates & Settings',
+      itemType: 'Rx Content Template',
+      title: template.templateName || 'Prescription Content Template',
+      location: 'Prescription Templates',
+      modelName: 'PrescriptionContentTemplate',
+      doc: template,
+    });
 
     res.status(200).json({ 
       success: true, 

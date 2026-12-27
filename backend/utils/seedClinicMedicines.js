@@ -92,11 +92,6 @@ export const seedClinicMedicinesAndProducts = async () => {
                 { $set: { price: item.price, description: `Pack: ${item.packSize}`, category: item.category } }
               ).catch(() => {});
             }
-          } else if (existingProd.price !== item.price) {
-            await Product.updateOne(
-              { _id: existingProd._id },
-              { $set: { price: item.price, description: `Pack: ${item.packSize}`, category: item.category } }
-            );
           }
 
           // 2. Ensure Medicine catalog item exists (check globally by name first to avoid E11000 duplicate key error)
@@ -127,20 +122,6 @@ export const seedClinicMedicinesAndProducts = async () => {
               // If caught by duplicate key, fetch the existing record
               med = await Medicine.findOne({ name: item.name });
             }
-          } else {
-            // Update metadata if needed
-            await Medicine.updateOne(
-              { _id: med._id },
-              {
-                $set: {
-                  category: item.category,
-                  type: item.type,
-                  packSize: item.packSize,
-                  description: `Price: ₹${item.price} | Pack: ${item.packSize}`,
-                  status: 'Active'
-                }
-              }
-            ).catch(() => {});
           }
 
           if (!med) continue;
@@ -172,33 +153,9 @@ export const seedClinicMedicinesAndProducts = async () => {
                 initialStock: 100,
                 status: 'Active'
               });
-            } catch (bErr) {
-              await MedicineBatch.updateOne(
-                { organizationId: org._id, medicineId: med._id },
-                {
-                  $set: {
-                    mrp: item.price,
-                    sellingPrice: item.price,
-                    purchasePrice: parseFloat((item.price * 0.7).toFixed(2)),
-                    status: 'Active',
-                    expiryDate: new Date('2028-12-31T23:59:59.000Z')
-                  }
-                }
-              ).catch(() => {});
+            } catch {
+              // Ignore concurrent insert duplicate errors; preserve existing clinic batches
             }
-          } else if (existingBatch.sellingPrice !== item.price || existingBatch.status !== 'Active') {
-            await MedicineBatch.updateOne(
-              { _id: existingBatch._id },
-              {
-                $set: {
-                  mrp: item.price,
-                  sellingPrice: item.price,
-                  purchasePrice: parseFloat((item.price * 0.7).toFixed(2)),
-                  status: 'Active',
-                  expiryDate: new Date('2028-12-31T23:59:59.000Z')
-                }
-              }
-            );
           }
         } catch (itemErr) {
           console.warn(`[AUTO-SEED] Note on item ${item.name} for org ${org.name}:`, itemErr.message);

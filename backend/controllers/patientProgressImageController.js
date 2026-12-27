@@ -2,6 +2,7 @@ import PatientProgressImage from '../models/PatientProgressImage.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
 import { getSignedDownloadUrl } from '../services/s3Service.js';
 import mongoose from 'mongoose';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
 
 // Helper to resolve patient ID (supporting both MongoDB ObjectId and custom sequential display patientId)
 const resolvePatientId = async (patientId, organizationId) => {
@@ -30,7 +31,7 @@ export const uploadProgressImage = async (req, res) => {
       appointmentId 
     } = req.body;
 
-    const organizationId = req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     const uploadedBy = req.user.id;
     const uploadedByRole = req.user.role;
 
@@ -99,7 +100,7 @@ export const uploadProgressImage = async (req, res) => {
 export const getPatientProgressImages = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const organizationId = req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const resolvedPatientId = await resolvePatientId(patientId, organizationId);
     if (!resolvedPatientId) {
@@ -149,7 +150,7 @@ export const getPatientProgressImages = async (req, res) => {
 export const getProgressImageSignedUrl = async (req, res) => {
   try {
     const { imageId } = req.params;
-    const organizationId = req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const image = await PatientProgressImage.findOne({
       _id: imageId,
@@ -179,7 +180,7 @@ export const getProgressImageSignedUrl = async (req, res) => {
 export const updateProgressImage = async (req, res) => {
   try {
     const { imageId } = req.params;
-    const organizationId = req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     const updateData = req.body;
 
     // Filter allowed fields
@@ -226,7 +227,7 @@ export const updateProgressImage = async (req, res) => {
 export const deleteProgressImage = async (req, res) => {
   try {
     const { imageId } = req.params;
-    const organizationId = req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const image = await PatientProgressImage.findOneAndUpdate(
       { _id: imageId, organizationId, isDeleted: false },
@@ -237,6 +238,20 @@ export const deleteProgressImage = async (req, res) => {
     if (!image) {
       return res.status(404).json({ message: 'Progress image not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: image.organizationId || organizationId,
+      category: 'Notes & Documents',
+      itemType: 'Progress Image',
+      title: image.title || image.category || 'Progress Image',
+      subtitle: formatShortDate(image.capturedAt || image.createdAt),
+      patientId: image.patientId || null,
+      location: 'Progress Gallery',
+      modelName: 'PatientProgressImage',
+      doc: image,
+      isSoftDeleted: true,
+    });
 
     res.status(200).json({ message: 'Progress image deleted successfully' });
   } catch (error) {

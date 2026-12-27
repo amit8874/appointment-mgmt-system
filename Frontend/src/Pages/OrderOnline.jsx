@@ -352,10 +352,10 @@ const OrderOnline = () => {
 
         try {
             console.log("Starting prescription upload...");
-            // 1. Upload Image
+            // 1. Upload Image via dedicated public pharmacy prescription endpoint
             const formData = new FormData();
             formData.append('image', file);
-            const uploadRes = await commonApi.uploadImage(formData);
+            const uploadRes = await pharmacyApi.uploadPrescription(formData);
             console.log("Upload result:", uploadRes);
             const imageUrl = uploadRes.imageUrl;
 
@@ -410,8 +410,11 @@ const OrderOnline = () => {
 
             if (response.success && response.order) {
                 setBroadcastedOrderId(response.order._id);
-                // Persist for session so cart count survives refresh
+                // Persist for session so cart count and tracking authorization survive refresh
                 sessionStorage.setItem('guestOrderId', response.order._id);
+                if (response.trackingToken) {
+                    sessionStorage.setItem('guestOrderToken', response.trackingToken);
+                }
             }
             setBroadcastStatus('success');
             

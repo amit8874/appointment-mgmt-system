@@ -3,11 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, X, Phone, User, Calendar, Clock, CheckCircle, AlertCircle, ChevronDown } from 'lucide-react';
 import { followUpReminderApi } from '../../services/api';
 import { toast } from 'react-toastify';
+import DateInput from '../common/DateInput';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 const DueReminderPopup = ({ reminder, onClose, onActionSuccess }) => {
   const [showReschedule, setShowReschedule] = useState(false);
   const [rescheduleData, setRescheduleData] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalTodayYMD(),
     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
   });
   const [isProcessing, setIsProcessing] = useState(false);
@@ -122,8 +124,7 @@ const DueReminderPopup = ({ reminder, onClose, onActionSuccess }) => {
           ) : (
             <form onSubmit={handleRescheduleSubmit} className="space-y-3 pt-2 border-t">
               <div className="grid grid-cols-2 gap-2">
-                <input 
-                  type="date"
+                <DateInput 
                   value={rescheduleData.date}
                   onChange={(e) => setRescheduleData({...rescheduleData, date: e.target.value})}
                   className="w-full px-2 py-1.5 border rounded text-xs text-black"

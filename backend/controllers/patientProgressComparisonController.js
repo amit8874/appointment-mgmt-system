@@ -3,16 +3,20 @@ import Organization from '../models/Organization.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
 import { getSignedDownloadUrl } from '../services/s3Service.js';
 import mongoose from 'mongoose';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { escapeHtml, isSafePublicUrl, validateSafeImageOrPdfBuffer } from '../utils/securityHelpers.js';
 import puppeteer from 'puppeteer';
 import axios from 'axios';
 
-// Helper to resolve patient ID (supporting both MongoDB ObjectId and custom sequential display patientId)
+// Helper to resolve patient ID (supporting both MongoDB ObjectId and custom sequential display patientId, strictly tenant-scoped)
 const resolvePatientId = async (patientId, organizationId) => {
-  if (mongoose.Types.ObjectId.isValid(patientId)) {
-    return patientId;
-  }
+  if (!patientId || !organizationId) return null;
   const Patient = mongoose.model('Patient');
-  const patient = await Patient.findOne({ patientId, organizationId });
+  if (mongoose.Types.ObjectId.isValid(patientId)) {
+    const patient = await Patient.findOne({ _id: patientId, organizationId }).select('_id').lean();
+    return patient ? patient._id : null;
+  }
+  const patient = await Patient.findOne({ patientId, organizationId }).select('_id').lean();
   return patient ? patient._id : null;
 };
 
@@ -36,7 +40,7 @@ export const createComparison = async (req, res) => {
       appointmentId 
     } = req.body;
 
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     const uploadedBy = req.user.id;
     const uploadedByRole = req.user.role;
 
@@ -159,7 +163,7 @@ export const createComparison = async (req, res) => {
 export const getPatientComparisons = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const resolvedPatientId = await resolvePatientId(patientId, organizationId);
     if (!resolvedPatientId) {
@@ -216,7 +220,7 @@ export const getPatientComparisons = async (req, res) => {
 export const getComparisonDetail = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const comp = await PatientProgressComparison.findOne({
       _id: comparisonId,
@@ -237,9 +241,9 @@ export const getComparisonDetail = async (req, res) => {
       expiresInSeconds: 3600
     });
 
-    // Get patient for doctor name fallback
+    // Get patient for doctor name fallback (tenant-scoped)
     const Patient = mongoose.model('Patient');
-    const patient = await Patient.findById(comp.patientId);
+    const patient = await Patient.findOne({ _id: comp.patientId, organizationId }).lean();
     const patientAssignedDoctor = patient?.assignedDoctor || 'Attending Physician';
 
     res.status(200).json({
@@ -260,7 +264,7 @@ export const getComparisonDetail = async (req, res) => {
 export const getComparisonSignedUrls = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const comp = await PatientProgressComparison.findOne({
       _id: comparisonId,
@@ -297,7 +301,7 @@ export const getComparisonSignedUrls = async (req, res) => {
 export const updateComparison = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     const updateData = req.body;
 
     const allowedFields = [
@@ -346,7 +350,7 @@ export const updateComparison = async (req, res) => {
 export const replaceComparisonImages = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     const { patientId } = req.body; // Needed for S3 path
 
     if (!req.files || (!req.files.beforeImage && !req.files.afterImage)) {
@@ -399,8 +403,8 @@ export const replaceComparisonImages = async (req, res) => {
       updateFields.afterImageFileSize = afterUploadResult.fileSize;
     }
 
-    const updatedComp = await PatientProgressComparison.findByIdAndUpdate(
-      comparisonId,
+    const updatedComp = await PatientProgressComparison.findOneAndUpdate(
+      { _id: comparisonId, organizationId, isDeleted: false },
       { $set: updateFields },
       { new: true }
     );
@@ -421,7 +425,7 @@ export const replaceComparisonImages = async (req, res) => {
 export const deleteComparison = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
     const comp = await PatientProgressComparison.findOneAndUpdate(
       { _id: comparisonId, organizationId, isDeleted: false },
@@ -432,6 +436,20 @@ export const deleteComparison = async (req, res) => {
     if (!comp) {
       return res.status(404).json({ message: 'Comparison case not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: comp.organizationId || organizationId,
+      category: 'Notes & Documents',
+      itemType: 'Progress Comparison',
+      title: comp.title || comp.treatmentName || 'Progress Comparison',
+      subtitle: formatShortDate(comp.createdAt),
+      patientId: comp.patientId || null,
+      location: 'Progress Comparisons',
+      modelName: 'PatientProgressComparison',
+      doc: comp,
+      isSoftDeleted: true,
+    });
 
     res.status(200).json({ message: 'Comparison deleted successfully' });
   } catch (error) {
@@ -446,15 +464,19 @@ export const deleteComparison = async (req, res) => {
 export const generateComparisonPdf = async (req, res) => {
   try {
     const { comparisonId } = req.params;
-    const organizationId = req.user.organizationId?._id || req.user.organizationId;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
 
-    const comp = await PatientProgressComparison.findById(comparisonId);
+    const comp = await PatientProgressComparison.findOne({
+      _id: comparisonId,
+      organizationId,
+      isDeleted: false,
+    });
     if (!comp) return res.status(404).json({ message: 'Comparison not found' });
 
-    // Fetch patient and organization info
+    // Fetch patient and organization info (tenant-scoped)
     const Patient = mongoose.model('Patient');
     const [patient, org] = await Promise.all([
-      Patient.findById(comp.patientId),
+      Patient.findOne({ _id: comp.patientId, organizationId }).lean(),
       Organization.findById(organizationId)
     ]);
 
@@ -464,14 +486,30 @@ export const generateComparisonPdf = async (req, res) => {
       getSignedDownloadUrl({ key: comp.afterImageS3Key, expiresInSeconds: 600 })
     ]);
 
-    // Helper to get image as base64
+    // Helper to get image as base64 safely (blocks SSRF & non-raster/SVG payloads)
     const getBase64Image = async (url) => {
       try {
-        const response = await axios.get(url, { responseType: 'arraybuffer' });
+        if (!url) return null;
+        if (String(url).startsWith('data:image/')) {
+          return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(String(url)) ? url : null;
+        }
+        if (!isSafePublicUrl(url)) {
+          console.warn('[PatientProgressComparisonController] Blocked unsafe image URL');
+          return null;
+        }
+        const response = await axios.get(url, {
+          responseType: 'arraybuffer',
+          timeout: 5000,
+          maxRedirects: 2,
+          maxContentLength: 10 * 1024 * 1024,
+        });
         const buffer = Buffer.from(response.data, 'binary');
-        let mimeType = response.headers['content-type'] || 'image/png';
-        if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
-        return `data:${mimeType};base64,${buffer.toString('base64')}`;
+        const declaredMime = response.headers['content-type'] || '';
+        const check = validateSafeImageOrPdfBuffer(buffer, declaredMime);
+        if (!check.valid || check.detectedMime === 'application/pdf') {
+          return null;
+        }
+        return `data:${check.detectedMime};base64,${buffer.toString('base64')}`;
       } catch (err) {
         console.error('Base64 error:', err.message);
         return null;
@@ -497,6 +535,21 @@ export const generateComparisonPdf = async (req, res) => {
       org?.address?.state,
       org?.address?.zipCode || org?.address?.zip
     ].filter(Boolean).join(', ') || 'Address Not Provided';
+
+    const safePatientName = escapeHtml(
+      formatPatientName(patient?.fullName || `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim())
+    );
+    const safeClinicName = escapeHtml(org?.name || 'Clinic Name');
+    const safeClinicAddress = escapeHtml(clinicAddress);
+    const safeClinicEmail = escapeHtml(org?.email || '');
+    const safeClinicPhone = escapeHtml(org?.phone || '');
+    const safeTitle = escapeHtml(comp.title || '');
+    const safeDoctorName = escapeHtml(comp.doctorName || patient?.assignedDoctor || 'Staff Physician');
+    const safeBeforeNote = escapeHtml(comp.beforeNote || 'Initial documentation');
+    const safeAfterNote = escapeHtml(comp.afterNote || 'Post-treatment result');
+    const safeResultNote = escapeHtml(
+      comp.resultNote || 'Patient is showing positive response to treatment. Continued monitoring advised.'
+    );
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -534,9 +587,9 @@ export const generateComparisonPdf = async (req, res) => {
             ${logoBase64 ? `<img src="${logoBase64}" style="height: 70px; width: auto; object-fit: contain;" />` : ''}
           </div>
           <div class="clinic-info">
-            <p class="clinic-name">${org?.name || 'Clinic Name'}</p>
-            <p class="clinic-detail">${clinicAddress}</p>
-            <p class="clinic-detail">Email: ${org?.email || ''} | Tel: ${org?.phone || ''}</p>
+            <p class="clinic-name">${safeClinicName}</p>
+            <p class="clinic-detail">${safeClinicAddress}</p>
+            <p class="clinic-detail">Email: ${safeClinicEmail} | Tel: ${safeClinicPhone}</p>
           </div>
         </div>
 
@@ -545,58 +598,71 @@ export const generateComparisonPdf = async (req, res) => {
         <div class="metadata-grid">
           <div class="meta-item">
             <p class="label">Patient Name</p>
-            <p class="value">${formatPatientName(patient?.fullName || `${patient?.firstName} ${patient?.lastName || ''}`.trim())}</p>
+            <p class="value">${safePatientName}</p>
           </div>
           <div class="meta-item">
             <p class="label">Treatment Case</p>
-            <p class="value">${comp.title}</p>
+            <p class="value">${safeTitle}</p>
           </div>
           <div class="meta-item">
             <p class="label">Attending Clinician</p>
-            <p class="value">${comp.doctorName || patient?.assignedDoctor || 'Staff Physician'}</p>
+            <p class="value">${safeDoctorName}</p>
           </div>
           <div class="meta-item">
             <p class="label">Documentation Date</p>
-            <p class="value">${new Date(comp.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' })}</p>
+            <p class="value">${escapeHtml(new Date(comp.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }))}</p>
           </div>
         </div>
 
         <div class="comparison-grid">
           <div class="image-container">
             <div class="image-tag before-tag">Baseline / Before</div>
-            <img class="case-image" src="${beforeBase64}" />
-            <div class="image-note">"${comp.beforeNote || 'Initial documentation'}"</div>
+            ${beforeBase64 ? `<img class="case-image" src="${beforeBase64}" />` : ''}
+            <div class="image-note">"${safeBeforeNote}"</div>
           </div>
           <div class="image-container">
             <div class="image-tag after-tag">Progress / After</div>
-            <img class="case-image" src="${afterBase64}" />
-            <div class="image-note">"${comp.afterNote || 'Post-treatment result'}"</div>
+            ${afterBase64 ? `<img class="case-image" src="${afterBase64}" />` : ''}
+            <div class="image-note">"${safeAfterNote}"</div>
           </div>
         </div>
 
         <div class="outcome-box">
           <span class="outcome-title">Clinical Observations & Outcome</span>
-          <p class="outcome-text">${comp.resultNote || 'Patient is showing positive response to treatment. Continued monitoring advised.'}</p>
+          <p class="outcome-text">${safeResultNote}</p>
         </div>
 
         <div class="footer">
-          Digitally Signed Clinical Record • Generated via Oviaan Systems • ${new Date().toLocaleString()}
+          Digitally Signed Clinical Record • Generated via Oviaan Systems • ${escapeHtml(new Date().toLocaleString())}
         </div>
       </body>
       </html>
     `;
 
-    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
-    const page = await browser.newPage();
-    page.setDefaultTimeout(60000);
-    await page.setContent(htmlContent, { waitUntil: 'load' });
-    const pdfBuffer = await page.pdf({ 
-      format: 'A4', 
-      printBackground: true,
-      scale: 0.95,
-      preferCSSPageSize: true
-    });
-    await browser.close();
+    let browser = null;
+    let pdfBuffer = null;
+    try {
+      browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
+      const page = await browser.newPage();
+      await page.setRequestInterception(true);
+      page.on('request', (r) => {
+        const url = r.url();
+        if (url.startsWith('data:') || url === 'about:blank') r.continue();
+        else r.abort();
+      });
+      page.setDefaultTimeout(60000);
+      await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
+      pdfBuffer = await page.pdf({
+        format: 'A4',
+        printBackground: true,
+        scale: 0.95,
+        preferCSSPageSize: true
+      });
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+    }
 
     const fileName = `clinical_report_${comp._id}.pdf`;
     const s3Result = await uploadToS3({

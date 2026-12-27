@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Upload, FileText, Check, LayoutTemplate, Save, Trash2, Phone, Mail, Printer, Download } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
-import { invoiceTemplateApi, organizationApi } from '../../../services/api';
+import { invoiceTemplateApi, organizationApi, getServerUrl } from '../../../services/api';
 import OviaanDefaultPharmacyInvoiceTemplate from '../../../components/billing/templates/OviaanDefaultPharmacyInvoiceTemplate';
 
 const InvoiceTemplateModal = ({ isOpen, onClose, onSaveSuccess, onApply }) => {
@@ -111,8 +111,7 @@ const InvoiceTemplateModal = ({ isOpen, onClose, onSaveSuccess, onApply }) => {
   const getImageUrl = (path) => {
     if (!path) return null;
     if (path.startsWith('data:') || path.startsWith('http')) return path;
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     return `${serverUrl}${cleanPath}`;
   };
@@ -146,8 +145,6 @@ const InvoiceTemplateModal = ({ isOpen, onClose, onSaveSuccess, onApply }) => {
     setFooterImageFile(null);
     setCustomGstNumber(organization?.gstNumber || '');
     setShowGst(true);
-    setCustomTerms('1. Medicine can be returned only within 7 days with valid bill.\n2. Storage items (Fridge) and Loose Tablets cannot be returned.');
-    setShowTerms(true);
   };
 
   const handleSaveTemplate = async () => {
@@ -609,7 +606,7 @@ const InvoiceTemplateModal = ({ isOpen, onClose, onSaveSuccess, onApply }) => {
                       </div>
                       <div className="text-right space-y-0.5">
                         <p className="text-[9px] font-bold text-slate-300 uppercase tracking-widest">Date</p>
-                        <p className="text-xs font-bold text-slate-800">{new Date().toLocaleDateString()}</p>
+                        <p className="text-xs font-bold text-slate-800">{new Date().toLocaleDateString('en-GB')}</p>
                         <p className="text-[10px] font-semibold text-emerald-600 uppercase">Paid Status: Full</p>
                       </div>
                     </div>

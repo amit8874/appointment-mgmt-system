@@ -1,6 +1,27 @@
 import Organization from '../models/Organization.js';
 import WhatsAppCreditTransaction from '../models/WhatsAppCreditTransaction.js';
 
+export const WHATSAPP_CREDIT_PACKS = [
+  {
+    id: "pack_99",
+    name: "Starter Pack",
+    price: 99,
+    credits: 500
+  },
+  {
+    id: "pack_199",
+    name: "Growth Pack",
+    price: 199,
+    credits: 1200
+  },
+  {
+    id: "pack_399",
+    name: "Power Pack",
+    price: 399,
+    credits: 3000
+  }
+];
+
 /**
  * Safely extracts the plan name from an organization object by checking various possible fields.
  * @param {object} org - Organization object
@@ -91,6 +112,10 @@ export const deductCredits = async ({
   const org = await Organization.findById(orgId);
   if (!org) throw new Error("Organization not found");
 
+  if (org.whatsappCreditsEnabled === false) {
+    return org.whatsappCredits?.totalAvailable || 0;
+  }
+
   const balanceBefore = org.whatsappCredits?.totalAvailable || 0;
 
   // Atomic update to prevent negative balance
@@ -155,6 +180,64 @@ export const deductCredits = async ({
     createdBy,
     metadata: dbMetadata,
     status: "SUCCESS"
+  });
+
+  return balanceAfter;
+};
+
+/**
+ * Refunds previously deducted credits (e.g. when WhatsApp Cloud API call fails).
+ */
+export const refundCredits = async ({
+  orgId,
+  credits = 1,
+  messageType,
+  relatedEntityType,
+  relatedEntityId,
+  createdBy,
+  description,
+  metadata = {},
+}) => {
+  const numericCredits = Math.max(0, Number(credits) || 0);
+  if (!orgId || numericCredits <= 0) return 0;
+
+  const org = await Organization.findById(orgId);
+  if (!org || org.whatsappCreditsEnabled === false) {
+    return org?.whatsappCredits?.totalAvailable || 0;
+  }
+
+  const balanceBefore = org.whatsappCredits?.totalAvailable || 0;
+  const currentUsed = Math.max(0, Number(org.whatsappCredits?.usedThisMonth) || 0);
+  const decUsed = Math.min(currentUsed, numericCredits);
+
+  const updatedOrg = await Organization.findByIdAndUpdate(
+    orgId,
+    {
+      $inc: {
+        "whatsappCredits.totalAvailable": numericCredits,
+        ...(decUsed > 0 ? { "whatsappCredits.usedThisMonth": -decUsed } : {}),
+      },
+    },
+    { new: true }
+  );
+
+  const balanceAfter = updatedOrg?.whatsappCredits?.totalAvailable ?? (balanceBefore + numericCredits);
+  const dbMetadata = { ...metadata };
+  if (dbMetadata.io) delete dbMetadata.io;
+
+  await WhatsAppCreditTransaction.create({
+    organization: orgId,
+    type: "REFUND",
+    messageType,
+    credits: numericCredits,
+    balanceBefore,
+    balanceAfter,
+    description: description || "Refund for failed WhatsApp delivery",
+    relatedEntityType,
+    relatedEntityId,
+    createdBy,
+    metadata: dbMetadata,
+    status: "SUCCESS",
   });
 
   return balanceAfter;

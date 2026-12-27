@@ -106,7 +106,7 @@ const OnboardingTour = ({ role, disabled = false }) => {
       },
       {
         target: '#tour-admin-users',
-        title: '🔐 User Management',
+        title: '🔐 Your Team',
         content: 'Control system access by managing roles for receptionists and other administrative staff.',
       },
     ],

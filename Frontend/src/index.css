@@ -140,6 +140,212 @@
   }
 }
 
+/* =========================================================
+   GLOBAL ADMIN THEME ENGINE (Light / Dark / System + Presets)
+   Applied automatically when Admin is logged in (`data-oviaan-themed="true"`).
+   ========================================================= */
+:root[data-oviaan-themed="true"] {
+  --theme-accent: #5B1DB1;
+  --theme-accent-hover: #4A1495;
+  --theme-accent-tint: #EDE7FF;
+  --theme-accent-soft: rgba(91, 29, 177, 0.12);
+  --theme-on-accent: #FFFFFF;
+  --theme-sidebar-gradient: linear-gradient(180deg, #160B45 0%, #110A3B 58%, #0B0628 100%);
+  --theme-page-bg: #F8FAFC;
+  --theme-dir-primary: #110A3B;
+  --theme-dir-border: #110A3B;
+  --theme-dir-tint: #EEF2FF;
+  --theme-dir-soft: rgba(17, 10, 59, 0.10);
+}
+
+/* Admin Sidebar & Toggle Handle */
+:root[data-oviaan-themed="true"] .oviaan-themed-sidebar {
+  background: var(--theme-sidebar-gradient) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+:root[data-oviaan-themed="true"] .oviaan-themed-sidebar-toggle {
+  background: var(--theme-sidebar-top, #110A3B) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+/* Admin Shell Page Surface */
+:root[data-oviaan-themed="true"] .oviaan-themed-page {
+  background-color: var(--theme-page-bg) !important;
+}
+
+/* Primary Theme Accent Overrides across Admin Controls, Buttons, Tabs & Badges */
+:root[data-oviaan-themed="true"] .oviaan-theme-btn,
+:root[data-oviaan-themed="true"] .bg-indigo-600,
+:root[data-oviaan-themed="true"] .bg-indigo-700,
+:root[data-oviaan-themed="true"] .bg-\[\#5120C8\],
+:root[data-oviaan-themed="true"] .bg-\[\#5B21B6\],
+:root[data-oviaan-themed="true"] .bg-\[\#6D28D9\],
+:root[data-oviaan-themed="true"] .bg-\[\#0B0B3B\],
+:root[data-oviaan-themed="true"] .bg-slate-900,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#1a73e8\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#1557b0\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#2563EB\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#2563eb\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#4C1D95\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#4318AD\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#110a3b\]:not(.oviaan-themed-sidebar),
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#1c1359\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#1e1b4b\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#6366f1\] {
+  background-color: var(--theme-accent) !important;
+  color: var(--theme-on-accent, #ffffff) !important;
+}
+
+:root[data-oviaan-themed="true"] .oviaan-theme-btn:hover,
+:root[data-oviaan-themed="true"] .hover\:bg-indigo-700:hover,
+:root[data-oviaan-themed="true"] .hover\:bg-indigo-600:hover,
+:root[data-oviaan-themed="true"] .hover\:bg-slate-800:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:bg-\[\#4C1D95\]:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:bg-\[\#1557b0\]:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:bg-\[\#1c1359\]:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:bg-\[\#4f46e5\]:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:bg-\[\#4318AD\]:hover {
+  background-color: var(--theme-accent-hover) !important;
+}
+
+:root[data-oviaan-themed="true"] .text-indigo-600,
+:root[data-oviaan-themed="true"] .text-indigo-700,
+:root[data-oviaan-themed="true"] .text-\[\#5120C8\],
+:root[data-oviaan-themed="true"] .text-\[\#5B21B6\],
+:root[data-oviaan-themed="true"] .text-\[\#6D28D9\],
+:root[data-oviaan-themed="true"] .hover\:text-indigo-600:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .text-\[\#1a73e8\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .text-\[\#2563EB\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .text-\[\#4C1D95\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .text-\[\#1E1B4B\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:text-\[\#5B21B6\]:hover,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .hover\:text-\[\#1a73e8\]:hover {
+  color: var(--theme-accent) !important;
+}
+
+:root[data-oviaan-themed="true"] .bg-indigo-50,
+:root[data-oviaan-themed="true"] .bg-indigo-50\/50,
+:root[data-oviaan-themed="true"] .bg-\[\#EDE7FF\],
+:root[data-oviaan-themed="true"] .bg-\[\#F7F5FF\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#ebe5fc\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#ebe5fc\]\/70,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#ebe5fc\]\/40,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#EEF4FF\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#EDE7FF\]\/60,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#EDE7FF\]\/50,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .bg-\[\#F7F5FF\]\/50 {
+  background-color: var(--theme-accent-tint) !important;
+}
+
+:root[data-oviaan-themed="true"] .border-indigo-600,
+:root[data-oviaan-themed="true"] .border-indigo-500,
+:root[data-oviaan-themed="true"] .border-\[\#5120C8\],
+:root[data-oviaan-themed="true"] .border-\[\#5B21B6\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .border-\[\#1a73e8\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .focus\:border-\[\#1a73e8\]:focus,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .focus\:border-\[\#5B21B6\]:focus,
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .border-\[\#5B21B6\]\/50 {
+  border-color: var(--theme-accent) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .border-\[\#E9E3FF\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .border-\[\#F1ECFF\],
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .ring-\[\#ebe5fc\] {
+  border-color: var(--theme-accent-tint) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .oviaan-hero-purple {
+  background: var(--theme-sidebar-gradient, linear-gradient(135deg, var(--theme-accent) 0%, var(--theme-accent-hover) 100%)) !important;
+  box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--theme-accent) 45%, transparent) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .oviaan-btn-primary {
+  background-color: var(--theme-accent) !important;
+  color: var(--theme-on-accent, #ffffff) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .oviaan-btn-primary:hover {
+  background-color: var(--theme-accent-hover) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .oviaan-btn-lavender {
+  background-color: var(--theme-accent-tint) !important;
+  color: var(--theme-accent) !important;
+}
+
+:root[data-oviaan-themed="true"]:not([data-oviaan-theme="oviaan"]) .oviaan-doctor-surface {
+  background-color: var(--theme-surface-tint, var(--oviaan-bg)) !important;
+}
+
+/* Header Action Pills reflect the active accent gently in light/dark theme */
+:root[data-oviaan-themed="true"] .oviaan-header-primary-btn {
+  background-color: var(--theme-accent) !important;
+  border-color: var(--theme-accent-hover) !important;
+  color: var(--theme-on-accent, #ffffff) !important;
+}
+
+:root[data-oviaan-themed="true"] .oviaan-header-primary-btn:hover {
+  background-color: var(--theme-accent-hover) !important;
+}
+
+/* Dark Mode Surfaces across Admin Panel & Modals (without breaking printable documents) */
+:root.dark[data-oviaan-themed="true"] body {
+  background-color: #0B1120;
+  color: #F8FAFC;
+}
+
+:root.dark[data-oviaan-themed="true"] .bg-white:not(.printable-area):not(#invoice-print-area):not(#prescription-print-area):not(.oviaan-theme-static) {
+  background-color: #111827 !important;
+  color: #F8FAFC;
+}
+
+:root.dark[data-oviaan-themed="true"] .bg-slate-50,
+:root.dark[data-oviaan-themed="true"] .bg-slate-50\/50,
+:root.dark[data-oviaan-themed="true"] .bg-gray-50,
+:root.dark[data-oviaan-themed="true"] .bg-gray-100,
+:root.dark[data-oviaan-themed="true"] .bg-gray-100\/90 {
+  background-color: #1E293B !important;
+}
+
+:root.dark[data-oviaan-themed="true"] .bg-slate-100 {
+  background-color: #273449 !important;
+}
+
+:root.dark[data-oviaan-themed="true"] .text-slate-900,
+:root.dark[data-oviaan-themed="true"] .text-gray-900,
+:root.dark[data-oviaan-themed="true"] .text-slate-800,
+:root.dark[data-oviaan-themed="true"] .text-gray-800 {
+  color: #F8FAFC !important;
+}
+
+:root.dark[data-oviaan-themed="true"] .text-slate-700,
+:root.dark[data-oviaan-themed="true"] .text-gray-700,
+:root.dark[data-oviaan-themed="true"] .text-slate-600,
+:root.dark[data-oviaan-themed="true"] .text-gray-600 {
+  color: #CBD5E1 !important;
+}
+
+:root.dark[data-oviaan-themed="true"] .text-slate-500,
+:root.dark[data-oviaan-themed="true"] .text-gray-500 {
+  color: #94A3B8 !important;
+}
+
+:root.dark[data-oviaan-themed="true"] .border-slate-200,
+:root.dark[data-oviaan-themed="true"] .border-slate-100,
+:root.dark[data-oviaan-themed="true"] .border-gray-200,
+:root.dark[data-oviaan-themed="true"] .border-gray-100 {
+  border-color: #334155 !important;
+}
+
+:root.dark[data-oviaan-themed="true"] input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+:root.dark[data-oviaan-themed="true"] textarea,
+:root.dark[data-oviaan-themed="true"] select {
+  background-color: #1E293B !important;
+  color: #F8FAFC !important;
+  border-color: #334155 !important;
+}
+
 @page {
   margin: 10mm;
   size: A4 portrait;

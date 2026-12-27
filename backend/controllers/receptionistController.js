@@ -4,6 +4,9 @@ import Counter from '../models/Counter.js';
 import Subscription from '../models/Subscription.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
 import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
+import { normalizeMobileLast10, hasDoctorOrOwnerPhoneInOrg } from '../utils/phoneUtils.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { getTeamPlanAllowance } from '../utils/teamPlanHelper.js';
 
 // GET /api/receptionists - Get all receptionists
 export const getAllReceptionists = async (req, res) => {
@@ -28,6 +31,11 @@ export const getAllReceptionists = async (req, res) => {
       salary: receptionist.salary,
       workingHours: receptionist.workingHours,
       availability: receptionist.availability,
+      notes: receptionist.notes || '',
+      extraDetails: receptionist.extraDetails || {},
+      permissions: receptionist.permissions || null,
+      serviceAccessMode: receptionist.serviceAccessMode || 'inherit',
+      allowedServices: Array.isArray(receptionist.allowedServices) ? receptionist.allowedServices : [],
     })));
     res.json(formattedReceptionists);
   } catch (error) {
@@ -50,18 +58,17 @@ export const getReceptionistCount = async (req, res) => {
 // POST /api/receptionists - Add a new receptionist
 export const addReceptionist = async (req, res) => {
   try {
-    // Check subscription limits
-    const subscription = await Subscription.findOne({ organizationId: req.tenantId });
-    const currentCount = await Receptionist.countDocuments({ 
-      organizationId: req.tenantId, 
-      status: 'Active' 
-    });
-
-    const limit = subscription?.limits?.receptionists || 1;
-    
-    if (limit !== -1 && currentCount >= limit) {
-      return res.status(403).json({ 
-        message: `Receptionist limit reached for your ${subscription?.planName || 'Free'} plan. Please upgrade to add more.` 
+    // Check subscription plan & role-specific receptionist limit (Basic/Trial: 1, Standard: 3, Premium: Unlimited)
+    const teamPlan = await getTeamPlanAllowance(req.tenantId);
+    if (!teamPlan.canAddReceptionist) {
+      return res.status(403).json({
+        message: teamPlan.receptionistUpgradeMessage || teamPlan.upgradeMessage,
+        limitReached: true,
+        roleLimitReached: 'receptionist',
+        noPlan: !teamPlan.hasPlan,
+        limit: teamPlan.receptionistLimit,
+        used: teamPlan.receptionistsCount,
+        planLabel: teamPlan.planLabel,
       });
     }
 
@@ -87,6 +94,19 @@ export const addReceptionist = async (req, res) => {
     // Validate required fields
     if (!name || !name.trim()) {
       return res.status(400).json({ message: 'Name is required' });
+    }
+
+    // Prevent receptionist from sharing a phone number with any doctor or clinic owner/admin
+    const normalizedPhone = normalizeMobileLast10(phone);
+    if (normalizedPhone.length === 10) {
+      const hasDoctorConflict = await hasDoctorOrOwnerPhoneInOrg({
+        organizationId: req.tenantId,
+        mobileLast10: normalizedPhone,
+        requesterUser: req.user
+      });
+      if (hasDoctorConflict) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
     }
 
     // Generate receptionist ID using counter
@@ -211,6 +231,21 @@ export const updateReceptionist = async (req, res) => {
     const { id } = req.params;
     const updates = req.body;
 
+    // Prevent receptionist from sharing a phone number with any doctor or clinic owner/admin
+    if (updates.phone) {
+      const normalizedPhone = normalizeMobileLast10(updates.phone);
+      if (normalizedPhone.length === 10) {
+        const hasDoctorConflict = await hasDoctorOrOwnerPhoneInOrg({
+          organizationId: req.tenantId,
+          mobileLast10: normalizedPhone,
+          requesterUser: req.user
+        });
+        if (hasDoctorConflict) {
+          return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+        }
+      }
+    }
+
     // Handle profile photo upload for updates
     if (req.file) {
       try {
@@ -299,19 +334,36 @@ export const deleteReceptionist = async (req, res) => {
     }
 
     // Delete corresponding staff User login account if exists
+    const companions = [];
     try {
       const UserModel = mongoose.model('User');
       if (receptionist.phone) {
-        await UserModel.findOneAndDelete({
+        const deletedUser = await UserModel.findOneAndDelete({
           mobile: receptionist.phone,
           organizationId: receptionist.organizationId,
           role: 'receptionist'
         });
+        if (deletedUser) {
+          companions.push({ modelName: 'User', doc: deletedUser });
+        }
         console.log(`[DeleteReceptionist] Deleted login user for mobile: ${receptionist.phone}`);
       }
     } catch (userDeleteError) {
       console.error('[DeleteReceptionist] Failed to delete user login record:', userDeleteError.message);
     }
+
+    await moveToTrash({
+      req,
+      organizationId: receptionist.organizationId || req.tenantId,
+      category: 'Doctors & Staff',
+      itemType: 'Receptionist',
+      title: receptionist.name || receptionist.receptionistId || 'Receptionist',
+      subtitle: [receptionist.shift, receptionist.phone].filter(Boolean).join(' • '),
+      location: 'Manage Receptionists',
+      modelName: 'Receptionist',
+      doc: receptionist,
+      companions,
+    });
 
     res.json({ message: 'Receptionist deleted successfully' });
   } catch (error) {

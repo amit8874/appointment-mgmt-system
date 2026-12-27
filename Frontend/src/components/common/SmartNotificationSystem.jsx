@@ -20,9 +20,11 @@ import {
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { format, isSameDay, parse, subMinutes, addMinutes, isAfter, isBefore } from 'date-fns';
-import { getSocketUrl, consultationVisitApi } from '../../services/api';
+import { getSocketUrl, consultationVisitApi, calendarTaskApi } from '../../services/api';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import OviaanSourceBadge from './OviaanSourceBadge';
+import { playNotificationChime } from '../../utils/soundUtils';
 
 const SmartNotificationSystem = () => {
   const { user } = useAuth();
@@ -37,9 +39,7 @@ const SmartNotificationSystem = () => {
 
   const triggerUpgradePopup = (msg) => {
     setSubscriptionUpgradePopup(msg);
-    try {
-      new Audio('/notification.mp3').play().catch(() => {});
-    } catch (e) {}
+    playNotificationChime();
 
     setTimeout(() => {
       setSubscriptionUpgradePopup(null);
@@ -77,9 +77,7 @@ const SmartNotificationSystem = () => {
       ...prev.slice(0, 4),
     ]);
 
-    try {
-      new Audio('/notification.mp3').play().catch(() => {});
-    } catch (e) {}
+    playNotificationChime();
 
     // Native Android Capacitor Notification Bridge
     if (typeof window !== 'undefined' && window.OviaanAndroidNotify?.showNotification) {
@@ -164,7 +162,7 @@ const SmartNotificationSystem = () => {
     if (newPopups.length > 0) {
       setActivePopups(prev => [...prev, ...newPopups]);
       // Play a subtle notification sound if allowed
-      try { new Audio('/notification.mp3').play().catch(() => {}); } catch(e) {}
+      playNotificationChime();
     }
   };
 
@@ -180,6 +178,88 @@ const SmartNotificationSystem = () => {
     };
   }, [user?.role, user?.id]);
 
+  // Scheduled Calendar Task reminders ONLY for selected/assigned team members
+  useEffect(() => {
+    if (!canSeeNotifications || !user) return;
+    const myId = String(user._id || user.id || '');
+    if (!myId) return;
+
+    let cachedTasks = [];
+    const loadTasks = async () => {
+      try {
+        const list = await calendarTaskApi.getAll();
+        cachedTasks = Array.isArray(list) ? list : [];
+      } catch {}
+    };
+
+    const checkTaskReminders = () => {
+      if (cachedTasks.length === 0) return;
+      const nowDate = new Date();
+      const todayYmd = format(nowDate, 'yyyy-MM-dd');
+      const nowMs = nowDate.getTime();
+
+      cachedTasks.forEach((task) => {
+        if (!task || task.status === 'completed' || !task.date) return;
+        const assignedIds = Array.isArray(task.assignedUserIds)
+          ? task.assignedUserIds.map(String)
+          : [];
+        if (!assignedIds.includes(myId)) return;
+
+        // Check if task occurs today (exact date or recurring)
+        let occursToday = task.date === todayYmd;
+        if (!occursToday && todayYmd > task.date) {
+          const startObj = new Date(`${task.date}T00:00:00`);
+          if (!Number.isNaN(startObj.getTime())) {
+            if (task.repeat === 'daily') occursToday = true;
+            else if (task.repeat === 'weekly') occursToday = startObj.getDay() === nowDate.getDay();
+            else if (task.repeat === 'monthly') occursToday = startObj.getDate() === nowDate.getDate();
+          }
+        }
+        if (!occursToday) return;
+
+        const [sh = 16, sm = 0] = String(task.startTime || '16:00').split(':').map(Number);
+        const startMs = new Date(
+          nowDate.getFullYear(),
+          nowDate.getMonth(),
+          nowDate.getDate(),
+          Number.isFinite(sh) ? sh : 16,
+          Number.isFinite(sm) ? sm : 0,
+          0
+        ).getTime();
+
+        const key10 = `caltask_${task._id}_${todayYmd}_10m`;
+        const keyNow = `caltask_${task._id}_${todayYmd}_now`;
+
+        if (nowMs >= startMs - 10 * 60 * 1000 && nowMs < startMs && !processedRef.current.has(key10)) {
+          processedRef.current.add(key10);
+          dispatchActivityPopup({
+            _id: key10,
+            title: `Upcoming Task: ${task.title || 'Task'}`,
+            message: `Starts in 10 mins (${task.startTime})`,
+            category: 'calendar_task',
+          });
+        } else if (nowMs >= startMs && nowMs < startMs + 60 * 1000 && !processedRef.current.has(keyNow)) {
+          processedRef.current.add(keyNow);
+          dispatchActivityPopup({
+            _id: keyNow,
+            title: `Task Due Now: ${task.title || 'Task'}`,
+            message: `${task.title || 'Task'} is scheduled now (${task.startTime} – ${task.endTime}).`,
+            category: 'calendar_task',
+          });
+        }
+      });
+    };
+
+    loadTasks().then(checkTaskReminders);
+    const refreshTimer = setInterval(loadTasks, 2 * 60 * 1000);
+    const tickTimer = setInterval(checkTaskReminders, 30 * 1000);
+
+    return () => {
+      clearInterval(refreshTimer);
+      clearInterval(tickTimer);
+    };
+  }, [canSeeNotifications, user?._id, user?.id]);
+
   // Socket.io Real-time Receiver
   useEffect(() => {
     if (!canSeeNotifications || !user) return;
@@ -190,9 +270,12 @@ const SmartNotificationSystem = () => {
     if (!orgId) return;
 
     const orgIdStr = String(orgId);
+    const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+    if (!token) return;
 
     const socketUrl = getSocketUrl();
     const socket = io(socketUrl, { 
+      auth: { token },
       transports: ['websocket'],
       upgrade: false 
     });
@@ -204,6 +287,12 @@ const SmartNotificationSystem = () => {
     });
 
     socket.on('clinic-activity-notification', (data) => {
+      if (Array.isArray(data?.targetUserIds)) {
+        const currentUserId = String(user?._id || user?.id || '');
+        if (!currentUserId || !data.targetUserIds.map(String).includes(currentUserId)) {
+          return;
+        }
+      }
       dispatchActivityPopup(data);
     });
 
@@ -227,18 +316,14 @@ const SmartNotificationSystem = () => {
         } catch (e) {}
       }
       
-      // Play notification sound
-      try { 
-        new Audio('/notification.mp3').play().catch(() => {}); 
-      } catch(e) {}
+      // Play notification chime
+      playNotificationChime();
     });
 
     socket.on('insufficient-whatsapp-credits', (data) => {
       setInsufficientCreditError(data);
-      // Play alert sound
-      try { 
-        new Audio('/notification.mp3').play().catch(() => {}); 
-      } catch(e) {}
+      // Play alert chime
+      playNotificationChime();
     });
 
     socket.on('subscription-upgraded', (data) => {
@@ -263,9 +348,7 @@ const SmartNotificationSystem = () => {
 
     socket.on('broadcast-completed', (data) => {
       setBroadcastCampaign({ ...data, status: 'completed' });
-      try { 
-        new Audio('/notification.mp3').play().catch(() => {}); 
-      } catch(e) {}
+      playNotificationChime();
       setTimeout(() => {
         setBroadcastCampaign(null);
       }, 10000);
@@ -292,7 +375,7 @@ const SmartNotificationSystem = () => {
         await api.put(`/appointments/${app._id}/status`, { status: 'cancelled' });
       } else if (action === 'reschedule') {
         // Navigate
-        const path = user.role === 'receptionist' ? '/receptionist/appointments' : '/admin/appointments';
+        const path = user.role === 'receptionist' ? '/receptionist/appointments' : '/admin-dashboard?tab=Appointment+Mgmt';
         window.location.href = path;
       }
       dismissPopup(`${app._id}_${app.type}`);
@@ -438,7 +521,17 @@ const SmartNotificationSystem = () => {
     return () => clearTimeout(timer);
   }, [user?.id || user?._id, canSeeNotifications]);
 
-  if (!canSeeNotifications || (activePopups.length === 0 && realTimePopups.length === 0 && !insufficientCreditError)) return null;
+  if (
+    !user ||
+    !canSeeNotifications ||
+    (activePopups.length === 0 &&
+      realTimePopups.length === 0 &&
+      !insufficientCreditError &&
+      !subscriptionUpgradePopup &&
+      !broadcastCampaign &&
+      consultationPopups.length === 0 &&
+      !selectedDetail)
+  ) return null;
 
   return (
     <>
@@ -716,7 +809,10 @@ const SmartNotificationSystem = () => {
                 {/* Message Content */}
                 <div className="mb-6 relative z-10">
                   <p className="text-slate-600 font-medium text-sm leading-relaxed">
-                     <span className="font-black text-slate-900">{popup.patientName}</span> has booked an appointment with <span className="font-black text-blue-700">Dr. {popup.doctorName}</span> on <span className="font-bold text-slate-800">{popup.date}</span>.
+                     <span className="inline-flex items-center gap-1.5 font-black text-slate-900">
+                       <OviaanSourceBadge record={popup} size="xs" />
+                       <span>{popup.patientName}</span>
+                     </span> has booked an appointment with <span className="font-black text-blue-700">Dr. {popup.doctorName}</span> on <span className="font-bold text-slate-800">{popup.date}</span>.
                   </p>
                 </div>
 
@@ -829,7 +925,10 @@ const SmartNotificationSystem = () => {
                          {selectedDetail.patientName?.charAt(0)}
                       </div>
                       <div>
-                         <h2 className="text-2xl font-black tracking-tight leading-none mb-2">{selectedDetail.patientName}</h2>
+                         <h2 className="text-2xl font-black tracking-tight leading-none mb-2 inline-flex items-center gap-2">
+                           <OviaanSourceBadge record={selectedDetail} size="sm" className="ring-white/40" />
+                           <span>{selectedDetail.patientName}</span>
+                         </h2>
                          <div className="flex items-center gap-3">
                             <span className="px-3 py-1 bg-white/20 rounded-full text-[10px] font-black uppercase tracking-widest">Web Booking</span>
                             <span className="px-3 py-1 bg-emerald-400 text-emerald-950 rounded-full text-[10px] font-black uppercase tracking-widest">New Patient</span>

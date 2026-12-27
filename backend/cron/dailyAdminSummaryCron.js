@@ -6,19 +6,25 @@ import Appointment from '../models/Appointment.js';
 import User from '../models/User.js';
 import { sendWhatsAppTemplate } from '../services/whatsappService.js';
 import { sendDailyAppointmentSummaryEmail } from '../services/emailService.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
+
+let isDailySummaryRunning = false;
 
 /**
  * Execute the Daily Admin Summary Job manually or via Cron
  */
 export const runDailyAdminSummaryJob = async () => {
+    if (isDailySummaryRunning) {
+        console.warn('[Cron] Skipping Daily Admin Summary: previous run still active');
+        return;
+    }
+    isDailySummaryRunning = true;
     console.log(`[Cron] Executing Daily Admin Summary Job at ${new Date().toISOString()}...`);
     
     try {
         // Get today's date in YYYY-MM-DD in Asia/Kolkata timezone
         const d = new Date();
-        const kolkataDateStr = d.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata' });
-        const [month, day, year] = kolkataDateStr.split('/');
-        const todayStr = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+        const todayStr = getIstDateYMD(d);
         
         // Format nice human readable date (e.g. 19 May 2026)
         const humanDateStr = d.toLocaleDateString('en-IN', {
@@ -172,6 +178,8 @@ export const runDailyAdminSummaryJob = async () => {
     } catch (error) {
         console.error('[Cron] Error in Daily Admin Summary job execution:', error);
         throw error;
+    } finally {
+        isDailySummaryRunning = false;
     }
 };
 

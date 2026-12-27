@@ -7,7 +7,8 @@ import {
   Mic, MicOff, Languages, Wand2, Copy, RotateCcw, Check, Calendar, Phone, Eye
 } from 'lucide-react';
 import { medicalRecordApi, appointmentApi, centralDoctorApi, complaintApi, chatbotApi, diagnosisApi, aiApi, patientApi, translationApi, prescriptionContentTemplateApi, dentistApi } from '../../../services/api';
-import { getToothLabel } from './dentalUtils';
+import { getToothLabel, STANDARD_DENTAL_PROCEDURES, mergeServiceSuggestions } from './dentalUtils';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 import { COMPLAINT_FREQUENCY_MAP, COMMON_FREQUENCIES } from '../../../data/complaintFrequencyMap';
 import { DIAGNOSIS_DURATION_OPTIONS } from '../../../data/diagnosisDurationMap';
 import SmartDiagnosisInput from '../../../components/emr/SmartDiagnosisInput';
@@ -15,6 +16,8 @@ import SmartMedicineInput from '../../../components/emr/SmartMedicineInput';
 import SmartInvestigationInput from '../../../components/emr/SmartInvestigationInput';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DURATION_OPTIONS = ['Days', 'Weeks', 'Months', 'Years'];
 const DOSE_OPTIONS = ['1 Tab', '2 Tabs', '1 Cap', '1/2 Tab', '5 ml', '10 ml', '1 Drop', '2 Drops', '1 Application', '1 Sachet'];
@@ -682,7 +685,7 @@ const PrescriptionModal = ({ isOpen, onClose, patient, onSaveSuccess, editData, 
   });
 
   const [complaints, setComplaints] = useState([{ name: '', frequency: 'daily', severity: 'mild', duration: '', durationUnit: 'days' }]);
-  const [diagnosis, setDiagnosis] = useState([{ name: '', duration: '', date: new Date().toISOString().split('T')[0] }]);
+  const [diagnosis, setDiagnosis] = useState([{ name: '', duration: '', date: getLocalTodayYMD() }]);
   const [medications, setMedications] = useState([{ name: '', composition: '', genericName: '', form: '', strength: '', dose: '', when: 'After Food', frequency: 'Daily', duration: '', instructions: '' }]);
   const [advice, setAdvice] = useState('');
   const [testsRequested, setTestsRequested] = useState([]);
@@ -691,6 +694,25 @@ const PrescriptionModal = ({ isOpen, onClose, patient, onSaveSuccess, editData, 
   const [availableDentalTreatments, setAvailableDentalTreatments] = useState([]);
   const [selectedDentalTreatments, setSelectedDentalTreatments] = useState([]);
   const [viewTeethPopover, setViewTeethPopover] = useState(null);
+  const [clinicServices, setClinicServices] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const loadServices = () => {
+      dentistApi
+        .getCustomProcedures()
+        .then((res) => setClinicServices(Array.isArray(res) ? res : []))
+        .catch(() => {});
+    };
+    loadServices();
+    window.addEventListener('clinicServicesUpdated', loadServices);
+    return () => window.removeEventListener('clinicServicesUpdated', loadServices);
+  }, [isOpen]);
+
+  const mergedServiceSuggestions = React.useMemo(
+    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, clinicServices),
+    [clinicServices]
+  );
 
   // Group available treatments by procedure name (deduplicate RCT across multiple teeth)
   const groupedAvailableTreatments = React.useMemo(() => {
@@ -1223,14 +1245,14 @@ setDiagnosis(newArr);
           name: d.name || '',
           duration: d.duration || '',
           durationUnit: d.durationUnit || 'days',
-          date: new Date().toISOString().split('T')[0],
+          date: getLocalTodayYMD(),
         })));
       }
       if (parsed.advice) setAdvice(parsed.advice);
       if (Array.isArray(parsed.testsRequested) && parsed.testsRequested.length > 0) {
         setTestsRequested(parsed.testsRequested);
       }
-      toast.success(`Loaded last Rx (${new Date(lastRx.date || lastRx.createdAt).toLocaleDateString()})`);
+      toast.success(`Loaded last Rx (${new Date(lastRx.date || lastRx.createdAt).toLocaleDateString('en-GB')})`);
     } catch (err) {
       console.error('Repeat Last Rx error:', err);
       toast.error('Failed to load previous prescription');
@@ -1285,10 +1307,10 @@ setDiagnosis(newArr);
         name: d.name || '',
         duration: d.duration || '',
         durationUnit: d.durationUnit || 'days',
-        date: d.date || new Date().toISOString().split('T')[0]
+        date: d.date || getLocalTodayYMD()
       })));
     } else {
-      setDiagnosis([{ name: '', duration: '', date: new Date().toISOString().split('T')[0] }]);
+      setDiagnosis([{ name: '', duration: '', date: getLocalTodayYMD() }]);
     }
 
     if (template.advice) {
@@ -1343,7 +1365,7 @@ setDiagnosis(newArr);
           name: d.name,
           duration: d.duration || '',
           durationUnit: d.durationUnit || 'days',
-          date: d.date || new Date().toISOString().split('T')[0]
+          date: d.date || getLocalTodayYMD()
         })),
         advice: advice || '',
         testsRequested: testsRequested.filter(t => t && t.trim() !== '')
@@ -1424,7 +1446,7 @@ setDiagnosis(newArr);
         patientId: patient._id,
         organizationId: user?.organizationId || user?.organization?._id,
         type: 'Prescription',
-        title: `Digital Prescription - ${new Date().toLocaleDateString()}`,
+        title: `Digital Prescription - ${new Date().toLocaleDateString('en-GB')}`,
         description: JSON.stringify(detailedData),
         doctorId: docId,
         doctorName: docName,
@@ -1541,7 +1563,7 @@ setDiagnosis(newArr);
               )}
               <div className="flex flex-col items-end gap-0.5 mt-1">
                 <span className="text-[13px] font-bold text-slate-900 dark:text-white tracking-wide">
-                  {new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                 </span>
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest text-right">
                   {(() => {
@@ -1868,8 +1890,7 @@ setDiagnosis(newArr);
                         </td>
                         <td className="px-1 sm:px-4 py-1 sm:py-2 flex items-center justify-between sm:table-cell">
                           <span className="text-xs font-semibold text-slate-500 sm:hidden">Date:</span>
-                          <input 
-                            type="date"
+                          <DateInput 
                             value={d.date}
                             onChange={(e) => updateDiagnosis(i, 'date', e.target.value)}
                             onKeyDown={(e) => {
@@ -1995,26 +2016,27 @@ setDiagnosis(newArr);
               <div className="space-y-2">
                 {selectedDentalTreatments.map((tp, idx) => {
                   const nameVal = typeof tp === 'string' ? tp : (tp.name || tp.procedure || '');
+                  const updateRowName = (val) => {
+                    const updated = [...selectedDentalTreatments];
+                    if (typeof updated[idx] === 'string') {
+                      updated[idx] = val;
+                    } else {
+                      updated[idx] = { ...updated[idx], name: val, procedure: val };
+                    }
+                    setSelectedDentalTreatments(updated);
+                  };
                   return (
                     <div key={idx} className="flex items-center gap-2">
-                      <div className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2 flex items-center gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0"></span>
-                        <input
-                          type="text"
-                          value={nameVal}
-                          onChange={(e) => {
-                            const updated = [...selectedDentalTreatments];
-                            if (typeof updated[idx] === 'string') {
-                              updated[idx] = e.target.value;
-                            } else {
-                              updated[idx] = { ...updated[idx], name: e.target.value, procedure: e.target.value };
-                            }
-                            setSelectedDentalTreatments(updated);
-                          }}
-                          placeholder="e.g. Root Canal Treatment, Teeth Whitening..."
-                          className="w-full bg-transparent border-none text-sm font-semibold text-slate-700 dark:text-slate-200 outline-none"
-                        />
-                      </div>
+                      <ServiceSuggestionInput
+                        value={nameVal}
+                        services={mergedServiceSuggestions}
+                        onChange={updateRowName}
+                        onSelectService={(srv) => updateRowName(srv.name)}
+                        placeholder="e.g. Root Canal Treatment, Teeth Whitening..."
+                        dropdownHeader="Clinic & Dental Services"
+                        wrapperClassName="flex-1"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 outline-none focus:border-teal-500"
+                      />
                       <button
                         type="button"
                         onClick={() => setSelectedDentalTreatments(selectedDentalTreatments.filter((_, i) => i !== idx))}

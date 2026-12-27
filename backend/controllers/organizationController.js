@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Organization from '../models/Organization.js';
 import User from '../models/User.js';
@@ -8,11 +9,18 @@ import jwt from 'jsonwebtoken';
 import { sendWhatsAppTemplate } from '../services/whatsappService.js';
 import { sanitizePhone } from '../utils/phoneUtils.js';
 import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
-import { sendClinicRegistrationNotification } from '../services/emailService.js';
+import { sendClinicRegistrationNotification, sendTeamInviteEmail } from '../services/emailService.js';
 import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
 import { resolveOrganizationUrls } from '../utils/fileUrlResolver.js';
-
-const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString();
+import { getTeamPlanAllowance } from '../utils/teamPlanHelper.js';
+import { mergeTeamPermissions } from '../utils/teamPermissionsHelper.js';
+import {
+  ensureConsultationFeeServiceForOrg,
+  syncConsultationFeeServicePrice,
+} from '../utils/serviceCatalogHelper.js';
+import { normalizeCalendarStatuses } from '../utils/calendarStatuses.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
+import { issueOtpRecord, verifyAndConsumeOtpRecord, createUserSession } from '../utils/otpHelper.js';
 
 
 // Register a new organization (onboarding)
@@ -106,13 +114,9 @@ export const registerOrganization = async (req, res) => {
       name: ownerName.trim(),
       email: ownerEmail.toLowerCase().trim(),
       password: ownerPassword,
-      plainPassword: ownerPassword, // Store plain password for super admin viewing
       role: 'orgadmin',
       mobile: phone?.trim() || '',
-      isVerified: false, // OTP verification required
-      verificationOtp: generateOTP(),
-      otpExpires: new Date(Date.now() + 10 * 60 * 1000), // 10 minutes expiry
-      // organizationId will be set after organization creation
+      isVerified: false, // OTP verification required via hashed OTP store
     });
 
     try {
@@ -254,11 +258,18 @@ export const registerOrganization = async (req, res) => {
         targetDoctor.clinicName = organization.name;
         targetDoctor.status = 'Verified';
         await targetDoctor.save();
+        if (!organization.consultationFee && Number(targetDoctor.fee) > 0) {
+          organization.consultationFee = Number(targetDoctor.fee);
+          await organization.save();
+        }
         console.log(`[Registration] Linked pre-existing directory doctor ${targetDoctor.name} to new organization ${organization.name}`);
       }
     } catch (claimErr) {
       console.error('[Registration] Error linking claimed directory doctor:', claimErr);
     }
+
+    // Seed default Light Green Consultation Fee service for this organization
+    await ensureConsultationFeeServiceForOrg(organization._id).catch(() => {});
 
 
     // Send instant email notification to platform admin (amitmaurya3276@gmail.com)
@@ -276,13 +287,14 @@ export const registerOrganization = async (req, res) => {
     }).catch(err => console.error('[WhatsApp Credit Service] Initial apply failed:', err.message));
 
 
-    // Send WhatsApp OTP
+    // Send WhatsApp OTP (hashed + rate-limited in OTP collection)
     try {
       const sanitizedMobile = sanitizePhone(owner.mobile);
       const otpTemplate = process.env.WHATSAPP_OTP_TEMPLATE || 'registration_otp';
       const otpLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
-      
-      const waResponse = await sendWhatsAppTemplate(sanitizedMobile, otpTemplate, otpLang, [owner.verificationOtp], [owner.verificationOtp]);
+      const registrationOtp = await issueOtpRecord(owner.email, 'org_register');
+
+      const waResponse = await sendWhatsAppTemplate(sanitizedMobile, otpTemplate, otpLang, [registrationOtp], [registrationOtp]);
       
       if (waResponse && waResponse.messages && waResponse.messages[0] && waResponse.messages[0].id) {
         console.log(`[Registration] OTP sent to ${sanitizedMobile} using template. ID: ${waResponse.messages[0].id}`);
@@ -349,13 +361,10 @@ export const verifyRegistrationOTP = async (req, res) => {
       return res.status(400).json({ message: 'User is already verified' });
     }
 
-    // Check if OTP matches and is not expired
-    if (user.verificationOtp !== otp) {
-      return res.status(400).json({ message: 'Invalid OTP' });
-    }
-
-    if (user.otpExpires < new Date()) {
-      return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
+    // Verify hashed OTP with brute-force attempt limit
+    const otpVerification = await verifyAndConsumeOtpRecord(user.email, otp, 'org_register');
+    if (!otpVerification.valid) {
+      return res.status(400).json({ message: otpVerification.reason || 'Invalid or expired OTP' });
     }
 
     // Success - mark as verified
@@ -385,12 +394,18 @@ export const verifyRegistrationOTP = async (req, res) => {
       console.error('Failed to send welcome message via WhatsApp:', welcomeError);
     }
 
-    // Generate final JWT token
+    // Generate final JWT token & active Session record
     const token = jwt.sign(
       { id: user._id, role: user.role, organizationId: user.organizationId },
-      process.env.JWT_SECRET || 'your-secret-key',
+      getJwtSecret(),
       { expiresIn: '24h' }
     );
+    await createUserSession({
+      req,
+      userId: user._id,
+      organizationId: user.organizationId || null,
+      token,
+    });
 
     res.json({
       message: 'Mobile number verified successfully',
@@ -401,6 +416,10 @@ export const verifyRegistrationOTP = async (req, res) => {
         role: user.role,
         name: user.name,
         organizationId: user.organizationId,
+        newYearCelebration: {
+          celebratedYear: user.newYearCelebration?.celebratedYear ?? null,
+          trashedYear: user.newYearCelebration?.trashedYear ?? null,
+        },
         isVerified: true
       },
       organization: organization ? {
@@ -435,10 +454,8 @@ export const resendRegistrationOTP = async (req, res) => {
       return res.status(400).json({ message: 'User is already verified' });
     }
 
-    // Generate new OTP
-    user.verificationOtp = generateOTP();
-    user.otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-    await user.save();
+    // Generate new hashed OTP
+    const rawOtp = await issueOtpRecord(user.email, 'org_register');
 
     // Send WhatsApp OTP
     try {
@@ -446,7 +463,7 @@ export const resendRegistrationOTP = async (req, res) => {
       const otpTemplate = process.env.WHATSAPP_OTP_TEMPLATE || 'registration_otp';
       const otpLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
       
-      const waResponse = await sendWhatsAppTemplate(sanitizedMobile, otpTemplate, otpLang, [user.verificationOtp], [user.verificationOtp]);
+      const waResponse = await sendWhatsAppTemplate(sanitizedMobile, otpTemplate, otpLang, [rawOtp], [rawOtp]);
       
       if (waResponse && waResponse.messages && waResponse.messages[0] && waResponse.messages[0].id) {
         console.log(`[Resend OTP] New OTP sent to ${sanitizedMobile} using template. ID: ${waResponse.messages[0].id}`);
@@ -459,8 +476,6 @@ export const resendRegistrationOTP = async (req, res) => {
       console.error('Failed to resend OTP via WhatsApp:', whatsappError);
       return res.status(500).json({ message: 'Failed to send WhatsApp message. Please check the number and try again.' });
     }
-
-    res.json({ message: 'A new OTP has been sent to your WhatsApp number.' });
 
   } catch (error) {
     console.error('Resend OTP error:', error);
@@ -524,8 +539,24 @@ export const getOrganization = async (req, res) => {
     // Superadmin can access any organization
     // Any user (orgadmin, receptionist, doctor, patient) can access their own organization
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
-    
-    if (req.user.role === 'superadmin' || userOrgId === req.params.id) {
+    let hasOrgAccess =
+      req.user.role === 'superadmin' ||
+      userOrgId === req.params.id ||
+      req.tenantId?.toString() === req.params.id;
+
+    if (!hasOrgAccess) {
+      const targetOrg = await Organization.findById(req.params.id).select('ownerId').lean();
+      if (targetOrg?.ownerId && String(targetOrg.ownerId) === String(req.user._id)) {
+        hasOrgAccess = true;
+      } else if (userOrgId && targetOrg?.ownerId) {
+        const userOrg = await Organization.findById(userOrgId).select('ownerId').lean();
+        if (userOrg?.ownerId && String(userOrg.ownerId) === String(targetOrg.ownerId)) {
+          hasOrgAccess = true;
+        }
+      }
+    }
+
+    if (hasOrgAccess) {
       const organization = await Organization.findById(req.params.id)
         .populate('ownerId', 'name email')
         .populate('subscriptionId');
@@ -606,8 +637,19 @@ export const updateOrganization = async (req, res) => {
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
     if (req.user.role === 'superadmin') {
       organization = await Organization.findById(req.params.id);
-    } else if (req.user.role === 'orgadmin' && userOrgId === req.params.id) {
-      organization = await Organization.findById(req.params.id);
+    } else if (['orgadmin', 'admin'].includes(req.user.role)) {
+      const candidateOrg = await Organization.findById(req.params.id);
+      if (candidateOrg) {
+        let canEdit = userOrgId === req.params.id || req.tenantId?.toString() === req.params.id || String(candidateOrg.ownerId) === String(req.user._id);
+        if (!canEdit && userOrgId && candidateOrg.ownerId) {
+          const userOrg = await Organization.findById(userOrgId).select('ownerId').lean();
+          canEdit = Boolean(userOrg?.ownerId && String(userOrg.ownerId) === String(candidateOrg.ownerId));
+        }
+        if (canEdit) organization = candidateOrg;
+      }
+      if (!organization && candidateOrg) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
     } else {
       return res.status(403).json({ message: 'Access denied' });
     }
@@ -636,22 +678,45 @@ export const updateOrganization = async (req, res) => {
       facilities,
     } = req.body;
 
+    const { themePreference } = req.body;
     if (name) organization.name = name;
     if (phone) organization.phone = phone;
     if (website !== undefined) organization.website = website;
     if (address) organization.address = address;
     if (branding) organization.branding = { ...organization.branding, ...branding };
-    if (settings) organization.settings = { ...organization.settings, ...settings };
+    if (settings) {
+      const existingSettings = organization.settings?.toObject
+        ? organization.settings.toObject()
+        : (organization.settings || {});
+      const nextMorningReminder =
+        typeof settings.morningAppointmentReminderEnabled === 'boolean'
+          ? settings.morningAppointmentReminderEnabled
+          : existingSettings.morningAppointmentReminderEnabled === true;
+      organization.settings = {
+        ...existingSettings,
+        ...settings,
+        morningAppointmentReminderEnabled: nextMorningReminder,
+      };
+    }
     if (clinicType) organization.clinicType = clinicType;
     if (specialist) organization.specialist = specialist;
     if (enabledModules) organization.enabledModules = { ...organization.enabledModules, ...enabledModules };
     if (registrationNumber) organization.registrationNumber = registrationNumber;
     if (gstNumber) organization.gstNumber = gstNumber;
-    if (consultationFee !== undefined) organization.consultationFee = consultationFee;
+    if (consultationFee !== undefined) {
+      organization.consultationFee = consultationFee;
+      await syncConsultationFeeServicePrice(organization._id, consultationFee).catch(() => {});
+    }
     if (doctorCapacity !== undefined) organization.doctorCapacity = doctorCapacity;
     if (about !== undefined) organization.about = about;
     if (clinicImages !== undefined) organization.clinicImages = clinicImages;
     if (facilities !== undefined) organization.facilities = facilities;
+    if (themePreference && typeof themePreference === 'object') {
+      organization.themePreference = {
+        ...(organization.themePreference?.toObject ? organization.themePreference.toObject() : organization.themePreference || {}),
+        ...themePreference,
+      };
+    }
 
     await organization.save();
 
@@ -704,10 +769,24 @@ export const getOrganizationStats = async (req, res) => {
   try {
     const orgId = req.params.id;
 
-    // Check access
+    // Check access (superadmin, active tenant, home clinic, or sister clinic)
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
-    if (req.user.role !== 'superadmin' && 
-        userOrgId !== orgId) {
+    let canViewStats =
+      req.user.role === 'superadmin' ||
+      userOrgId === orgId ||
+      req.tenantId?.toString() === orgId;
+    if (!canViewStats && userOrgId) {
+      const [currentOrg, targetOrg] = await Promise.all([
+        Organization.findById(userOrgId).select('ownerId').lean(),
+        Organization.findById(orgId).select('ownerId').lean(),
+      ]);
+      canViewStats = Boolean(
+        targetOrg?.ownerId &&
+        (String(targetOrg.ownerId) === String(req.user._id) ||
+          (currentOrg?.ownerId && String(currentOrg.ownerId) === String(targetOrg.ownerId)))
+      );
+    }
+    if (!canViewStats) {
       return res.status(403).json({ message: 'Access denied' });
     }
 
@@ -1092,5 +1171,718 @@ export const createBranchOrganization = async (req, res) => {
   } catch (error) {
     console.error('Error creating branch organization:', error);
     res.status(500).json({ message: error.message || 'Failed to create branch clinic' });
+  }
+};
+
+
+// ==========================================
+// PRACTICE ONBOARDING & LOCATIONS ENDPOINTS
+// ==========================================
+
+const LOCATION_SUBTITLE_MAP = {
+  physical: 'Physical location',
+  phone: 'Phone call',
+  google_meet: 'Google Meet • Web conference',
+  zoom: 'Zoom • Web conference',
+  doxy: 'Doxy.me • Web conference',
+  teams: 'Microsoft Teams • Web conference',
+  other_video: 'Video call',
+  oviaan_video: 'Video conferencing',
+};
+
+const formatOrgAddressString = (addr) => {
+  if (!addr) return '';
+  if (typeof addr === 'string') return addr.trim();
+  return [addr.street, addr.city, addr.state, addr.zipCode, addr.country]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .join(', ');
+};
+
+const buildOnboardingSnapshot = async (org) => {
+  const Doctor = mongoose.model('Doctor');
+  const Receptionist = mongoose.model('Receptionist');
+  const Patient = mongoose.model('Patient');
+  const DentalProcedureMaster = mongoose.model('DentalProcedureMaster');
+  const UserModel = mongoose.model('User');
+
+  if (!org.teamSettings) org.teamSettings = {};
+  if (!org.teamSettings.inviteToken) {
+    org.teamSettings.inviteToken = crypto.randomBytes(12).toString('hex');
+    if (typeof org.teamSettings.inviteLinkActive !== 'boolean') {
+      org.teamSettings.inviteLinkActive = true;
+    }
+    await org.save().catch(() => {});
+  }
+
+  await ensureConsultationFeeServiceForOrg(org._id).catch(() => {});
+
+  const [servicesCount, doctorsList, receptionistsCount, patientsCount, ownerDoc] = await Promise.all([
+    DentalProcedureMaster.countDocuments({ organizationId: org._id, isActive: true }).catch(() => 0),
+    Doctor.find({ organizationId: org._id }).select('name email phone').lean().catch(() => []),
+    Receptionist.countDocuments({ organizationId: org._id }).catch(() => 0),
+    Patient.countDocuments({ organizationId: org._id }).catch(() => 0),
+    org.ownerId ? UserModel.findById(org.ownerId).select('name email mobile role').lean().catch(() => null) : null,
+  ]);
+
+  const teamPlan = await getTeamPlanAllowance(org._id, {
+    org,
+    doctorsList,
+    receptionistsCount,
+    ownerDoc,
+  });
+  const staffDoctorsCount = teamPlan.doctorsCount;
+  const teamCount = staffDoctorsCount + receptionistsCount;
+  const locations = Array.isArray(org.practiceLocations) ? org.practiceLocations : [];
+  const hasAddedNonVirtualLocation = locations.some((loc) => loc.type !== 'oviaan_video');
+  const progress = org.onboardingProgress || {};
+
+  const completedSteps = {
+    locations: progress.locations?.status === 'completed' || hasAddedNonVirtualLocation,
+    services: progress.services?.status === 'completed' || servicesCount > 0,
+    team: progress.team?.status === 'completed' || teamCount > 0,
+    patients: progress.patients?.status === 'completed' || patientsCount > 0,
+  };
+
+  const skippedSteps = {
+    locations: !completedSteps.locations && progress.locations?.status === 'skipped',
+    services: !completedSteps.services && progress.services?.status === 'skipped',
+    team: !completedSteps.team && progress.team?.status === 'skipped',
+    patients: !completedSteps.patients && progress.patients?.status === 'skipped',
+  };
+
+  const teamSettings = {
+    inviteToken: org.teamSettings?.inviteToken || '',
+    inviteLinkActive: org.teamSettings?.inviteLinkActive !== false,
+    defaultPermissions: mergeTeamPermissions(org.teamSettings?.defaultPermissions),
+    serviceAccessMode: org.teamSettings?.serviceAccessMode === 'specific' ? 'specific' : 'all',
+    allowedServices: Array.isArray(org.teamSettings?.allowedServices) ? org.teamSettings.allowedServices : [],
+    invitedEmails: Array.isArray(org.teamSettings?.invitedEmails) ? org.teamSettings.invitedEmails.slice(-20) : [],
+  };
+
+  return {
+    locations,
+    onboardingProgress: progress,
+    completedSteps,
+    skippedSteps,
+    teamPlan,
+    teamSettings,
+    owner: ownerDoc
+      ? {
+          _id: ownerDoc._id,
+          name: ownerDoc.name,
+          email: ownerDoc.email,
+          mobile: ownerDoc.mobile || org.phone || '',
+          role: 'Owner',
+          memberType: 'owner',
+        }
+      : null,
+    counts: {
+      locations: locations.length,
+      services: servicesCount,
+      team: teamCount,
+      doctors: staffDoctorsCount,
+      receptionists: receptionistsCount,
+      patients: patientsCount,
+    },
+  };
+};
+
+export const getOnboardingStatus = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    let modified = false;
+    if (!Array.isArray(org.practiceLocations)) {
+      org.practiceLocations = [];
+    }
+
+    const hasDefaultVirtual = org.practiceLocations.some((l) => l.type === 'oviaan_video');
+    if (!hasDefaultVirtual) {
+      org.practiceLocations.push({
+        type: 'oviaan_video',
+        displayName: 'Oviaan',
+        subtitle: 'Video conferencing',
+        isDefault: true,
+      });
+      modified = true;
+
+      const registeredAddress = formatOrgAddressString(org.address);
+      const hasPhysical = org.practiceLocations.some((l) => l.type === 'physical');
+      if (registeredAddress && !hasPhysical) {
+        org.practiceLocations.push({
+          type: 'physical',
+          displayName: org.branding?.clinicName || org.name || 'Main Clinic',
+          subtitle: registeredAddress,
+          address: registeredAddress,
+          phone: org.phone || '',
+          isDefault: true,
+        });
+        if (!org.onboardingProgress) org.onboardingProgress = {};
+        if (!org.onboardingProgress.locations?.status || org.onboardingProgress.locations.status === 'pending') {
+          org.onboardingProgress.locations = { status: 'completed', updatedAt: new Date() };
+        }
+      }
+    }
+
+    if (modified) {
+      await org.save();
+    }
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, ...snapshot });
+  } catch (error) {
+    console.error('Error fetching onboarding status:', error);
+    res.status(500).json({ message: 'Failed to load onboarding status' });
+  }
+};
+
+export const addOnboardingLocation = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    const { type = 'physical', displayName, address = '', phone = '', link = '' } = req.body;
+    const trimmedName = String(displayName || '').trim();
+    if (!trimmedName) {
+      return res.status(400).json({ message: 'Display name is required' });
+    }
+
+    const validTypes = ['physical', 'phone', 'google_meet', 'zoom', 'doxy', 'teams', 'other_video', 'oviaan_video'];
+    const resolvedType = validTypes.includes(type) ? type : 'physical';
+
+    const subtitle =
+      resolvedType === 'physical'
+        ? (String(address || '').trim() || 'Physical location')
+        : resolvedType === 'phone'
+        ? (String(phone || '').trim() || 'Phone call')
+        : (String(link || '').trim() || LOCATION_SUBTITLE_MAP[resolvedType] || 'Web conference');
+
+    if (!Array.isArray(org.practiceLocations)) {
+      org.practiceLocations = [];
+    }
+
+    org.practiceLocations.push({
+      type: resolvedType,
+      displayName: trimmedName,
+      subtitle,
+      address: String(address || '').trim(),
+      phone: String(phone || '').trim(),
+      link: String(link || '').trim(),
+      isDefault: false,
+    });
+
+    if (!org.onboardingProgress) org.onboardingProgress = {};
+    org.onboardingProgress.locations = { status: 'completed', updatedAt: new Date() };
+
+    await org.save();
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.status(201).json({ success: true, message: 'Location added successfully', ...snapshot });
+  } catch (error) {
+    console.error('Error adding onboarding location:', error);
+    res.status(500).json({ message: 'Failed to add location' });
+  }
+};
+
+export const updateOnboardingLocation = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const { locationId } = req.params;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    const target = (org.practiceLocations || []).find((loc) => String(loc._id) === String(locationId));
+    if (!target) {
+      return res.status(404).json({ message: 'Location not found' });
+    }
+
+    const { type, displayName, address = '', phone = '', link = '' } = req.body;
+    const trimmedName = String(displayName || '').trim();
+    if (!trimmedName) {
+      return res.status(400).json({ message: 'Display name is required' });
+    }
+
+    const validTypes = ['physical', 'phone', 'google_meet', 'zoom', 'doxy', 'teams', 'other_video', 'oviaan_video'];
+    const resolvedType = validTypes.includes(type) ? type : target.type || 'physical';
+
+    const trimmedAddress = String(address || '').trim();
+    const trimmedPhone = String(phone || '').trim();
+    const trimmedLink = String(link || '').trim();
+
+    target.type = resolvedType;
+    target.displayName = trimmedName;
+    target.address = trimmedAddress;
+    target.phone = trimmedPhone;
+    target.link = trimmedLink;
+    target.subtitle =
+      resolvedType === 'physical'
+        ? (trimmedAddress || 'Physical location')
+        : resolvedType === 'phone'
+        ? (trimmedPhone || 'Phone call')
+        : (trimmedLink || LOCATION_SUBTITLE_MAP[resolvedType] || 'Web conference');
+
+    await org.save();
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, message: 'Location updated successfully', ...snapshot });
+  } catch (error) {
+    console.error('Error updating onboarding location:', error);
+    res.status(500).json({ message: 'Failed to update location' });
+  }
+};
+
+export const deleteOnboardingLocation = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const { locationId } = req.params;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    org.practiceLocations = (org.practiceLocations || []).filter(
+      (loc) => String(loc._id) !== String(locationId)
+    );
+    await org.save();
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, message: 'Location removed', ...snapshot });
+  } catch (error) {
+    console.error('Error removing onboarding location:', error);
+    res.status(500).json({ message: 'Failed to remove location' });
+  }
+};
+
+export const updateOnboardingStep = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const { step, status } = req.body;
+    const validSteps = ['locations', 'services', 'team', 'patients'];
+    const validStatuses = ['pending', 'completed', 'skipped'];
+
+    if (!validSteps.includes(step) || !validStatuses.includes(status)) {
+      return res.status(400).json({ message: 'Invalid onboarding step or status' });
+    }
+
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    if (!org.onboardingProgress) org.onboardingProgress = {};
+    org.onboardingProgress[step] = { status, updatedAt: new Date() };
+    await org.save();
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, ...snapshot });
+  } catch (error) {
+    console.error('Error updating onboarding step:', error);
+    res.status(500).json({ message: 'Failed to update onboarding step' });
+  }
+};
+
+export const updateTeamSettings = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    if (!org.teamSettings) org.teamSettings = {};
+
+    const {
+      inviteLinkActive,
+      regenerateToken,
+      defaultPermissions,
+      serviceAccessMode,
+      allowedServices,
+    } = req.body || {};
+
+    if (typeof inviteLinkActive === 'boolean') {
+      org.teamSettings.inviteLinkActive = inviteLinkActive;
+    }
+    if (regenerateToken || !org.teamSettings.inviteToken) {
+      org.teamSettings.inviteToken = crypto.randomBytes(12).toString('hex');
+    }
+    if (defaultPermissions && typeof defaultPermissions === 'object') {
+      org.teamSettings.defaultPermissions = mergeTeamPermissions(defaultPermissions);
+      org.markModified('teamSettings.defaultPermissions');
+    }
+    if (serviceAccessMode === 'all' || serviceAccessMode === 'specific') {
+      org.teamSettings.serviceAccessMode = serviceAccessMode;
+      if (serviceAccessMode === 'all') {
+        org.teamSettings.allowedServices = [];
+      }
+    }
+    if (Array.isArray(allowedServices)) {
+      org.teamSettings.allowedServices = [
+        ...new Set(allowedServices.map((s) => String(s || '').trim()).filter(Boolean)),
+      ];
+    }
+
+    org.markModified('teamSettings');
+    await org.save();
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, message: 'Team settings saved', ...snapshot });
+  } catch (error) {
+    console.error('Error updating team settings:', error);
+    res.status(500).json({ message: 'Failed to update team settings' });
+  }
+};
+
+export const sendTeamInvites = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    const teamPlan = await getTeamPlanAllowance(org._id);
+    if (!teamPlan.canAddMember) {
+      return res.status(403).json({
+        message: teamPlan.upgradeMessage,
+        limitReached: true,
+        noPlan: !teamPlan.hasPlan,
+        limit: teamPlan.limit,
+        used: teamPlan.used,
+        planLabel: teamPlan.planLabel,
+      });
+    }
+
+    const rawEmails = Array.isArray(req.body?.emails)
+      ? req.body.emails
+      : String(req.body?.emails || '')
+          .split(/[\s,;]+/)
+          .filter(Boolean);
+
+    const validEmails = [
+      ...new Set(
+        rawEmails
+          .map((e) => String(e || '').trim().toLowerCase())
+          .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+      ),
+    ];
+
+    if (validEmails.length === 0) {
+      return res.status(400).json({ message: 'Please enter at least one valid email address.' });
+    }
+
+    if (!org.teamSettings) org.teamSettings = {};
+    if (!org.teamSettings.inviteToken) {
+      org.teamSettings.inviteToken = crypto.randomBytes(12).toString('hex');
+    }
+
+    const loginUrl =
+      String(req.body?.loginUrl || '').trim() ||
+      `${req.protocol}://${req.get('host')}/login?role=staff&org=${encodeURIComponent(org.slug || org._id)}&invite=${org.teamSettings.inviteToken}`;
+
+    const clinicName = org.branding?.clinicName || org.name || 'Oviaan Clinic';
+    const inviterName = req.user?.name || 'Clinic Admin';
+
+    let emailsDispatched = 0;
+    for (const email of validEmails) {
+      const sendRes = await sendTeamInviteEmail({
+        toEmail: email,
+        clinicName,
+        inviterName,
+        loginUrl,
+      });
+      if (sendRes?.sent) emailsDispatched += 1;
+
+      if (!Array.isArray(org.teamSettings.invitedEmails)) {
+        org.teamSettings.invitedEmails = [];
+      }
+      org.teamSettings.invitedEmails.push({
+        email,
+        invitedAt: new Date(),
+        invitedBy: req.user?._id,
+      });
+    }
+
+    org.markModified('teamSettings');
+    await org.save();
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({
+      success: true,
+      message:
+        emailsDispatched > 0
+          ? `Invitation sent to ${validEmails.length} email(s).`
+          : `Invitation recorded for ${validEmails.length} email(s). Share the login link if SMTP is not configured.`,
+      emailsDispatched,
+      invited: validEmails,
+      ...snapshot,
+    });
+  } catch (error) {
+    console.error('Error sending team invites:', error);
+    res.status(500).json({ message: 'Failed to send team invitations' });
+  }
+};
+
+export const updateTeamMemberProfile = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const { memberType, memberId } = req.params;
+    const payload = req.body || {};
+
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    if (memberType === 'owner') {
+      const ownerUser = await User.findById(org.ownerId);
+      if (!ownerUser) {
+        return res.status(404).json({ message: 'Owner profile not found' });
+      }
+      if (payload.name !== undefined && String(payload.name).trim()) {
+        ownerUser.name = String(payload.name).trim();
+      }
+      if (payload.email !== undefined) {
+        ownerUser.email = String(payload.email).trim().toLowerCase();
+      }
+      if (payload.phone !== undefined || payload.mobile !== undefined) {
+        ownerUser.mobile = String(payload.phone ?? payload.mobile ?? '').trim();
+      }
+      await ownerUser.save();
+      const snapshot = await buildOnboardingSnapshot(org);
+      return res.json({ success: true, message: 'Owner profile updated', ...snapshot });
+    }
+
+    if (memberType === 'doctor') {
+      const Doctor = mongoose.model('Doctor');
+      const doctor = await Doctor.findOne({ _id: memberId, organizationId: orgId });
+      if (!doctor) {
+        return res.status(404).json({ message: 'Doctor not found' });
+      }
+      const prevEmail = doctor.email;
+      const prevPhone = doctor.phone;
+
+      if (payload.name !== undefined && String(payload.name).trim()) doctor.name = String(payload.name).trim();
+      if (payload.role !== undefined || payload.customRole !== undefined) {
+        doctor.customRole = String(payload.customRole ?? payload.role ?? 'Doctor').trim();
+        doctor.designation = doctor.customRole;
+      }
+      if (payload.specialization !== undefined && String(payload.specialization).trim()) {
+        doctor.specialization = String(payload.specialization).trim();
+      }
+      if (payload.qualification !== undefined) doctor.qualification = String(payload.qualification || '').trim();
+      if (payload.phone !== undefined || payload.mobile !== undefined) {
+        doctor.phone = String(payload.phone ?? payload.mobile ?? '').trim();
+      }
+      if (payload.email !== undefined) doctor.email = String(payload.email || '').trim().toLowerCase();
+      if (payload.address !== undefined) doctor.address = String(payload.address || '').trim();
+      if (payload.notes !== undefined) doctor.notes = String(payload.notes || '').trim();
+      if (payload.extraDetails && typeof payload.extraDetails === 'object') {
+        doctor.extraDetails = { ...(doctor.extraDetails || {}), ...payload.extraDetails };
+        doctor.markModified('extraDetails');
+      }
+      if (payload.permissions === null) {
+        doctor.permissions = null;
+      } else if (payload.permissions && typeof payload.permissions === 'object') {
+        doctor.permissions = mergeTeamPermissions(org.teamSettings?.defaultPermissions, payload.permissions);
+        doctor.markModified('permissions');
+      }
+      if (['inherit', 'all', 'specific'].includes(payload.serviceAccessMode)) {
+        doctor.serviceAccessMode = payload.serviceAccessMode;
+        if (payload.serviceAccessMode !== 'specific') {
+          doctor.allowedServices = [];
+        }
+      }
+      if (Array.isArray(payload.allowedServices)) {
+        doctor.allowedServices = [
+          ...new Set(payload.allowedServices.map((s) => String(s || '').trim()).filter(Boolean)),
+        ];
+      }
+
+      await doctor.save();
+
+      // Sync corresponding User login account if present
+      const matchUserOr = [];
+      if (doctor.userId) matchUserOr.push({ _id: doctor.userId });
+      if (prevEmail) matchUserOr.push({ email: prevEmail.toLowerCase() });
+      const prevDigits = String(prevPhone || '').replace(/\D/g, '').slice(-10);
+      if (prevDigits.length === 10) matchUserOr.push({ mobile: prevDigits });
+      if (matchUserOr.length > 0) {
+        const linkedUser = await User.findOne({ organizationId: orgId, role: 'doctor', $or: matchUserOr });
+        if (linkedUser) {
+          if (doctor.name) linkedUser.name = doctor.name;
+          if (doctor.email) linkedUser.email = doctor.email;
+          const newDigits = String(doctor.phone || '').replace(/\D/g, '').slice(-10);
+          if (newDigits.length === 10) linkedUser.mobile = newDigits;
+          await linkedUser.save().catch(() => {});
+        }
+      }
+
+      const snapshot = await buildOnboardingSnapshot(org);
+      return res.json({ success: true, message: 'Team member updated', member: doctor, ...snapshot });
+    }
+
+    if (memberType === 'receptionist') {
+      const Receptionist = mongoose.model('Receptionist');
+      const receptionist = await Receptionist.findOne({ _id: memberId, organizationId: orgId });
+      if (!receptionist) {
+        return res.status(404).json({ message: 'Receptionist not found' });
+      }
+      const prevEmail = receptionist.email;
+      const prevPhone = receptionist.phone;
+
+      if (payload.name !== undefined && String(payload.name).trim()) {
+        receptionist.name = String(payload.name).trim();
+      }
+      if (payload.role !== undefined || payload.customRole !== undefined) {
+        receptionist.role = String(payload.role ?? payload.customRole ?? 'Receptionist').trim() || 'Receptionist';
+      }
+      if (payload.phone !== undefined || payload.mobile !== undefined) {
+        receptionist.phone = String(payload.phone ?? payload.mobile ?? '').trim();
+      }
+      if (payload.email !== undefined) receptionist.email = String(payload.email || '').trim().toLowerCase();
+      if (payload.shift !== undefined && ['Morning', 'Afternoon', 'Night', 'Rotating'].includes(payload.shift)) {
+        receptionist.shift = payload.shift;
+      }
+      if (payload.address !== undefined) receptionist.address = String(payload.address || '').trim();
+      if (payload.notes !== undefined) receptionist.notes = String(payload.notes || '').trim();
+      if (payload.extraDetails && typeof payload.extraDetails === 'object') {
+        receptionist.extraDetails = { ...(receptionist.extraDetails || {}), ...payload.extraDetails };
+        receptionist.markModified('extraDetails');
+      }
+      if (payload.permissions === null) {
+        receptionist.permissions = null;
+      } else if (payload.permissions && typeof payload.permissions === 'object') {
+        receptionist.permissions = mergeTeamPermissions(
+          org.teamSettings?.defaultPermissions,
+          payload.permissions
+        );
+        receptionist.markModified('permissions');
+      }
+      if (['inherit', 'all', 'specific'].includes(payload.serviceAccessMode)) {
+        receptionist.serviceAccessMode = payload.serviceAccessMode;
+        if (payload.serviceAccessMode !== 'specific') {
+          receptionist.allowedServices = [];
+        }
+      }
+      if (Array.isArray(payload.allowedServices)) {
+        receptionist.allowedServices = [
+          ...new Set(payload.allowedServices.map((s) => String(s || '').trim()).filter(Boolean)),
+        ];
+      }
+
+      await receptionist.save();
+
+      // Sync corresponding User login account if present
+      const matchUserOr = [];
+      if (receptionist.userId) matchUserOr.push({ _id: receptionist.userId });
+      if (prevEmail) matchUserOr.push({ email: prevEmail.toLowerCase() });
+      const prevDigits = String(prevPhone || '').replace(/\D/g, '').slice(-10);
+      if (prevDigits.length === 10) matchUserOr.push({ mobile: prevDigits });
+      if (matchUserOr.length > 0) {
+        const linkedUser = await User.findOne({ organizationId: orgId, role: 'receptionist', $or: matchUserOr });
+        if (linkedUser) {
+          if (receptionist.name) linkedUser.name = receptionist.name;
+          if (receptionist.email) linkedUser.email = receptionist.email;
+          const newDigits = String(receptionist.phone || '').replace(/\D/g, '').slice(-10);
+          if (newDigits.length === 10) linkedUser.mobile = newDigits;
+          await linkedUser.save().catch(() => {});
+        }
+      }
+
+      const snapshot = await buildOnboardingSnapshot(org);
+      return res.json({ success: true, message: 'Team member updated', member: receptionist, ...snapshot });
+    }
+
+    return res.status(400).json({ message: 'Invalid team member type' });
+  } catch (error) {
+    console.error('Error updating team member:', error);
+    res.status(500).json({ message: 'Failed to update team member' });
+  }
+};
+
+export const deleteTeamMemberProfile = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const { memberType, memberId } = req.params;
+
+    const org = await Organization.findById(orgId);
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    if (memberType === 'doctor') {
+      const Doctor = mongoose.model('Doctor');
+      await Doctor.findOneAndDelete({ _id: memberId, organizationId: orgId });
+    } else if (memberType === 'receptionist') {
+      const Receptionist = mongoose.model('Receptionist');
+      await Receptionist.findOneAndDelete({ _id: memberId, organizationId: orgId });
+    } else {
+      return res.status(400).json({ message: 'Cannot remove owner or invalid member type' });
+    }
+
+    const snapshot = await buildOnboardingSnapshot(org);
+    res.json({ success: true, message: 'Team member removed', ...snapshot });
+  } catch (error) {
+    console.error('Error removing team member:', error);
+    res.status(500).json({ message: 'Failed to remove team member' });
+  }
+};
+
+export const getCalendarStatuses = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    if (!orgId) {
+      return res.status(400).json({ message: 'Organization context required' });
+    }
+    const org = await Organization.findById(orgId).select('calendarStatuses');
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+    const calendarStatuses = normalizeCalendarStatuses(org.calendarStatuses);
+    res.json({ calendarStatuses });
+  } catch (error) {
+    console.error('Error fetching calendar statuses:', error);
+    res.status(500).json({ message: 'Failed to fetch calendar statuses' });
+  }
+};
+
+export const updateCalendarStatuses = async (req, res) => {
+  try {
+    const orgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    if (!orgId) {
+      return res.status(400).json({ message: 'Organization context required' });
+    }
+    const { calendarStatuses: rawList } = req.body || {};
+    if (!Array.isArray(rawList)) {
+      return res.status(400).json({ message: 'calendarStatuses array is required' });
+    }
+
+    const normalized = normalizeCalendarStatuses(rawList);
+    const org = await Organization.findByIdAndUpdate(
+      orgId,
+      { $set: { calendarStatuses: normalized } },
+      { new: true }
+    ).select('calendarStatuses');
+
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+
+    res.json({
+      success: true,
+      message: 'Calendar statuses updated successfully',
+      calendarStatuses: normalizeCalendarStatuses(org.calendarStatuses),
+    });
+  } catch (error) {
+    console.error('Error updating calendar statuses:', error);
+    res.status(500).json({ message: 'Failed to update calendar statuses' });
   }
 };

@@ -1,6 +1,8 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import Session from '../models/Session.js';
 import Organization from '../models/Organization.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
 import { createOviaanLiveSession } from '../services/oviaanVoiceService.js';
 import { getOviaanAiStatusForOrg, consumeOviaanVoiceSeconds } from '../services/oviaanPlanService.js';
 
@@ -23,7 +25,7 @@ export const registerOviaanVoiceSocket = (io) => {
         return next(new Error('Authentication token required'));
       }
 
-      const jwtSecret = process.env.JWT_SECRET || 'your-secret-key';
+      const jwtSecret = getJwtSecret();
       const decoded = jwt.verify(rawToken, jwtSecret);
       const user = await User.findById(decoded.id).populate('organizationId').lean();
 
@@ -31,18 +33,38 @@ export const registerOviaanVoiceSocket = (io) => {
         return next(new Error('User not found'));
       }
 
+      const activeSession = await Session.findOne({ token: rawToken, userId: user._id, isRevoked: false }).lean();
+      if (!activeSession) {
+        return next(new Error('Session expired or revoked'));
+      }
+
       if (!ALLOWED_STAFF_ROLES.has(user.role)) {
         return next(new Error('Voice agent is available only for clinic staff'));
       }
 
+      const userOrgId = user.organizationId?._id || user.organizationId || null;
       const orgId =
-        decoded.organizationId ||
-        user.organizationId?._id ||
-        user.organizationId ||
-        socket.handshake.auth?.organizationId;
+        user.role === 'superadmin'
+          ? (socket.handshake.auth?.organizationId || decoded.organizationId || userOrgId)
+          : (decoded.organizationId || userOrgId);
 
       if (!orgId) {
         return next(new Error('Clinic organization context is required'));
+      }
+
+      if (user.role !== 'superadmin' && userOrgId && String(orgId) !== String(userOrgId)) {
+        const [userOrg, targetOrg] = await Promise.all([
+          Organization.findById(userOrgId).select('ownerId').lean(),
+          Organization.findById(orgId).select('ownerId').lean(),
+        ]);
+        const sameOwner = Boolean(
+          targetOrg?.ownerId &&
+          (String(targetOrg.ownerId) === String(user._id) ||
+            (userOrg?.ownerId && String(targetOrg.ownerId) === String(userOrg.ownerId)))
+        );
+        if (!sameOwner) {
+          return next(new Error('Unauthorized organization context'));
+        }
       }
 
       let clinicName = user.organizationId?.name || '';

@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
 import {
   getDentistDashboard,
@@ -12,7 +12,10 @@ import {
   uploadDentalImage,
   deleteDentalImage,
   getCustomProcedures,
-  createCustomProcedure
+  createCustomProcedure,
+  updateCustomProcedure,
+  deleteCustomProcedure,
+  syncCustomProceduresBulk
 } from '../controllers/dentistController.js';
 import {
   createDentalQuotation,
@@ -27,9 +30,10 @@ import {
 
 const router = express.Router();
 
-// Apply auth and multi-tenancy middleware
+// Apply auth, multi-tenancy, and clinic staff check
 router.use(authenticateToken);
 router.use(requireTenant);
+router.use(requireAdminOrReceptionistOrDoctor);
 
 // Dashboard stats route
 router.get('/dashboard', getDentistDashboard);
@@ -61,5 +65,8 @@ router.delete('/images/:imageId', deleteDentalImage);
 // Custom persistent procedure master list
 router.get('/procedures', getCustomProcedures);
 router.post('/procedures', createCustomProcedure);
+router.put('/procedures/:id', updateCustomProcedure);
+router.delete('/procedures/:id', deleteCustomProcedure);
+router.post('/procedures/bulk', syncCustomProceduresBulk);
 
 export default router;

@@ -20,7 +20,8 @@ import {
   Settings,
   X,
   ChevronRight,
-  Store
+  Store,
+  Headphones
 } from 'lucide-react';
 import { 
   AreaChart, 
@@ -39,6 +40,8 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import SuperAdminSidebar from './SuperAdminSidebar.jsx';
 import { SuperAdminDashboardSkeleton } from '../../components/Shared/SuperAdminSkeletons';
+import DateInput from '../../components/common/DateInput';
+import { formatDateToYMD } from '../../utils/dateUtils';
 
 const SuperAdminDashboard = () => {
   const [dashboardData, setDashboardData] = useState(null);
@@ -120,8 +123,8 @@ const SuperAdminDashboard = () => {
     setOverrideData({
       plan: org.subscriptionId?.plan || 'basic',
       amount: org.subscriptionId?.amount || 0,
-      endDate: org.subscriptionId?.endDate ? new Date(org.subscriptionId.endDate).toISOString().split('T')[0] : '',
-      trialEndDate: org.trialEndDate ? new Date(org.trialEndDate).toISOString().split('T')[0] : '',
+      endDate: org.subscriptionId?.endDate ? formatDateToYMD(org.subscriptionId.endDate) : '',
+      trialEndDate: org.trialEndDate ? formatDateToYMD(org.trialEndDate) : '',
       overrideNote: org.subscriptionId?.overrideNote || ''
     });
     setIsOverrideModalOpen(true);
@@ -180,7 +183,7 @@ const SuperAdminDashboard = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
           <QuickActionButton 
             label="Manage Organizations" 
             icon={Building2} 
@@ -206,12 +209,55 @@ const SuperAdminDashboard = () => {
             color="bg-orange-50 text-orange-600"
           />
           <QuickActionButton 
+            label={overview?.newSupportRequests ? `Support (${overview.newSupportRequests} New)` : 'Support & Setup Calls'} 
+            icon={Headphones} 
+            onClick={() => navigate('/superadmin/messages')} 
+            color="bg-violet-50 text-violet-600"
+          />
+          <QuickActionButton 
             label="System Settings" 
             icon={Settings} 
             onClick={() => navigate('/superadmin/settings')} 
             color="bg-slate-100 text-slate-700"
           />
       </div>
+
+      {overview?.newSupportRequests > 0 && (
+        <div className="bg-gradient-to-r from-[#ebe5fc]/70 via-white to-emerald-50/60 border border-purple-200/80 rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#5B21B6] text-white flex items-center justify-center shrink-0 shadow-md">
+              <Headphones size={22} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-black text-slate-900">
+                  {overview.newSupportRequests} New Clinic Support {overview.newSupportRequests === 1 ? 'Request' : 'Requests'}
+                </h3>
+                {overview.newSetupCallRequests > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-[#5B21B6] text-xs font-bold">
+                    {overview.newSetupCallRequests} Setup Call
+                  </span>
+                )}
+                {overview.newTeamChatRequests > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold">
+                    {overview.newTeamChatRequests} Team Chat
+                  </span>
+                )}
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                Clinics clicked "Need a hand?" in Get Started and requested assistance.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => navigate('/superadmin/messages')}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-[#5B21B6] hover:bg-[#4C1D95] text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer shrink-0"
+          >
+            <span>View All Requests</span>
+            <ChevronRight size={16} />
+          </button>
+        </div>
+      )}
           
       {/* Main Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -418,7 +464,7 @@ const SuperAdminDashboard = () => {
                           </span>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-red-600">
-                          {new Date(org.trialEndDate || org.subscriptionId?.endDate).toLocaleDateString()}
+                          {new Date(org.trialEndDate || org.subscriptionId?.endDate).toLocaleDateString('en-GB')}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">
                            <p className="text-sm font-medium text-gray-700">{org.ownerId?.email}</p>
@@ -493,7 +539,7 @@ const SuperAdminDashboard = () => {
                           </div>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-600">
-                          {new Date(org.createdAt).toLocaleDateString()}
+                          {new Date(org.createdAt).toLocaleDateString('en-GB')}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">
                           <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
@@ -657,8 +703,7 @@ const ManualOverrideModal = ({ isOpen, onClose, onSave, data, setData, organizat
             <div className="grid grid-cols-2 gap-4">
                <div className="space-y-1.5">
                   <label className="text-xs font-bold text-gray-400 uppercase">Trial Expiry</label>
-                  <input 
-                    type="date"
+                  <DateInput 
                     value={data.trialEndDate}
                     onChange={(e) => setData({...data, trialEndDate: e.target.value})}
                     className="w-full p-3 bg-gray-50 border border-gray-100 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"
@@ -666,8 +711,7 @@ const ManualOverrideModal = ({ isOpen, onClose, onSave, data, setData, organizat
                </div>
                <div className="space-y-1.5">
                   <label className="text-xs font-bold text-gray-400 uppercase">Subscription Expiry</label>
-                  <input 
-                    type="date"
+                  <DateInput 
                     value={data.endDate}
                     onChange={(e) => setData({...data, endDate: e.target.value})}
                     className="w-full p-3 bg-gray-50 border border-gray-100 rounded-xl text-sm font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"

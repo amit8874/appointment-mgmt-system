@@ -1,5 +1,6 @@
-import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, CalendarPlus, Phone, Download, MessageSquare, Upload, ChevronRight, Plus } from 'lucide-react';
+import { Search, User, Users, Trash2, X, AlertTriangle, PlusCircle, Eye, CheckCircle, XCircle, Clock, MoreVertical, FileText, StickyNote, CalendarPlus, Phone, Download, MessageSquare, Upload, ChevronRight, Plus } from 'lucide-react';
 import { exportPatientsToExcel } from "../../../utils/excelExport";
+import { formatDateDDMMYYYY } from "../../../utils/dateUtils";
 import { DoctorScreenHeader, DoctorStatusBadge, DoctorEmptyState } from '../../../components/doctor/OviaanDoctorUI';
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
@@ -14,6 +15,20 @@ import DailyCaseRegisterModal from "../../../components/Shared/DailyCaseRegister
 import { useAuth } from "../../../context/AuthContext";
 import DentalConsentFormModal from "./DentalConsentFormModal";
 import BulkMessageModal from "../../../components/Patient/BulkMessageModal";
+import QuickNoteModal from "../../../components/Shared/QuickNoteModal";
+import {
+  ServiceColorPillsCell,
+  ServicesFilterDropdown,
+  AppointmentFilterDropdown,
+  patientMatchesServiceFilter,
+  patientMatchesAppointmentFilter,
+} from "../../../components/Shared/PatientServicesControls";
+import {
+  usePatientDirectoryColumns,
+  PatientColumnsDropdown,
+} from "../../../components/Shared/PatientDirectoryColumns";
+import { openPrintablePatientReport } from "../../../utils/mobileExport";
+import OviaanSourceBadge from "../../../components/common/OviaanSourceBadge";
 
 const PatientPanel = ({
   onViewPatient,
@@ -33,7 +48,14 @@ const PatientPanel = ({
   searchTerm: globalSearchTerm,
   onSearchChange
 }) => {
-  const { isDentistClinic } = useAuth();
+  const { user, isDentistClinic } = useAuth();
+  const {
+    config: columnsConfig,
+    visibleColumns,
+    toggleColumn,
+    reorderColumn,
+    resetToDefault,
+  } = usePatientDirectoryColumns(user?.organizationId || user?.organization?._id || user?.organization);
   const [localSearchTerm, setLocalSearchTerm] = useState(globalSearchTerm || "");
   const [deletingId, setDeletingId] = useState(null);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -42,6 +64,7 @@ const PatientPanel = ({
   const [menuPos, setMenuPos] = useState({ top: 0, right: 0 });
   const [activeMenuPatient, setActiveMenuPatient] = useState(null);
   const [mobileActionPatient, setMobileActionPatient] = useState(null);
+  const [activeNotePatient, setActiveNotePatient] = useState(null);
 
   const handleMenuClick = (e, p) => {
     e.stopPropagation();
@@ -65,6 +88,8 @@ const PatientPanel = ({
     setActiveMenuPatient(p);
   };
   const [statusFilter, setStatusFilter] = useState("All");
+  const [serviceFilter, setServiceFilter] = useState("");
+  const [appointmentFilter, setAppointmentFilter] = useState("");
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedPatientForPayment, setSelectedPatientForPayment] = useState(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -100,7 +125,7 @@ const PatientPanel = ({
   // Clear selection on page change or filter change
   useEffect(() => {
     setSelectedPatientIds([]);
-  }, [serverCurrentPage, statusFilter, isSeeAll]);
+  }, [serverCurrentPage, statusFilter, serviceFilter, appointmentFilter, isSeeAll]);
 
 
 
@@ -134,9 +159,13 @@ const PatientPanel = ({
         matchesStatus = patientStatus === 'dead';
       }
 
-      return matchesStatus;
+      return (
+        matchesStatus &&
+        patientMatchesServiceFilter(patient, serviceFilter) &&
+        patientMatchesAppointmentFilter(patient, appointmentFilter)
+      );
     });
-  }, [patients, statusFilter]);
+  }, [patients, statusFilter, serviceFilter, appointmentFilter]);
 
   // Use the filtered patients directly (already limited by server)
   const paginatedPatients = filteredPatients;
@@ -193,6 +222,99 @@ const PatientPanel = ({
     }
   };
 
+  const renderAdminCellContent = (colKey, p) => {
+    switch (colKey) {
+      case 'patientId':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm font-semibold text-gray-900 dark:text-gray-100">
+            {p.patientId || p.id || '-'}
+          </td>
+        );
+      case 'patientName':
+        return (
+          <td key={colKey} className="px-6 py-4">
+            <button
+              onClick={() => handleViewProfile(p)}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-200 hover:underline transition-colors text-left"
+              title="View Patient Profile"
+            >
+              <OviaanSourceBadge record={p} size="xs" />
+              <span>{p.name || '-'}</span>
+            </button>
+            {p.lastShortId && (
+              <div className="text-[10px] text-blue-500 font-bold uppercase tracking-tighter">Last Appt ID: {p.lastShortId}</div>
+            )}
+          </td>
+        );
+      case 'age':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+            {p.age || '-'}
+          </td>
+        );
+      case 'phone':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+            {p.mobile || p.phone || p.contactNumber || p.contact || '-'}
+          </td>
+        );
+      case 'appointmentDate':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
+            {formatDateDDMMYYYY(p.lastVisit, '-')}
+          </td>
+        );
+      case 'amount':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm font-semibold text-gray-700 dark:text-gray-200">
+            ₹{(p.totalAmount !== undefined && p.totalAmount !== null ? p.totalAmount : ((p.paidAmount || 0) + (p.pendingAmount || 0))).toLocaleString('en-US')}
+          </td>
+        );
+      case 'services':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm">
+            <ServiceColorPillsCell services={p.performedServices} />
+          </td>
+        );
+      case 'payment':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm">
+            {p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0)) ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 border border-green-200">
+                <CheckCircle className="w-3 h-3" /> Paid
+              </span>
+            ) : p.paymentStatus === 'cancelled' ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700 border border-red-200">
+                <XCircle className="w-3 h-3" /> Cancelled
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
+                <Clock className="w-3 h-3" /> Pending{p.pendingAmount > 0 ? ` ₹${p.pendingAmount.toLocaleString('en-US')}` : ''}
+              </span>
+            )}
+          </td>
+        );
+      case 'actions':
+        return (
+          <td key={colKey} className="px-6 py-4 text-sm relative">
+            <div className="flex items-center gap-2">
+              <button
+                data-patient-menu-trigger="true"
+                onClick={(e) => handleMenuClick(e, p)}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="p-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 transition-colors cursor-pointer"
+                title="More options"
+              >
+                <MoreVertical className="h-4 w-4 text-gray-600 dark:text-gray-300" />
+              </button>
+            </div>
+          </td>
+        );
+      default:
+        return null;
+    }
+  };
+
   // Close menu when clicking outside
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -217,9 +339,11 @@ const PatientPanel = ({
   const handleReappointment = (patient) => {
     setOpenMenuId(null);
     const rebookInfo = {
-      patientName: patient.name,
-      firstName: patient.firstName || patient.name?.split(' ')[0] || '',
-      lastName: patient.lastName || patient.name?.split(' ').slice(1).join(' ') || '',
+      patientName: patient.name || patient.fullName || '',
+      fullName: patient.fullName || patient.name || '',
+      designation: patient.designation || '',
+      firstName: patient.firstName || (patient.fullName || patient.name)?.split(' ')[0] || '',
+      lastName: patient.lastName || (patient.fullName || patient.name)?.split(' ').slice(1).join(' ') || '',
       patientPhone: patient.mobile || patient.phone || patient.contactNumber || patient.contact || '',
       patientEmail: patient.email || '',
       patientId: patient.patientId,
@@ -316,8 +440,12 @@ const PatientPanel = ({
       // Find the patient's billing records
       const billsResponse = await api.get('/billing');
 
+      const billsList = Array.isArray(billsResponse.data)
+        ? billsResponse.data
+        : (billsResponse.data?.bills || []);
+
       // Match by patientId or patient name
-      const patientBills = billsResponse.data.filter(bill => {
+      const patientBills = billsList.filter(bill => {
         const billPatientId = String(bill.patientId || '');
         const patientIdStr = String(patient.patientId || '');
         const patientIdObj = String(patient._id || '');
@@ -353,15 +481,12 @@ const PatientPanel = ({
         console.log('Patient update error:', e);
       }
 
-      toast.success(`${patient.name} has been marked as active (${updatedCount} bills updated)`);
+      const displayName = patient.fullName || patient.name || 'Patient';
+      toast.success(`${displayName} has been marked as active (${updatedCount} bills updated)`);
 
-      // Small delay to ensure database updates are committed before refresh
-      setTimeout(() => {
-        if (onAddPatient) {
-          onAddPatient();
-        }
-        window.location.reload();
-      }, 500);
+      if (onRefresh) {
+        onRefresh();
+      }
     } catch (error) {
       console.error('Error marking patient as undead:', error);
       toast.error('Error updating patient status: ' + (error.message || 'Unknown error'));
@@ -424,52 +549,7 @@ const PatientPanel = ({
 
   const handleGenerateReport = (patient) => {
     setOpenMenuId(null);
-    // Generate a simple report - could be expanded to generate PDF, etc.
-    const reportData = {
-      patientName: patient.name,
-      patientId: patient.patientId,
-      phone: patient.phone,
-      email: patient.email,
-      paymentStatus: patient.paymentStatus,
-      paidAmount: patient.paidAmount,
-      pendingAmount: patient.pendingAmount,
-      generatedAt: new Date().toLocaleString()
-    };
-
-    // Open report in new window
-    const reportWindow = window.open('', '_blank');
-    reportWindow.document.write(`
-      <html>
-        <head>
-          <title>Patient Report - ${patient.name}</title>
-          <style>
-            body { font-family: Arial, sans-serif; padding: 20px; }
-            h1 { color: #333; }
-            table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-            td { padding: 10px; border-bottom: 1px solid #ddd; }
-            td:first-child { font-weight: bold; width: 40%; }
-            .header { background: #f5f5f5; padding: 20px; margin-bottom: 20px; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <h1>Patient Report</h1>
-            <p>Generated: ${reportData.generatedAt}</p>
-          </div>
-          <table>
-            <tr><td>Patient Name:</td><td>${reportData.patientName}</td></tr>
-            <tr><td>Patient ID:</td><td>${reportData.patientId}</td></tr>
-            <tr><td>Phone:</td><td>${reportData.phone || 'N/A'}</td></tr>
-            <tr><td>Email:</td><td>${reportData.email || 'N/A'}</td></tr>
-            <tr><td>Payment Status:</td><td>${reportData.paymentStatus}</td></tr>
-            <tr><td>Paid Amount:</td><td>₹${reportData.paidAmount || 0}</td></tr>
-            <tr><td>Pending Amount:</td><td>₹${reportData.pendingAmount || 0}</td></tr>
-          </table>
-          <script>window.print()</script>
-        </body>
-      </html>
-    `);
-    reportWindow.document.close();
+    openPrintablePatientReport(patient);
   };
 
   return (
@@ -587,24 +667,39 @@ const PatientPanel = ({
                 {status} ({statusCounts[status]})
               </button>
             ))}
+            <ServicesFilterDropdown
+              selectedService={serviceFilter}
+              onSelectService={setServiceFilter}
+              variant="pill"
+            />
+            <AppointmentFilterDropdown
+              selectedFilter={appointmentFilter}
+              onSelectFilter={setAppointmentFilter}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <PatientColumnsDropdown
+              config={columnsConfig}
+              onToggleColumn={toggleColumn}
+              onReorderColumn={reorderColumn}
+              onResetDefault={resetToDefault}
+            />
             {isSeeAll ? (
               <button
                 type="button"
                 onClick={() => handleToggleSeeAll(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 rounded-lg text-xs font-bold hover:bg-indigo-100 transition-all shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--theme-dir-tint,#EEF2FF)] dark:bg-slate-800 text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-200 border border-[var(--theme-dir-border,#110A3B)] dark:border-blue-400 rounded-lg text-xs font-bold hover:opacity-90 transition-all shadow-xs cursor-pointer"
                 title="Switch back to 15 patients per page"
               >
-                <span>Viewing: <strong className="font-black text-indigo-900 dark:text-indigo-100">All ({totalItems || patients.length})</strong></span>
-                <span className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded font-black">Show 15 / Page</span>
+                <span>Viewing: <strong className="font-black text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-100">All ({totalItems || patients.length})</strong></span>
+                <span className="text-[10px] bg-[var(--theme-dir-primary,#110A3B)] text-white px-2 py-0.5 rounded font-black">Show 15 / Page</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => handleToggleSeeAll(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--theme-dir-tint,#EEF2FF)] dark:bg-slate-800 text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-200 border border-[var(--theme-dir-border,#110A3B)] dark:border-blue-400 hover:bg-[var(--theme-dir-primary,#110A3B)] hover:text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
                 title="See all patients on one page"
               >
                 <Users className="w-3.5 h-3.5" />
@@ -660,8 +755,7 @@ const PatientPanel = ({
               </p>
               <button
                 onClick={() => {
-                  setPatientsError(null);
-                  fetchPatients();
+                  if (onRefresh) onRefresh();
                 }}
                 className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors"
               >
@@ -700,60 +794,88 @@ const PatientPanel = ({
           <>
             {/* Mobile Card Directory View */}
             <div className="md:hidden space-y-2.5">
-              {paginatedPatients.map((p) => {
-                const displayName = p.name || p.fullName || 'Patient';
-                const initials = displayName.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase() || 'P';
-                const payStatus = p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0))
-                  ? 'Paid'
-                  : p.paymentStatus === 'cancelled'
-                  ? 'Cancelled'
-                  : 'Pending';
+              {(() => {
+                const visibleColKeys = new Set((visibleColumns || []).map((c) => c.key));
+                return paginatedPatients.map((p) => {
+                  const displayName = p.name || p.fullName || 'Patient';
+                  const initials = displayName.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase() || 'P';
+                  const phoneVal = p.mobile || p.phone || p.contactNumber || p.contact;
+                  const apptDateVal = p.lastVisit || p.date;
+                  const amountVal =
+                    p.totalAmount !== undefined && p.totalAmount !== null
+                      ? p.totalAmount
+                      : (p.paidAmount || 0) + (p.pendingAmount || 0);
+                  const payStatus = p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0))
+                    ? 'Paid'
+                    : p.paymentStatus === 'cancelled'
+                    ? 'Cancelled'
+                    : 'Pending';
 
-                return (
-                  <div
-                    key={p._id}
-                    className="oviaan-card px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleViewProfile(p)}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                  const metaParts = [];
+                  if (visibleColKeys.has('patientId')) metaParts.push(`ID: ${p.patientId || p.id || '-'}`);
+                  if (visibleColKeys.has('age') && p.age) metaParts.push(`${p.age} yrs`);
+                  if (visibleColKeys.has('phone') && phoneVal) metaParts.push(phoneVal);
+                  if (visibleColKeys.has('appointmentDate') && apptDateVal) metaParts.push(formatDateDDMMYYYY(apptDateVal, apptDateVal));
+                  if (visibleColKeys.has('amount')) metaParts.push(`₹${Number(amountVal || 0).toLocaleString('en-US')}`);
+
+                  return (
+                    <div
+                      key={p._id}
+                      className="oviaan-card px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform"
                     >
-                      <div className="w-11 h-11 rounded-full bg-[#EDE7FF] text-[#5120C8] font-bold text-sm flex items-center justify-center shrink-0">
-                        {initials}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-bold text-[#1E1B4B] truncate">{displayName}</p>
-                        </div>
-                        <p className="text-xs text-slate-500 truncate mt-0.5">
-                          P. ID: {p.patientId || p.id || '-'} {p.mobile || p.phone || p.contactNumber ? `• ${p.mobile || p.phone || p.contactNumber}` : ''}
-                        </p>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <DoctorStatusBadge status={payStatus} />
-                      <button
-                        type="button"
-                        onClick={() => setMobileActionPatient({ ...p, fullName: displayName, phone: p.mobile || p.phone || p.contactNumber })}
-                        className="p-1.5 rounded-lg text-slate-400 hover:bg-[#EDE7FF] hover:text-[#5120C8] cursor-pointer"
-                        aria-label="Patient actions"
-                      >
-                        <MoreVertical className="h-4 w-4" />
-                      </button>
                       <button
                         type="button"
                         onClick={() => handleViewProfile(p)}
-                        className="p-1 rounded-lg text-slate-400 hover:text-[#5120C8] cursor-pointer"
-                        aria-label="Open profile"
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <ChevronRight className="h-4 w-4" />
+                        <div className="w-11 h-11 rounded-full bg-[#EDE7FF] text-[#5120C8] font-bold text-sm flex items-center justify-center shrink-0">
+                          {initials}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            {visibleColKeys.has('patientName') && <OviaanSourceBadge record={p} size="xs" />}
+                            <p className="text-sm font-bold text-[#1E1B4B] truncate">
+                              {visibleColKeys.has('patientName') ? displayName : `#${p.patientId || p.id || '-'}`}
+                            </p>
+                          </div>
+                          {metaParts.length > 0 && (
+                            <p className="text-xs text-slate-500 truncate mt-0.5">
+                              {metaParts.join(' • ')}
+                            </p>
+                          )}
+                          {visibleColKeys.has('services') && Array.isArray(p.performedServices) && p.performedServices.length > 0 && (
+                            <div className="mt-1.5">
+                              <ServiceColorPillsCell services={p.performedServices} />
+                            </div>
+                          )}
+                        </div>
                       </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {visibleColKeys.has('payment') && <DoctorStatusBadge status={payStatus} />}
+                        {visibleColKeys.has('actions') && (
+                          <button
+                            type="button"
+                            onClick={() => setMobileActionPatient({ ...p, fullName: displayName, phone: phoneVal })}
+                            className="p-1.5 rounded-lg text-slate-400 hover:bg-[#EDE7FF] hover:text-[#5120C8] cursor-pointer"
+                            aria-label="Patient actions"
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleViewProfile(p)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-[#5120C8] cursor-pointer"
+                          aria-label="Open profile"
+                        >
+                          <ChevronRight className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
             </div>
 
             {/* Desktop Table View */}
@@ -778,30 +900,11 @@ const PatientPanel = ({
                         className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                       />
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Patient ID
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Patient Name
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Age
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Phone
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Appointment Date
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Amount (₹)
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Payment
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Actions
-                    </th>
+                    {visibleColumns.map((col) => (
+                      <th key={col.key} className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                        {col.label}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-100 dark:divide-gray-700">
@@ -826,62 +929,7 @@ const PatientPanel = ({
                           className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                         />
                       </td>
-                      <td className="px-6 py-4 text-sm font-semibold text-gray-900 dark:text-gray-100">
-                        {p.patientId || p.id || '-'}
-                      </td>
-                      <td className="px-6 py-4">
-                        <button
-                          onClick={() => handleViewProfile(p)}
-                          className="text-sm font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-200 hover:underline transition-colors text-left"
-                          title="View Patient Profile"
-                        >
-                          {p.name || '-'}
-                        </button>
-                        {p.lastShortId && (
-                          <div className="text-[10px] text-blue-500 font-bold uppercase tracking-tighter">Last Appt ID: {p.lastShortId}</div>
-                        )}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.age || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.mobile || p.phone || p.contactNumber || p.contact || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.lastVisit || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                        ₹{(p.totalAmount !== undefined && p.totalAmount !== null ? p.totalAmount : ((p.paidAmount || 0) + (p.pendingAmount || 0))).toLocaleString('en-US')}
-                      </td>
-                      <td className="px-6 py-4 text-sm">
-                        {p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0)) ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 border border-green-200">
-                            <CheckCircle className="w-3 h-3" /> Paid
-                          </span>
-                        ) : p.paymentStatus === 'cancelled' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700 border border-red-200">
-                            <XCircle className="w-3 h-3" /> Cancelled
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
-                            <Clock className="w-3 h-3" /> Pending{p.pendingAmount > 0 ? ` ₹${p.pendingAmount.toLocaleString('en-US')}` : ''}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-6 py-4 text-sm relative">
-                        <div className="flex items-center gap-2">
-
-                          <button
-                            data-patient-menu-trigger="true"
-                            onClick={(e) => handleMenuClick(e, p)}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            className="p-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 transition-colors cursor-pointer"
-                            title="More options"
-                          >
-                            <MoreVertical className="h-4 w-4 text-gray-600 dark:text-gray-300" />
-                          </button>
-                        </div>
-                      </td>
+                      {visibleColumns.map((col) => renderAdminCellContent(col.key, p))}
                     </tr>
                   );
                   })}
@@ -929,13 +977,13 @@ const PatientPanel = ({
       className="space-y-6 sm:space-y-8 p-4 sm:p-8 pb-24 sm:pb-8 w-full max-w-full overflow-x-hidden"
     >
       {/*Header Section */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <h2 className="text-xl font-bold text-gray-800 dark:text-gray-50 flex items-center transition-all">
           <User className="w-5 h-5 mr-2 text-blue-600" /> Patient Directory
         </h2>
 
-        <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
-          <div className="relative flex-1 sm:w-64">
+        <div className="flex flex-col sm:flex-row md:flex-col xl:flex-row gap-3 w-full xl:w-auto">
+          <div className="relative flex-1 sm:w-64 md:flex-none md:w-72 xl:flex-1 xl:w-64">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <Search className="h-5 w-5 text-gray-400" />
             </div>
@@ -947,7 +995,7 @@ const PatientPanel = ({
               className="block w-full pl-10 pr-3 py-2 border border-gray-300 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-500 focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm sm:text-base"
             />
           </div>
-          <div className="flex flex-row gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap xl:flex-nowrap gap-2 w-full xl:w-auto">
 
             <button
               onClick={() => exportPatientsToExcel(patients)}
@@ -1028,24 +1076,39 @@ const PatientPanel = ({
                 </span>
               </button>
             ))}
+            <ServicesFilterDropdown
+              selectedService={serviceFilter}
+              onSelectService={setServiceFilter}
+              variant="admin"
+            />
+            <AppointmentFilterDropdown
+              selectedFilter={appointmentFilter}
+              onSelectFilter={setAppointmentFilter}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <PatientColumnsDropdown
+              config={columnsConfig}
+              onToggleColumn={toggleColumn}
+              onReorderColumn={reorderColumn}
+              onResetDefault={resetToDefault}
+            />
             {isSeeAll ? (
               <button
                 type="button"
                 onClick={() => handleToggleSeeAll(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 rounded-lg text-xs font-bold hover:bg-indigo-100 transition-all shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--theme-dir-tint,#EEF2FF)] dark:bg-slate-800 text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-200 border border-[var(--theme-dir-border,#110A3B)] dark:border-blue-400 rounded-lg text-xs font-bold hover:opacity-90 transition-all shadow-xs cursor-pointer"
                 title="Switch back to 15 patients per page"
               >
-                <span>Viewing: <strong className="font-black text-indigo-900 dark:text-indigo-100">All ({totalItems || patients.length})</strong></span>
-                <span className="text-[10px] bg-indigo-600 text-white px-2 py-0.5 rounded font-black">Show 15 / Page</span>
+                <span>Viewing: <strong className="font-black text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-100">All ({totalItems || patients.length})</strong></span>
+                <span className="text-[10px] bg-[var(--theme-dir-primary,#110A3B)] text-white px-2 py-0.5 rounded font-black">Show 15 / Page</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => handleToggleSeeAll(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--theme-dir-tint,#EEF2FF)] dark:bg-slate-800 text-[var(--theme-dir-primary,#110A3B)] dark:text-blue-200 border border-[var(--theme-dir-border,#110A3B)] dark:border-blue-400 hover:bg-[var(--theme-dir-primary,#110A3B)] hover:text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
                 title="See all patients on one page"
               >
                 <Users className="w-3.5 h-3.5" />
@@ -1101,8 +1164,7 @@ const PatientPanel = ({
               </p>
               <button
                 onClick={() => {
-                  setPatientsError(null);
-                  fetchPatients();
+                  if (onRefresh) onRefresh();
                 }}
                 className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors"
               >
@@ -1159,30 +1221,11 @@ const PatientPanel = ({
                         className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                       />
                     </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Patient ID
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Patient Name
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Age
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Phone
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Appointment Date
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Amount (₹)
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Payment
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
-                      Actions
-                    </th>
+                    {visibleColumns.map((col) => (
+                      <th key={col.key} className="px-6 py-3 text-left text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-wider">
+                        {col.label}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-100 dark:divide-gray-700">
@@ -1207,62 +1250,7 @@ const PatientPanel = ({
                           className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                         />
                       </td>
-                      <td className="px-6 py-4 text-sm font-semibold text-gray-900 dark:text-gray-100">
-                        {p.patientId || p.id || '-'}
-                      </td>
-                      <td className="px-6 py-4">
-                        <button
-                          onClick={() => handleViewProfile(p)}
-                          className="text-sm font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-200 hover:underline transition-colors text-left"
-                          title="View Patient Profile"
-                        >
-                          {p.name || '-'}
-                        </button>
-                        {p.lastShortId && (
-                          <div className="text-[10px] text-blue-500 font-bold uppercase tracking-tighter">Last Appt ID: {p.lastShortId}</div>
-                        )}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.age || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.mobile || p.phone || p.contactNumber || p.contact || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                        {p.lastVisit || '-'}
-                      </td>
-                      <td className="px-6 py-4 text-sm font-semibold text-gray-700 dark:text-gray-200">
-                        ₹{(p.totalAmount !== undefined && p.totalAmount !== null ? p.totalAmount : ((p.paidAmount || 0) + (p.pendingAmount || 0))).toLocaleString('en-US')}
-                      </td>
-                      <td className="px-6 py-4 text-sm">
-                        {p.paymentStatus === 'paid' || (p.pendingAmount === 0 && (p.paidAmount > 0 || (p.totalAmount || 0) === 0)) ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 border border-green-200">
-                            <CheckCircle className="w-3 h-3" /> Paid
-                          </span>
-                        ) : p.paymentStatus === 'cancelled' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700 border border-red-200">
-                            <XCircle className="w-3 h-3" /> Cancelled
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
-                            <Clock className="w-3 h-3" /> Pending{p.pendingAmount > 0 ? ` ₹${p.pendingAmount.toLocaleString('en-US')}` : ''}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-6 py-4 text-sm relative">
-                        <div className="flex items-center gap-2">
-
-                          <button
-                            data-patient-menu-trigger="true"
-                            onClick={(e) => handleMenuClick(e, p)}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            className="p-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 transition-colors cursor-pointer"
-                            title="More options"
-                          >
-                            <MoreVertical className="h-4 w-4 text-gray-600 dark:text-gray-300" />
-                          </button>
-                        </div>
-                      </td>
+                      {visibleColumns.map((col) => renderAdminCellContent(col.key, p))}
                     </tr>
                   );
                   })}
@@ -1360,6 +1348,18 @@ const PatientPanel = ({
             <CalendarPlus className="h-4 w-4 text-orange-600" />
             <span>Re-Appointment</span>
           </button>
+          <button
+            onClick={() => {
+              const p = activeMenuPatient;
+              setOpenMenuId(null);
+              setActiveMenuPatient(null);
+              setActiveNotePatient(p);
+            }}
+            className="w-full flex items-center gap-3 px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 cursor-pointer"
+          >
+            <StickyNote className="h-4 w-4 text-indigo-600" />
+            <span>Note</span>
+          </button>
           {activeMenuPatient.paymentStatus !== 'paid' && (
             <button
               onClick={() => {
@@ -1440,8 +1440,9 @@ const PatientPanel = ({
                   {mobileActionPatient.fullName?.charAt(0) || 'P'}
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-gray-900 dark:text-white text-sm">
-                    {mobileActionPatient.fullName}
+                  <h3 className="font-extrabold text-gray-900 dark:text-white text-sm inline-flex items-center gap-1.5">
+                    <OviaanSourceBadge record={mobileActionPatient} size="xs" />
+                    <span>{mobileActionPatient.fullName}</span>
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
                     ID: {mobileActionPatient.patientId} • Phone: {mobileActionPatient.phone || 'N/A'}
@@ -1498,6 +1499,18 @@ const PatientPanel = ({
                 >
                   <CalendarPlus className="h-4 w-4 text-orange-600" />
                   <span>Re-Appointment</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    const p = mobileActionPatient;
+                    setMobileActionPatient(null);
+                    setActiveNotePatient(p);
+                  }}
+                  className="w-full flex items-center gap-3 p-3 text-sm text-gray-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-xl font-medium"
+                >
+                  <StickyNote className="h-4 w-4 text-indigo-600" />
+                  <span>Note</span>
                 </button>
 
                 {mobileActionPatient.paymentStatus !== 'paid' && (
@@ -1678,6 +1691,19 @@ const PatientPanel = ({
         isOpen={!!activeConsentPatient}
         onClose={() => setActiveConsentPatient(null)}
         patientData={activeConsentPatient}
+      />
+
+      {/* Quick Simple Patient Note Modal */}
+      <QuickNoteModal
+        isOpen={!!activeNotePatient}
+        onClose={() => setActiveNotePatient(null)}
+        patient={activeNotePatient}
+        noteScope="patient"
+        initialValues={{
+          title: 'Patient Note',
+          noteType: 'general',
+        }}
+        modalTitle="Add Simple Patient Note"
       />
 
       {/* Bulk WhatsApp Message Modal */}

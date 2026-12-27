@@ -1,3 +1,5 @@
+import { formatDateDDMMYYYY } from './dateUtils.js';
+
 /**
  * Centralized billing calculation logic for the entire application.
  * This ensures consistency between list views, modals, prints, and PDFs.
@@ -10,16 +12,7 @@
  */
 export const formatDateDMY = (dateInput) => {
   if (!dateInput) return '—';
-  try {
-    const d = new Date(dateInput);
-    if (isNaN(d.getTime())) return String(dateInput);
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const year = d.getFullYear();
-    return `${day}/${month}/${year}`;
-  } catch {
-    return String(dateInput);
-  }
+  return formatDateDDMMYYYY(dateInput, '—');
 };
 
 export const calculateInvoiceTotals = (invoice) => {
@@ -71,61 +64,65 @@ export const calculateInvoiceTotals = (invoice) => {
 
   if (items.length > 0) {
     items.forEach(item => {
-      const price = parseFloat(item.unitPrice || item.sellingPrice || item.price || item.rate || 0);
-      const qty = parseFloat(item.qty || item.quantity || 1);
+      const price = Math.max(0, parseFloat(item.unitPrice || item.sellingPrice || item.price || item.rate || 0) || 0);
+      const qty = Math.max(0, parseFloat(item.qty || item.quantity || 1) || 0);
       const itemGross = price * qty;
       grossAmount += itemGross;
 
-      // Item-wise discount
+      // Item-wise discount (clamped to itemGross)
+      let itemDisc = 0;
       if (item.discountAmount) {
-        itemWiseDiscountSum += parseFloat(item.discountAmount);
+        itemDisc = Math.min(itemGross, Math.max(0, parseFloat(item.discountAmount) || 0));
       } else if (item.discountPercentage) {
-        itemWiseDiscountSum += (itemGross * parseFloat(item.discountPercentage)) / 100;
+        const dp = Math.min(100, Math.max(0, parseFloat(item.discountPercentage) || 0));
+        itemDisc = (itemGross * dp) / 100;
       }
+      itemWiseDiscountSum += itemDisc;
 
       // Item-wise tax
-      const itemAfterDisc = itemGross - ((item.discountAmount) || (itemGross * (item.discountPercentage || 0) / 100));
+      const itemAfterDisc = Math.max(0, itemGross - itemDisc);
       if (item.taxAmount) {
-        itemWiseTaxSum += parseFloat(item.taxAmount);
+        itemWiseTaxSum += Math.max(0, parseFloat(item.taxAmount) || 0);
       } else if (item.gstPercentage || item.taxPercentage || item.taxRate) {
-        const tr = parseFloat(item.gstPercentage || item.taxPercentage || item.taxRate || 0);
+        const tr = Math.min(100, Math.max(0, parseFloat(item.gstPercentage || item.taxPercentage || item.taxRate || 0) || 0));
         itemWiseTaxSum += (itemAfterDisc * tr) / 100;
       }
     });
   } else {
-    grossAmount = parseFloat(invoice.amount || invoice.subtotal || invoice.grossAmount || 0);
+    grossAmount = Math.max(0, parseFloat(invoice.amount || invoice.subtotal || invoice.grossAmount || 0) || 0);
   }
 
-  // Calculate Global Discount
-  let discountAmount = 0;
+  // Combine item-wise and global discounts cleanly without dropping item discounts or allowing negative totals
   const discountType = invoice.discountType || 'percentage';
-  const discountValue = parseFloat(invoice.discountValue || invoice.discount || 0);
-
-  if (itemWiseDiscountSum > 0 && !invoice.discountValue && !invoice.discount) {
-    discountAmount = itemWiseDiscountSum;
-  } else if (discountType === 'percentage') {
-    discountAmount = (grossAmount * discountValue) / 100;
-  } else {
-    discountAmount = discountValue;
-  }
+  const discountValue = Math.max(0, parseFloat(invoice.discountValue !== undefined ? invoice.discountValue : (invoice.discount || 0)) || 0);
+  const afterItemDiscount = Math.max(0, grossAmount - itemWiseDiscountSum);
+  const globalDiscount = discountValue > 0
+    ? (discountType === 'percentage'
+        ? (afterItemDiscount * Math.min(100, discountValue)) / 100
+        : discountValue)
+    : 0;
+  const discountAmount = Math.min(grossAmount, Math.max(0, itemWiseDiscountSum + globalDiscount));
 
   const taxableAmount = Math.max(0, grossAmount - discountAmount);
 
   // Calculate Global Tax
   let taxAmount = 0;
   const taxType = invoice.taxType || 'percentage';
-  const taxValue = parseFloat(invoice.taxValue || invoice.taxRate || invoice.tax || 0);
+  const taxValue = Math.max(0, parseFloat(invoice.taxValue || invoice.taxRate || invoice.tax || 0) || 0);
 
-  if (itemWiseTaxSum > 0 && !invoice.taxValue && !invoice.taxRate && !invoice.tax) {
+  if (itemWiseTaxSum > 0 && taxValue === 0) {
     taxAmount = itemWiseTaxSum;
+  } else if (itemWiseTaxSum > 0 && taxValue > 0) {
+    const globalTax = taxType === 'percentage' ? (taxableAmount * Math.min(100, taxValue)) / 100 : taxValue;
+    taxAmount = itemWiseTaxSum + globalTax;
   } else if (taxType === 'percentage') {
-    taxAmount = (taxableAmount * taxValue) / 100;
+    taxAmount = (taxableAmount * Math.min(100, taxValue)) / 100;
   } else {
     taxAmount = taxValue;
   }
 
-  const grandTotal = taxableAmount + taxAmount;
-  let paidAmount = parseFloat(invoice.paidAmount || invoice.paid || 0);
+  const grandTotal = Math.max(0, taxableAmount + taxAmount);
+  let paidAmount = Math.max(0, parseFloat(invoice.paidAmount || invoice.paid || 0) || 0);
   
   // If status is Paid, but paidAmount is 0, we assume it's fully paid (handling legacy data/sync issues)
   if (invoice.status === 'Paid' && paidAmount === 0 && grandTotal > 0) {

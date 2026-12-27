@@ -73,6 +73,10 @@ const prescriptionOrderSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  trackingTokenHash: {
+    type: String,
+    select: false,
+  },
   createdAt: {
     type: Date,
     default: Date.now,

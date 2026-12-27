@@ -1,10 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { LogOut, UserCircle, Bell, Plus, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet, Search, Calculator } from 'lucide-react';
+import { LogOut, UserCircle, Bell, Plus, Sun, Moon, Menu, ShieldCheck, MoreVertical, ChevronDown, User, CreditCard, Pill, CalendarCheck, Users, Stethoscope, Calendar, Activity, Wallet, Search, Calculator, SlidersHorizontal, Eye, EyeOff, GripVertical, PanelLeft, RotateCcw, Check } from 'lucide-react';
 import { getNotifications, markAllAsRead, markAsRead } from '../../api/notificationApi';
 import { organizationApi } from '../../services/api';
 import ClinicSwitcher from '../../components/common/ClinicSwitcher';
+import NotificationDropdownPanel from '../../components/common/NotificationDropdownPanel';
+import { ADMIN_NAV_BY_ID, DEFAULT_HEADER_ORDER } from './adminNavConfig';
 
 const Header = ({ 
   toggleSidebar, 
@@ -19,7 +22,23 @@ const Header = ({
   limits,
   totalDoctors,
   onOpenQuickSearch,
-  onOpenEodSummary
+  onOpenEodSummary,
+  headerIds = DEFAULT_HEADER_ORDER,
+  headerHidden = [],
+  customizingTarget = null,
+  onStartCustomize,
+  onReorderHeader,
+  onToggleHeaderHidden,
+  onMoveToSidebar,
+  onFinishCustomize,
+  onCancelCustomize,
+  onResetCustomize,
+  allowCustomize = true,
+  allowModeSwitch = true,
+  allowCommunity = true,
+  onProfileClick,
+  onNewAppointmentMobile,
+  onNotificationNavigate,
 }) => {
   const navigate = useNavigate();
   const { user, isDentistClinic } = useAuth();
@@ -28,7 +47,6 @@ const Header = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showDoctorDropdown, setShowDoctorDropdown] = useState(false);
-  const [showApptDropdown, setShowApptDropdown] = useState(false);
   const [showExpensesDropdown, setShowExpensesDropdown] = useState(false);
   const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
   const [planInfo, setPlanInfo] = useState({
@@ -40,8 +58,150 @@ const Header = ({
   const notificationRef = useRef(null);
   const profileMenuRef = useRef(null);
   const doctorDropdownRef = useRef(null);
-  const apptDropdownRef = useRef(null);
+  const doctorMenuPortalRef = useRef(null);
   const expensesDropdownRef = useRef(null);
+  const expensesMenuPortalRef = useRef(null);
+  const [doctorDropdownPos, setDoctorDropdownPos] = useState({ top: 72, left: 16 });
+  const [expensesDropdownPos, setExpensesDropdownPos] = useState({ top: 72, left: 16 });
+  const [headerMenuPopup, setHeaderMenuPopup] = useState(null);
+  const headerMenuPopupRef = useRef(null);
+  const headerChipRefs = useRef({});
+  const headerIdsRef = useRef(headerIds);
+  headerIdsRef.current = headerIds;
+  const [draggingHeaderId, setDraggingHeaderId] = useState(null);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+
+  const isCustomizingHeader = allowCustomize && customizingTarget === 'header';
+
+  const visibleHeaderItems = useMemo(() => {
+    const hiddenSet = new Set(headerHidden || []);
+    return (headerIds || [])
+      .filter((id) => !hiddenSet.has(id))
+      .map((id) => ADMIN_NAV_BY_ID.get(id))
+      .filter(Boolean);
+  }, [headerIds, headerHidden]);
+
+  const customizeHeaderItems = useMemo(
+    () => (headerIds || []).map((id) => ADMIN_NAV_BY_ID.get(id)).filter(Boolean),
+    [headerIds]
+  );
+
+  useEffect(() => {
+    if (!headerMenuPopup) return;
+    const handleOutside = (event) => {
+      if (event.target.closest('[data-header-more-trigger="true"]')) return;
+      if (headerMenuPopupRef.current && !headerMenuPopupRef.current.contains(event.target)) {
+        setHeaderMenuPopup(null);
+      }
+    };
+    const handleEsc = (event) => {
+      if (event.key === 'Escape') setHeaderMenuPopup(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [headerMenuPopup]);
+
+  const handleHeaderMoreClick = useCallback((e, itemId) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const popupWidth = 176;
+    const popupHeight = 52;
+    const fitsBelow = rect.bottom + 4 + popupHeight <= window.innerHeight - 8;
+    const top = fitsBelow
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - popupHeight - 4);
+    const left = Math.max(8, Math.min(rect.right - popupWidth, window.innerWidth - popupWidth - 8));
+
+    setHeaderMenuPopup((prev) => {
+      if (prev && prev.itemId === itemId) return null;
+      return { itemId, top, left };
+    });
+  }, []);
+
+  const startHeaderDrag = (e, itemId) => {
+    if (
+      e.target.closest('[data-header-eye]') ||
+      e.target.closest('[data-header-move]')
+    ) {
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!onReorderHeader) return;
+
+    e.preventDefault();
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const initOrder = headerIdsRef.current;
+    const startIndex = initOrder.indexOf(itemId);
+    if (startIndex === -1) return;
+
+    let slotStep = 140;
+    if (initOrder.length >= 2) {
+      const el0 = headerChipRefs.current[initOrder[0]];
+      const el1 = headerChipRefs.current[initOrder[1]];
+      if (el0 && el1) {
+        const diff = el1.getBoundingClientRect().left - el0.getBoundingClientRect().left;
+        if (diff > 30) slotStep = diff;
+      }
+    } else {
+      const el = headerChipRefs.current[itemId];
+      if (el) slotStep = el.offsetWidth + 8;
+    }
+
+    let currentIndex = startIndex;
+    let started = false;
+
+    const handleMove = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const dx = moveEvent.clientX - startX;
+      if (!started) {
+        if (Math.abs(dx) < 3) return;
+        started = true;
+        setDraggingHeaderId(itemId);
+      }
+
+      const workingOrder = [...headerIdsRef.current];
+      let relX = dx - (currentIndex - startIndex) * slotStep;
+
+      while (relX > slotStep * 0.5 && currentIndex < workingOrder.length - 1) {
+        const nextIdx = currentIndex + 1;
+        const [moved] = workingOrder.splice(currentIndex, 1);
+        workingOrder.splice(nextIdx, 0, moved);
+        currentIndex = nextIdx;
+        relX = dx - (currentIndex - startIndex) * slotStep;
+      }
+
+      while (relX < -slotStep * 0.5 && currentIndex > 0) {
+        const prevIdx = currentIndex - 1;
+        const [moved] = workingOrder.splice(currentIndex, 1);
+        workingOrder.splice(prevIdx, 0, moved);
+        currentIndex = prevIdx;
+        relX = dx - (currentIndex - startIndex) * slotStep;
+      }
+
+      if (workingOrder.join('|') !== headerIdsRef.current.join('|')) {
+        onReorderHeader(workingOrder);
+      }
+      setDragOffsetX(dx - (currentIndex - startIndex) * slotStep);
+    };
+
+    const handleEnd = (endEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+      setDraggingHeaderId(null);
+      setDragOffsetX(0);
+    };
+
+    window.addEventListener('pointermove', handleMove, { passive: true });
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+  };
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -51,13 +211,18 @@ const Header = ({
       if (profileMenuRef.current && !profileMenuRef.current.contains(event.target)) {
         setShowProfileMenu(false);
       }
-      if (doctorDropdownRef.current && !doctorDropdownRef.current.contains(event.target)) {
+      if (
+        doctorDropdownRef.current &&
+        !doctorDropdownRef.current.contains(event.target) &&
+        !(doctorMenuPortalRef.current && doctorMenuPortalRef.current.contains(event.target))
+      ) {
         setShowDoctorDropdown(false);
       }
-      if (apptDropdownRef.current && !apptDropdownRef.current.contains(event.target)) {
-        setShowApptDropdown(false);
-      }
-      if (expensesDropdownRef.current && !expensesDropdownRef.current.contains(event.target)) {
+      if (
+        expensesDropdownRef.current &&
+        !expensesDropdownRef.current.contains(event.target) &&
+        !(expensesMenuPortalRef.current && expensesMenuPortalRef.current.contains(event.target))
+      ) {
         setShowExpensesDropdown(false);
       }
     };
@@ -65,9 +230,10 @@ const Header = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Theme toggle logic
+  // Theme toggle logic (yield to ThemeContext when organization theme engine is active)
   useEffect(() => {
     const root = window.document.documentElement;
+    if (root.hasAttribute('data-oviaan-themed')) return;
     if (theme === 'dark') {
       root.classList.add('dark');
     } else {
@@ -163,11 +329,13 @@ const Header = ({
       } else if (notification.category === 'appointment_booking') {
         targetTab = 'Calendar View';
       } else if (notification.category === 'community_question') {
-        targetTab = 'Community Q&A';
+        targetTab = allowCommunity ? 'Community Q&A' : 'New Appointment';
       }
 
       setShowNotifications(false);
-      if (window.handleTabChange) {
+      if (typeof onNotificationNavigate === 'function') {
+        onNotificationNavigate(targetTab);
+      } else if (window.handleTabChange) {
         window.handleTabChange(targetTab);
       }
     } catch (error) {
@@ -177,7 +345,13 @@ const Header = ({
 
   const handleProfileClick = () => {
     if (isTrialExpired) return;
-    navigate('/admin-profile-page');
+    if (typeof onProfileClick === 'function') {
+      onProfileClick();
+    } else if (setActiveTab) {
+      setActiveTab('Admin Profile');
+    } else {
+      navigate('/admin-profile-page');
+    }
     setShowProfileMenu(false);
   };
 
@@ -203,293 +377,401 @@ const Header = ({
     : planInfo.planName.replace(' Plan', '').toUpperCase();
 
   return (
-    <header className="flex items-center justify-between py-2 sm:py-4 pl-1 pr-3 sm:pl-2 sm:pr-6 min-h-[50px] md:min-h-[76px] bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 shadow-sm md:shadow-md sticky top-0 z-20 transition-all duration-300">
+    <header className="flex flex-nowrap md:flex-wrap xl:flex-nowrap items-center justify-between md:gap-y-2 xl:gap-y-0 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-4 pl-1 pr-3 sm:pl-2 sm:pr-6 md:pt-2.5 md:pb-2.5 md:px-4 xl:pt-[max(1rem,env(safe-area-inset-top))] xl:pb-4 xl:pl-2 xl:pr-6 min-h-[50px] md:min-h-[76px] bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 shadow-sm md:shadow-md sticky top-0 z-20 transition-all duration-300">
       {/* Left: Hamburger + Logo */}
-      <div className="flex items-center gap-1 sm:gap-2">
+      <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 md:contents xl:flex xl:items-center xl:gap-2 xl:min-w-0 xl:flex-1">
         <button
           onClick={toggleSidebar}
-          className="p-1 sm:p-2 rounded-lg text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 transition-colors md:hidden"
+          className="p-1 sm:p-2 rounded-lg text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 transition-colors md:hidden shrink-0"
           aria-label="Open Menu"
         >
           <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
         </button>
 
-        <div className="flex items-center justify-center select-none shrink-0">
-          <img src="/logo.png" alt="Oviaan Logo" className="h-9 sm:h-11 md:h-14 w-auto object-contain" />
+        <div className="flex items-center justify-center select-none shrink-0 md:order-1 xl:order-none">
+          <img src="/logo.png" alt="Oviaan Logo" className="h-9 sm:h-11 md:h-10 xl:h-14 w-auto object-contain" />
         </div>
 
-        {/* Middle: Header Navigation Tabs */}
+        {/* Middle: Header Navigation Tabs (Customizable) */}
         {dashboardMode === 'admin' && (
-          <div className="hidden md:flex items-center gap-2.5 border-l border-gray-200 dark:border-gray-700 pl-2.5">
-            {/* New Appointment */}
-            <button
-              onClick={() => setActiveTab('New Appointment')}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                activeTab === 'New Appointment'
-                  ? 'bg-indigo-900 border-indigo-700 text-white ring-2 ring-indigo-400 shadow-md scale-[1.02]'
-                  : 'bg-indigo-900/90 border-indigo-800 text-white hover:bg-indigo-900 hover:scale-[1.02]'
-              }`}
-            >
-              <CalendarCheck className="w-4 h-4 text-white" />
-              <span>New Appointment</span>
-            </button>
-  
-            {/* Patients */}
-            <button
-              onClick={() => setActiveTab('Patients')}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                activeTab === 'Patients'
-                  ? 'bg-emerald-900 border-emerald-700 text-white ring-2 ring-emerald-400 shadow-md scale-[1.02]'
-                  : 'bg-emerald-900/90 border-emerald-800 text-white hover:bg-emerald-900 hover:scale-[1.02]'
-              }`}
-            >
-              <Users className="w-4 h-4 text-white" />
-              <span>Patients</span>
-            </button>
-  
-            {/* Doctor Dropdown */}
-            <div className="relative" ref={doctorDropdownRef}>
-              <button
-                onClick={() => {
-                  setShowDoctorDropdown(!showDoctorDropdown);
-                  setShowApptDropdown(false);
-                  setShowExpensesDropdown(false);
-                }}
-                className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                  ['Doctor', 'Doctor Schedule'].includes(activeTab)
-                    ? 'bg-amber-900 border-amber-700 text-white ring-2 ring-amber-400 shadow-md scale-[1.02]'
-                    : 'bg-amber-900/90 border-amber-800 text-white hover:bg-amber-900 hover:scale-[1.02]'
-                }`}
-              >
-                <Stethoscope className="w-4 h-4 text-white" />
-                <span>Doctor</span>
-                <ChevronDown className={`w-4 h-4 text-white transition-transform duration-300 ${showDoctorDropdown ? 'rotate-180' : ''}`} />
-              </button>
-  
-              {showDoctorDropdown && (
-                <div className="absolute left-0 mt-2 w-52 bg-white dark:bg-gray-800 rounded-xl shadow-2xl ring-1 ring-black/5 border border-gray-100 dark:border-gray-700 z-50 py-1.5">
+          isCustomizingHeader ? (
+            <div className="hidden md:flex empty:hidden md:order-3 md:basis-full md:w-full md:flex-wrap md:border-l-0 md:border-t md:border-gray-100 dark:md:border-gray-700 md:pt-2 md:pl-0 md:overflow-visible xl:order-none xl:basis-auto xl:w-auto xl:flex-1 xl:flex-nowrap xl:border-t-0 xl:border-l xl:border-gray-200 dark:xl:border-gray-700 xl:pl-2.5 xl:pt-1 xl:overflow-x-auto items-center gap-2 min-w-0 py-1">
+              <div className="flex items-center gap-1.5 shrink-0 pr-2 border-r border-gray-200 dark:border-gray-700">
+                <span className="text-[11px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                  Customize Header
+                </span>
+                {onResetCustomize && (
                   <button
-                    onClick={() => {
-                      setActiveTab('Doctor');
-                      setShowDoctorDropdown(false);
-                    }}
-                    className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
-                      activeTab === 'Doctor' ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
+                    type="button"
+                    onClick={onResetCustomize}
+                    title="Reset Header & Sidebar to default"
+                    className="px-2 py-1 rounded-lg border border-gray-300 dark:border-gray-600 text-[11px] font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-1 cursor-pointer"
                   >
-                    <Stethoscope className="w-4 h-4 text-amber-600" />
-                    List Doctors
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset</span>
                   </button>
-                  <button
-                    onClick={() => {
-                      if (limits?.doctors !== -1 && totalDoctors >= limits?.doctors) return;
-                      onDoctorAdd();
-                      setShowDoctorDropdown(false);
-                    }}
-                    disabled={limits?.doctors !== -1 && totalDoctors >= limits?.doctors}
-                    className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
-                      limits?.doctors !== -1 && totalDoctors >= limits?.doctors
-                        ? 'text-gray-400 cursor-not-allowed opacity-50'
-                        : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                    title={limits?.doctors !== -1 && totalDoctors >= limits?.doctors ? "UPGRADE TO ADD MORE DOCTORS" : ""}
-                  >
-                    <User className="w-4 h-4 text-gray-400" />
-                    Add Doctor
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveTab('Doctor Schedule');
-                      setShowDoctorDropdown(false);
-                    }}
-                    className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
-                      activeTab === 'Doctor Schedule' ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    <Calendar className="w-4 h-4 text-amber-600" />
-                    Schedule
-                  </button>
-                </div>
-              )}
-            </div>
-  
-            {/* Appointment Mgmt Dropdown */}
-            <div className="relative" ref={apptDropdownRef}>
-              <button
-                onClick={() => {
-                  setShowApptDropdown(!showApptDropdown);
-                  setShowDoctorDropdown(false);
-                  setShowExpensesDropdown(false);
-                }}
-                className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                  ['Calendar View', 'Today Appointment'].includes(activeTab)
-                    ? 'bg-purple-900 border-purple-700 text-white ring-2 ring-purple-400 shadow-md scale-[1.02]'
-                    : 'bg-purple-900/90 border-purple-800 text-white hover:bg-purple-900 hover:scale-[1.02]'
-                }`}
-              >
-                <CalendarCheck className="w-4 h-4 text-white" />
-                <span>Appointments</span>
-                <ChevronDown className={`w-4 h-4 text-white transition-transform duration-300 ${showApptDropdown ? 'rotate-180' : ''}`} />
-              </button>
-  
-              {showApptDropdown && (
-                <div className="absolute left-0 mt-2 w-52 bg-white dark:bg-gray-800 rounded-xl shadow-2xl ring-1 ring-black/5 border border-gray-100 dark:border-gray-700 z-50 py-1.5">
-                  <button
-                    onClick={() => {
-                      setActiveTab('Calendar View');
-                      setShowApptDropdown(false);
-                    }}
-                    className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
-                      activeTab === 'Calendar View' ? 'text-purple-600 bg-purple-50 dark:bg-purple-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    <Calendar className="w-4 h-4 text-purple-600" />
-                    Calendar View
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveTab('Today Appointment');
-                      setShowApptDropdown(false);
-                    }}
-                    className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
-                      activeTab === 'Today Appointment' ? 'text-purple-600 bg-purple-50 dark:bg-purple-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    <Activity className="w-4 h-4 text-purple-600" />
-                    Today's Appts
-                  </button>
-                </div>
-              )}
-            </div>
-  
-            {/* Expenses Dropdown */}
-            {isDentistClinic && (
-              <div className="relative" ref={expensesDropdownRef}>
-                <button
-                  onClick={() => {
-                    setShowExpensesDropdown(!showExpensesDropdown);
-                    setShowDoctorDropdown(false);
-                    setShowApptDropdown(false);
-                  }}
-                  className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm ${
-                    ['Expense Dashboard', 'Expense Reports', 'Expense Analytics', 'Dental Equipment', 'Dental Consumable Products', 'Dental Lab Expenses', 'More Expenses', 'Consultation Visit'].includes(activeTab)
-                      ? 'bg-rose-900 border-rose-700 text-white ring-2 ring-rose-400 shadow-md scale-[1.02]'
-                      : 'bg-rose-900/90 border-rose-800 text-white hover:bg-rose-900 hover:scale-[1.02]'
-                  }`}
-                >
-                  <Wallet className="w-4 h-4 text-white" />
-                  <span>Expenses</span>
-                  <ChevronDown className={`w-4 h-4 text-white transition-transform duration-300 ${showExpensesDropdown ? 'rotate-180' : ''}`} />
-                </button>
-
-                {showExpensesDropdown && (
-                  <div className="absolute left-0 mt-1.5 w-60 bg-white dark:bg-gray-800 rounded-xl shadow-xl ring-1 ring-black/5 border border-gray-100 dark:border-gray-700 z-50 py-1">
-                    <button
-                      onClick={() => {
-                        setActiveTab('Expense Dashboard');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Expense Dashboard' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">📊</span>
-                      Expense Dashboard
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Expense Reports');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Expense Reports' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">📂</span>
-                      Expense Reports
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Expense Analytics');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Expense Analytics' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">📈</span>
-                      Expense Analytics
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Dental Equipment');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Dental Equipment' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">🛠️</span>
-                      Dental Equipment
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Dental Consumable Products');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Dental Consumable Products' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">📦</span>
-                      Dental Consumable Products
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Dental Lab Expenses');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'Dental Lab Expenses' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">🧪</span>
-                      Dental Lab Expenses
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('More Expenses');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
-                        activeTab === 'More Expenses' ? 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-gray-400">💸</span>
-                      More Expenses
-                    </button>
-                    <button
-                      onClick={() => {
-                        setActiveTab('Consultation Visit');
-                        setShowExpensesDropdown(false);
-                      }}
-                      className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider border-t border-gray-100 dark:border-gray-700 ${
-                        activeTab === 'Consultation Visit' ? 'text-teal-600 bg-teal-50/60 dark:bg-teal-950/20 font-extrabold' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      <span className="text-teal-500">🩺</span>
-                      Consultation Visit
-                    </button>
-                  </div>
                 )}
+                {onCancelCustomize && (
+                  <button
+                    type="button"
+                    onClick={onCancelCustomize}
+                    className="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-gray-600 text-[11px] font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onFinishCustomize}
+                  className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Done</span>
+                </button>
               </div>
-            )}
-          </div>
+
+              {customizeHeaderItems.length === 0 ? (
+                <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 italic px-2 whitespace-nowrap">
+                  No buttons in Header — move items from Sidebar or click Reset
+                </span>
+              ) : (
+                <div className="flex items-center gap-2 min-w-0">
+                  {customizeHeaderItems.map((item) => {
+                    const Icon = item.icon;
+                    const isHidden = (headerHidden || []).includes(item.id);
+                    const isDragging = draggingHeaderId === item.id;
+                    const displayLabel = item.label || item.name;
+
+                    return (
+                      <div
+                        key={item.id}
+                        ref={(el) => {
+                          if (el) headerChipRefs.current[item.id] = el;
+                          else delete headerChipRefs.current[item.id];
+                        }}
+                        onPointerDown={(e) => startHeaderDrag(e, item.id)}
+                        style={
+                          isDragging
+                            ? {
+                                transform: `translate3d(${dragOffsetX}px, 0, 0) scale(1.03)`,
+                                willChange: 'transform',
+                              }
+                            : undefined
+                        }
+                        className={`group/hchip relative flex items-center gap-1.5 px-2.5 py-2 rounded-xl border select-none touch-none shrink-0 ${
+                          isDragging
+                            ? 'z-30 bg-indigo-900 border-indigo-400 text-white shadow-xl cursor-grabbing transition-none'
+                            : 'bg-slate-900 dark:bg-gray-700 border-slate-700 text-white hover:border-indigo-400 cursor-grab transition-transform duration-150'
+                        }`}
+                      >
+                        <GripVertical className="w-3.5 h-3.5 text-white/60 shrink-0" />
+                        <div className={`flex items-center gap-1.5 ${isHidden ? 'opacity-40' : ''}`}>
+                          <Icon className="w-3.5 h-3.5 shrink-0 text-white" />
+                          <span className="text-xs font-bold whitespace-nowrap">{displayLabel}</span>
+                        </div>
+
+                        {onMoveToSidebar && (
+                          <button
+                            type="button"
+                            data-header-move="true"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMoveToSidebar(item.id);
+                            }}
+                            title="Move to Sidebar"
+                            className="ml-1 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/15 hover:bg-indigo-500 text-white text-[10px] font-bold opacity-100 md:opacity-0 md:group-hover/hchip:opacity-100 md:focus:opacity-100 transition-opacity cursor-pointer whitespace-nowrap"
+                          >
+                            <PanelLeft className="w-3 h-3 shrink-0" />
+                            <span>Move to Sidebar</span>
+                          </button>
+                        )}
+
+                        {onToggleHeaderHidden && (
+                          <button
+                            type="button"
+                            data-header-eye="true"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleHeaderHidden(item.id);
+                            }}
+                            title={isHidden ? `Show ${displayLabel}` : `Hide ${displayLabel}`}
+                            aria-label={isHidden ? `Show ${displayLabel}` : `Hide ${displayLabel}`}
+                            className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+                          >
+                            {isHidden ? (
+                              <EyeOff className="w-3.5 h-3.5 text-white/45" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5 text-white" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="hidden md:flex empty:hidden md:order-3 md:basis-full md:w-full md:flex-wrap md:border-l-0 md:border-t md:border-gray-100 dark:md:border-gray-700 md:pt-2 md:pl-0 md:overflow-visible xl:order-none xl:basis-auto xl:w-auto xl:flex-1 xl:flex-nowrap xl:border-t-0 xl:border-l xl:border-gray-200 dark:xl:border-gray-700 xl:pl-2.5 xl:pt-0.5 xl:overflow-x-auto items-center gap-2 min-w-0 py-0.5">
+              {visibleHeaderItems.map((item) => {
+                const Icon = item.icon;
+                const displayLabel = item.label || item.name;
+                const colorClasses = item.headerClasses || {
+                  active: 'bg-indigo-900 border-indigo-700 text-white ring-2 ring-indigo-400 shadow-md scale-[1.02]',
+                  idle: 'bg-indigo-900/90 border-indigo-800 text-white hover:bg-indigo-900 hover:scale-[1.02]',
+                };
+
+                if (item.kind === 'doctor_dropdown') {
+                  const isDocActive = ['Doctor', 'Doctor Schedule'].includes(activeTab);
+                  return (
+                    <div key={item.id} className="relative group/headerbtn shrink-0" ref={doctorDropdownRef}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setDoctorDropdownPos({
+                            top: rect.bottom + 8,
+                            left: Math.max(8, Math.min(rect.left, window.innerWidth - 220)),
+                          });
+                          setShowDoctorDropdown(!showDoctorDropdown);
+                          setShowExpensesDropdown(false);
+                        }}
+                        className={`${allowCustomize ? 'pl-4 pr-7' : 'px-4'} py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm cursor-pointer ${
+                          isDocActive ? colorClasses.active : colorClasses.idle
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 text-white shrink-0" />
+                        <span className="whitespace-nowrap">{displayLabel}</span>
+                        <ChevronDown className={`w-4 h-4 text-white transition-transform duration-300 ${showDoctorDropdown ? 'rotate-180' : ''}`} />
+                      </button>
+
+                      {allowCustomize && (
+                        <button
+                          type="button"
+                          data-header-more-trigger="true"
+                          onClick={(e) => handleHeaderMoreClick(e, item.id)}
+                          title="Menu options"
+                          aria-label={`Menu options for ${displayLabel}`}
+                          className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded-lg text-white/80 hover:text-white hover:bg-black/25 transition-opacity cursor-pointer ${
+                            headerMenuPopup?.itemId === item.id
+                              ? 'opacity-100 bg-black/25 text-white'
+                              : 'opacity-0 group-hover/headerbtn:opacity-100 focus:opacity-100'
+                          }`}
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      {showDoctorDropdown && createPortal(
+                        <div
+                          ref={doctorMenuPortalRef}
+                          style={{ top: doctorDropdownPos.top, left: doctorDropdownPos.left }}
+                          className="fixed w-52 bg-white dark:bg-gray-800 rounded-xl shadow-2xl ring-1 ring-black/5 border border-gray-100 dark:border-gray-700 z-[9998] py-1.5"
+                        >
+                          <button
+                            onClick={() => {
+                              setActiveTab('Doctor');
+                              setShowDoctorDropdown(false);
+                            }}
+                            className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
+                              activeTab === 'Doctor' ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                            }`}
+                          >
+                            <Stethoscope className="w-4 h-4 text-amber-600" />
+                            List Doctors
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (limits?.doctors !== -1 && totalDoctors >= limits?.doctors) return;
+                              onDoctorAdd();
+                              setShowDoctorDropdown(false);
+                            }}
+                            disabled={limits?.doctors !== -1 && totalDoctors >= limits?.doctors}
+                            className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
+                              limits?.doctors !== -1 && totalDoctors >= limits?.doctors
+                                ? 'text-gray-400 cursor-not-allowed opacity-50'
+                                : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                            }`}
+                            title={limits?.doctors !== -1 && totalDoctors >= limits?.doctors ? 'UPGRADE TO ADD MORE DOCTORS' : ''}
+                          >
+                            <User className="w-4 h-4 text-gray-400" />
+                            Add Doctor
+                          </button>
+                          <button
+                            onClick={() => {
+                              setActiveTab('Doctor Schedule');
+                              setShowDoctorDropdown(false);
+                            }}
+                            className={`flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-black text-left uppercase tracking-wider ${
+                              activeTab === 'Doctor Schedule' ? 'text-amber-600 bg-amber-50 dark:bg-amber-950/30' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                            }`}
+                          >
+                            <Calendar className="w-4 h-4 text-amber-600" />
+                            Schedule
+                          </button>
+                        </div>,
+                        document.body
+                      )}
+                    </div>
+                  );
+                }
+
+                if (item.kind === 'expenses_dropdown') {
+                  const isExpActive = (item.activeChildTabs || []).includes(activeTab);
+                  return (
+                    <div key={item.id} className="relative group/headerbtn shrink-0" ref={expensesDropdownRef}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setExpensesDropdownPos({
+                            top: rect.bottom + 8,
+                            left: Math.max(8, Math.min(rect.left, window.innerWidth - 252)),
+                          });
+                          setShowExpensesDropdown(!showExpensesDropdown);
+                          setShowDoctorDropdown(false);
+                        }}
+                        className={`${allowCustomize ? 'pl-4 pr-7' : 'px-4'} py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm cursor-pointer ${
+                          isExpActive ? colorClasses.active : colorClasses.idle
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 text-white shrink-0" />
+                        <span className="whitespace-nowrap">{displayLabel}</span>
+                        <ChevronDown className={`w-4 h-4 text-white transition-transform duration-300 ${showExpensesDropdown ? 'rotate-180' : ''}`} />
+                      </button>
+
+                      {allowCustomize && (
+                        <button
+                          type="button"
+                          data-header-more-trigger="true"
+                          onClick={(e) => handleHeaderMoreClick(e, item.id)}
+                          title="Menu options"
+                          aria-label={`Menu options for ${displayLabel}`}
+                          className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded-lg text-white/80 hover:text-white hover:bg-black/25 transition-opacity cursor-pointer ${
+                            headerMenuPopup?.itemId === item.id
+                              ? 'opacity-100 bg-black/25 text-white'
+                              : 'opacity-0 group-hover/headerbtn:opacity-100 focus:opacity-100'
+                          }`}
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      {showExpensesDropdown && createPortal(
+                        <div
+                          ref={expensesMenuPortalRef}
+                          style={{ top: expensesDropdownPos.top, left: expensesDropdownPos.left }}
+                          className="fixed w-60 bg-white dark:bg-gray-800 rounded-xl shadow-xl ring-1 ring-black/5 border border-gray-100 dark:border-gray-700 z-[9998] py-1"
+                        >
+                          {[
+                            { tab: 'Expense Dashboard', emoji: '📊', label: 'Expense Dashboard' },
+                            { tab: 'Expense Reports', emoji: '📂', label: 'Expense Reports' },
+                            { tab: 'Expense Analytics', emoji: '📈', label: 'Expense Analytics' },
+                            { tab: 'Dental Equipment', emoji: '🛠️', label: 'Dental Equipment' },
+                            { tab: 'Dental Consumable Products', emoji: '📦', label: 'Dental Consumable Products' },
+                            { tab: 'Dental Lab Expenses', emoji: '🧪', label: 'Dental Lab Expenses' },
+                            { tab: 'More Expenses', emoji: '💸', label: 'More Expenses' },
+                            { tab: 'Consultation Visit', emoji: '🩺', label: 'Consultation Visit', borderTop: true },
+                          ].map((exp) => (
+                            <button
+                              key={exp.tab}
+                              onClick={() => {
+                                setActiveTab(exp.tab);
+                                setShowExpensesDropdown(false);
+                              }}
+                              className={`flex items-center gap-2 w-full px-4 py-2 text-xs font-bold text-left uppercase tracking-wider ${
+                                exp.borderTop ? 'border-t border-gray-100 dark:border-gray-700 ' : ''
+                              }${
+                                activeTab === exp.tab
+                                  ? exp.tab === 'Consultation Visit'
+                                    ? 'text-teal-600 bg-teal-50/60 dark:bg-teal-950/20 font-extrabold'
+                                    : 'text-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/20 font-extrabold'
+                                  : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                              }`}
+                            >
+                              <span className={exp.tab === 'Consultation Visit' ? 'text-teal-500' : 'text-gray-400'}>{exp.emoji}</span>
+                              {exp.label}
+                            </button>
+                          ))}
+                        </div>,
+                        document.body
+                      )}
+                    </div>
+                  );
+                }
+
+                const isActive = activeTab === item.name;
+                return (
+                  <div key={item.id} className="relative group/headerbtn shrink-0">
+                    <button
+                      id={item.headerTourId || item.tourId}
+                      type="button"
+                      onClick={() => {
+                        if (item.routePath) {
+                          navigate(item.routePath);
+                        } else {
+                          setActiveTab(item.name);
+                        }
+                        setShowDoctorDropdown(false);
+                        setShowExpensesDropdown(false);
+                      }}
+                      className={`${allowCustomize ? 'pl-4 pr-7' : 'px-4'} py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider transition-all duration-300 flex items-center gap-2 border shadow-sm cursor-pointer ${
+                        colorClasses.extra ? `${colorClasses.extra} ` : ''
+                      }${isActive ? colorClasses.active : colorClasses.idle}`}
+                    >
+                      <Icon className="w-4 h-4 text-white shrink-0" />
+                      <span className="whitespace-nowrap">{displayLabel}</span>
+                    </button>
+
+                    {allowCustomize && (
+                      <button
+                        type="button"
+                        data-header-more-trigger="true"
+                        onClick={(e) => handleHeaderMoreClick(e, item.id)}
+                        title="Menu options"
+                        aria-label={`Menu options for ${displayLabel}`}
+                        className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded-lg text-white/80 hover:text-white hover:bg-black/25 transition-opacity cursor-pointer ${
+                          headerMenuPopup?.itemId === item.id
+                            ? 'opacity-100 bg-black/25 text-white'
+                            : 'opacity-0 group-hover/headerbtn:opacity-100 focus:opacity-100'
+                        }`}
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+            </div>
+          )
+        )}
+
+        {/* Header 3-Dots "Customize menu" Floating Popup */}
+        {allowCustomize && headerMenuPopup && !isCustomizingHeader && createPortal(
+          <div
+            ref={headerMenuPopupRef}
+            style={{ top: headerMenuPopup.top, left: headerMenuPopup.left }}
+            className="fixed z-[10000] w-44 rounded-xl bg-white dark:bg-gray-800 text-slate-800 dark:text-white shadow-xl border border-slate-200 dark:border-gray-700 p-1.5"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setHeaderMenuPopup(null);
+                if (onStartCustomize) onStartCustomize();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold text-slate-800 dark:text-white hover:bg-[#ebe5fc]/70 hover:text-[#5B21B6] dark:hover:bg-indigo-950/60 transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[#5B21B6] dark:text-indigo-300 shrink-0" />
+              <span>Customize menu</span>
+            </button>
+          </div>,
+          document.body
         )}
       </div>
 
       {/* Right: Compact action icons + Profile avatar */}
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 md:order-2 xl:order-none">
         {/* Global Quick Search */}
         {onOpenQuickSearch && (
           <button
@@ -515,14 +797,16 @@ const Header = ({
         )}
 
         {/* Clinic Switcher (Desktop view only, shown in sidebar on mobile) */}
-        <div className="hidden md:block">
-          <ClinicSwitcher />
+        <div className="hidden md:block shrink-0">
+          <ClinicSwitcher compactHeader maxChars={12} />
         </div>
 
         {/* Mobile/Android Header: New Appointment (+) replaces Bell */}
         <button
           onClick={() => {
-            if (window.handleTabChange) {
+            if (typeof onNewAppointmentMobile === 'function') {
+              onNewAppointmentMobile();
+            } else if (window.handleTabChange) {
               window.handleTabChange('New Appointment', 'admin');
             } else if (setActiveTab) {
               setActiveTab('New Appointment');
@@ -551,44 +835,21 @@ const Header = ({
           </button>
 
           {showNotifications && (
-            <div className="absolute right-0 mt-3 w-80 bg-white dark:bg-gray-700 rounded-xl shadow-2xl ring-1 ring-black ring-opacity-5 z-50 border border-gray-200">
-              <div className="p-4 border-b border-gray-100 dark:border-gray-600">
-                <h3 className="text-sm font-bold text-gray-800 dark:text-gray-100">Notifications ({notifications.length})</h3>
-              </div>
-              <ul className="divide-y divide-gray-100 dark:divide-gray-600 max-h-72 overflow-y-auto">
-                {notificationsLoading ? (
-                  <li className="p-4 text-sm text-gray-500 dark:text-gray-400">Loading notifications...</li>
-                ) : notifications.length > 0 ? (
-                  notifications.map((n, idx) => (
-                    <li
-                      key={n.id || n._id || `notif-${idx}`}
-                      className={`p-4 hover:bg-blue-50 dark:hover:bg-gray-600 cursor-pointer transition-colors ${!n.isRead ? 'bg-blue-50 dark:bg-blue-900/20' : ''}`}
-                      onClick={() => handleNotificationClick(n)}
-                    >
-                      <p className="text-sm font-medium text-gray-700 dark:text-gray-200">{n.message}</p>
-                      <p className="text-xs text-blue-400 mt-0.5">{n.time}</p>
-                    </li>
-                  ))
-                ) : (
-                  <li className="p-4 text-sm text-gray-500 dark:text-gray-400">No new notifications.</li>
-                )}
-              </ul>
-              <div className="p-3 border-t border-gray-100 dark:border-gray-600 text-center">
-                <button
-                  onClick={async () => {
-                    try {
-                      await markAllAsRead();
-                      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-                    } catch (error) {
-                      // Error handled silently
-                    }
-                  }}
-                  className="text-sm text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 font-medium transition-colors"
-                >
-                  Mark All as Read
-                </button>
-              </div>
-            </div>
+            <NotificationDropdownPanel
+              notifications={notifications}
+              loading={notificationsLoading}
+              onNotificationClick={handleNotificationClick}
+              onMarkAllAsRead={async () => {
+                try {
+                  await markAllAsRead();
+                  setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+                } catch (error) {
+                  // Error handled silently
+                }
+              }}
+              onClose={() => setShowNotifications(false)}
+              className="absolute right-0 mt-3 w-[360px] z-50"
+            />
           )}
         </div>
 
@@ -640,33 +901,35 @@ const Header = ({
               </div>
 
               {/* Mode Switcher */}
-              <div className="px-3 py-2.5 border-b border-gray-100 dark:border-gray-700">
-                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2 px-1">Dashboard Mode</p>
-                <div className="flex items-center bg-gray-100 dark:bg-gray-700/50 p-1 rounded-xl border border-gray-200 dark:border-gray-600">
-                  <button
-                    onClick={() => { onModeSwitch('admin'); setShowProfileMenu(false); }}
-                    className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all duration-300 flex items-center justify-center gap-1.5 ${
-                      dashboardMode === 'admin'
-                        ? 'bg-white dark:bg-gray-800 text-indigo-600 shadow-md ring-1 ring-black/5'
-                        : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'
-                    }`}
-                  >
-                    <ShieldCheck className={`w-3 h-3 ${dashboardMode === 'admin' ? 'animate-pulse' : ''}`} />
-                    Admin
-                  </button>
-                  <button
-                    onClick={() => { onModeSwitch('pharmacy'); setShowProfileMenu(false); }}
-                    className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all duration-300 flex items-center justify-center gap-1.5 ${
-                      dashboardMode === 'pharmacy'
-                        ? 'bg-gradient-to-r from-purple-500 to-indigo-600 text-white shadow-lg'
-                        : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'
-                    }`}
-                  >
-                    <span>💊</span>
-                    Pharmacy
-                  </button>
+              {allowModeSwitch && onModeSwitch && (
+                <div className="px-3 py-2.5 border-b border-gray-100 dark:border-gray-700">
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2 px-1">Dashboard Mode</p>
+                  <div className="flex items-center bg-gray-100 dark:bg-gray-700/50 p-1 rounded-xl border border-gray-200 dark:border-gray-600">
+                    <button
+                      onClick={() => { onModeSwitch('admin'); setShowProfileMenu(false); }}
+                      className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all duration-300 flex items-center justify-center gap-1.5 ${
+                        dashboardMode === 'admin'
+                          ? 'bg-white dark:bg-gray-800 text-indigo-600 shadow-md ring-1 ring-black/5'
+                          : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'
+                      }`}
+                    >
+                      <ShieldCheck className={`w-3 h-3 ${dashboardMode === 'admin' ? 'animate-pulse' : ''}`} />
+                      Admin
+                    </button>
+                    <button
+                      onClick={() => { onModeSwitch('pharmacy'); setShowProfileMenu(false); }}
+                      className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all duration-300 flex items-center justify-center gap-1.5 ${
+                        dashboardMode === 'pharmacy'
+                          ? 'bg-gradient-to-r from-purple-500 to-indigo-600 text-white shadow-lg'
+                          : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'
+                      }`}
+                    >
+                      <span>💊</span>
+                      Pharmacy
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Menu Items */}
               <div className="py-1.5">

@@ -6,8 +6,27 @@ import Organization from '../models/Organization.js';
 import OtherExpense from '../models/OtherExpense.js';
 import Billing from '../models/Billing.js';
 import { generateExpenseReportPDF } from '../services/pdfService.js';
-import { resolveS3UrlIfNeeded, deleteFileFromS3 } from '../services/s3Service.js';
+import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
 import mongoose from 'mongoose';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
+
+const pickPositiveIntOrNum = (val, fallback, min = 0) => {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < min) return null;
+  return n;
+};
+
+const pickAllowedFields = (body, keys) => {
+  const out = {};
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined) {
+      out[key] = body[key];
+    }
+  }
+  return out;
+};
 
 // Helper to resolve start/end Date bounds for expense and revenue filters
 const getDateRangeBounds = (filterType, startDate, endDate, month, year) => {
@@ -236,11 +255,14 @@ export const createEquipmentExpense = async (req, res) => {
       invoicePublicId
     } = req.body;
 
-    if (!equipmentName || !purchaseDate || !quantity || unitPrice === undefined) {
-      return res.status(400).json({ message: 'Required fields are missing.' });
+    const qtyNum = pickPositiveIntOrNum(quantity, null, 0.0001);
+    const priceNum = pickPositiveIntOrNum(unitPrice, null, 0);
+    const gstNum = pickPositiveIntOrNum(gstAmount, 0, 0);
+    if (!equipmentName || !purchaseDate || qtyNum === null || priceNum === null || gstNum === null) {
+      return res.status(400).json({ message: 'Valid equipmentName, purchaseDate, positive quantity, and non-negative pricing are required.' });
     }
 
-    const calculatedTotal = (Number(quantity) * Number(unitPrice)) + Number(gstAmount || 0);
+    const calculatedTotal = (qtyNum * priceNum) + gstNum;
 
     const expense = new DentalEquipmentExpense({
       organizationId: req.tenantId,
@@ -251,9 +273,9 @@ export const createEquipmentExpense = async (req, res) => {
       purchaseDate,
       invoiceNumber,
       warrantyExpiryDate,
-      quantity,
-      unitPrice,
-      gstAmount,
+      quantity: qtyNum,
+      unitPrice: priceNum,
+      gstAmount: gstNum,
       totalAmount: calculatedTotal,
       paymentMethod,
       paymentStatus,
@@ -276,23 +298,25 @@ export const getEquipmentExpenses = async (req, res) => {
     const query = { organizationId: req.tenantId };
 
     if (search) {
-      query.equipmentName = { $regex: search, $options: 'i' };
+      query.equipmentName = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
     }
 
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 10));
     const expenses = await DentalEquipmentExpense.find(query)
       .sort({ purchaseDate: -1 })
-      .skip((Number(page) - 1) * Number(limit))
-      .limit(Number(limit));
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit);
 
     const total = await DentalEquipmentExpense.countDocuments(query);
 
     res.json({
       expenses,
-      totalPages: Math.ceil(total / Number(limit)),
-      currentPage: Number(page),
+      totalPages: Math.ceil(total / safeLimit),
+      currentPage: safePage,
       total
     });
   } catch (error) {
@@ -303,21 +327,34 @@ export const getEquipmentExpenses = async (req, res) => {
 export const updateEquipmentExpense = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-
-    if (updateData.quantity !== undefined && updateData.unitPrice !== undefined) {
-      updateData.totalAmount = (Number(updateData.quantity) * Number(updateData.unitPrice)) + Number(updateData.gstAmount || 0);
+    const existing = await DentalEquipmentExpense.findOne({ _id: id, organizationId: req.tenantId });
+    if (!existing) {
+      return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    const allowed = pickAllowedFields(req.body, [
+      'equipmentName', 'brand', 'modelNumber', 'vendor', 'purchaseDate',
+      'invoiceNumber', 'warrantyExpiryDate', 'quantity', 'unitPrice',
+      'gstAmount', 'paymentMethod', 'paymentStatus', 'notes', 'invoiceUrl', 'invoicePublicId'
+    ]);
+
+    const nextQty = pickPositiveIntOrNum(allowed.quantity, existing.quantity, 0.0001);
+    const nextPrice = pickPositiveIntOrNum(allowed.unitPrice, existing.unitPrice, 0);
+    const nextGst = pickPositiveIntOrNum(allowed.gstAmount, existing.gstAmount || 0, 0);
+    if (nextQty === null || nextPrice === null || nextGst === null) {
+      return res.status(400).json({ message: 'Quantity must be positive and unitPrice/gstAmount must be non-negative.' });
+    }
+
+    allowed.quantity = nextQty;
+    allowed.unitPrice = nextPrice;
+    allowed.gstAmount = nextGst;
+    allowed.totalAmount = (nextQty * nextPrice) + nextGst;
 
     const expense = await DentalEquipmentExpense.findOneAndUpdate(
       { _id: id, organizationId: req.tenantId },
-      updateData,
+      { $set: allowed },
       { new: true }
     );
-
-    if (!expense) {
-      return res.status(404).json({ message: 'Expense not found.' });
-    }
 
     res.json(expense);
   } catch (error) {
@@ -333,6 +370,18 @@ export const deleteEquipmentExpense = async (req, res) => {
     if (!expense) {
       return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: expense.organizationId || req.tenantId,
+      category: 'Expenses',
+      itemType: 'Equipment Expense',
+      title: expense.equipmentName || 'Equipment Expense',
+      subtitle: [expense.totalAmount ? `₹${expense.totalAmount}` : '', formatShortDate(expense.purchaseDate || expense.createdAt)].filter(Boolean).join(' • '),
+      location: 'Expenses',
+      modelName: 'DentalEquipmentExpense',
+      doc: expense,
+    });
 
     res.json({ message: 'Expense deleted successfully.' });
   } catch (error) {
@@ -403,14 +452,17 @@ export const createConsumerProductExpense = async (req, res) => {
       invoicePublicId
     } = req.body;
 
-    const actualQty = Number(quantityPurchased !== undefined ? quantityPurchased : (quantity !== undefined ? quantity : 1));
+    const rawQty = quantityPurchased !== undefined ? quantityPurchased : (quantity !== undefined ? quantity : 1);
+    const actualQty = pickPositiveIntOrNum(rawQty, null, 0.0001);
+    const priceNum = pickPositiveIntOrNum(unitPrice, null, 0);
+    const gstNum = pickPositiveIntOrNum(gstAmount, 0, 0);
     const actualSupplier = supplier || vendor || '';
 
-    if (!productName || !purchaseDate || actualQty === undefined || unitPrice === undefined) {
-      return res.status(400).json({ message: 'Required fields are missing.' });
+    if (!productName || !purchaseDate || actualQty === null || priceNum === null || gstNum === null) {
+      return res.status(400).json({ message: 'Valid productName, purchaseDate, positive quantity, and non-negative pricing are required.' });
     }
 
-    const calculatedTotal = (actualQty * Number(unitPrice)) + Number(gstAmount || 0);
+    const calculatedTotal = (actualQty * priceNum) + gstNum;
 
     const expense = new DentalConsumerProductExpense({
       organizationId: req.tenantId,
@@ -424,8 +476,8 @@ export const createConsumerProductExpense = async (req, res) => {
       quantity: actualQty,
       quantityPurchased: actualQty,
       unit,
-      unitPrice,
-      gstAmount,
+      unitPrice: priceNum,
+      gstAmount: gstNum,
       totalAmount: calculatedTotal,
       purchaseDate,
       paymentMethod,
@@ -449,23 +501,25 @@ export const getConsumerProductExpenses = async (req, res) => {
     const query = { organizationId: req.tenantId };
 
     if (search) {
-      query.productName = { $regex: search, $options: 'i' };
+      query.productName = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
     }
 
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 10));
     const expenses = await DentalConsumerProductExpense.find(query)
       .sort({ purchaseDate: -1 })
-      .skip((Number(page) - 1) * Number(limit))
-      .limit(Number(limit));
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit);
 
     const total = await DentalConsumerProductExpense.countDocuments(query);
 
     res.json({
       expenses,
-      totalPages: Math.ceil(total / Number(limit)),
-      currentPage: Number(page),
+      totalPages: Math.ceil(total / safeLimit),
+      currentPage: safePage,
       total
     });
   } catch (error) {
@@ -476,32 +530,41 @@ export const getConsumerProductExpenses = async (req, res) => {
 export const updateConsumerProductExpense = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-
-    const qtyVal = updateData.quantityPurchased !== undefined ? updateData.quantityPurchased : updateData.quantity;
-    if (qtyVal !== undefined) {
-      updateData.quantity = Number(qtyVal);
-      updateData.quantityPurchased = Number(qtyVal);
-    }
-    if (updateData.supplier) {
-      updateData.vendor = updateData.supplier;
-    } else if (updateData.vendor) {
-      updateData.supplier = updateData.vendor;
+    const existing = await DentalConsumerProductExpense.findOne({ _id: id, organizationId: req.tenantId });
+    if (!existing) {
+      return res.status(404).json({ message: 'Expense not found.' });
     }
 
-    if (updateData.quantity !== undefined && updateData.unitPrice !== undefined) {
-      updateData.totalAmount = (Number(updateData.quantity) * Number(updateData.unitPrice)) + Number(updateData.gstAmount || 0);
+    const allowed = pickAllowedFields(req.body, [
+      'productName', 'category', 'brand', 'vendor', 'supplier', 'expiryDate',
+      'batchNumber', 'quantity', 'quantityPurchased', 'unit', 'unitPrice',
+      'gstAmount', 'purchaseDate', 'paymentMethod', 'paymentStatus', 'notes', 'invoiceUrl', 'invoicePublicId'
+    ]);
+
+    const rawQty = allowed.quantityPurchased !== undefined ? allowed.quantityPurchased : allowed.quantity;
+    const nextQty = pickPositiveIntOrNum(rawQty, existing.quantity, 0.0001);
+    const nextPrice = pickPositiveIntOrNum(allowed.unitPrice, existing.unitPrice, 0);
+    const nextGst = pickPositiveIntOrNum(allowed.gstAmount, existing.gstAmount || 0, 0);
+    if (nextQty === null || nextPrice === null || nextGst === null) {
+      return res.status(400).json({ message: 'Quantity must be positive and unitPrice/gstAmount must be non-negative.' });
     }
+
+    allowed.quantity = nextQty;
+    allowed.quantityPurchased = nextQty;
+    allowed.unitPrice = nextPrice;
+    allowed.gstAmount = nextGst;
+    if (allowed.supplier) {
+      allowed.vendor = allowed.supplier;
+    } else if (allowed.vendor) {
+      allowed.supplier = allowed.vendor;
+    }
+    allowed.totalAmount = (nextQty * nextPrice) + nextGst;
 
     const expense = await DentalConsumerProductExpense.findOneAndUpdate(
       { _id: id, organizationId: req.tenantId },
-      updateData,
+      { $set: allowed },
       { new: true }
     );
-
-    if (!expense) {
-      return res.status(404).json({ message: 'Expense not found.' });
-    }
 
     res.json(expense);
   } catch (error) {
@@ -517,6 +580,18 @@ export const deleteConsumerProductExpense = async (req, res) => {
     if (!expense) {
       return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: expense.organizationId || req.tenantId,
+      category: 'Expenses',
+      itemType: 'Consumable Expense',
+      title: expense.productName || 'Consumable Expense',
+      subtitle: [expense.totalAmount ? `₹${expense.totalAmount}` : '', formatShortDate(expense.purchaseDate || expense.createdAt)].filter(Boolean).join(' • '),
+      location: 'Expenses',
+      modelName: 'DentalConsumerProductExpense',
+      doc: expense,
+    });
 
     res.json({ message: 'Expense deleted successfully.' });
   } catch (error) {
@@ -582,14 +657,16 @@ export const createLabExpense = async (req, res) => {
       invoicePublicId
     } = req.body;
 
-    const actualCharges = Number(labCharges !== undefined ? labCharges : (cost !== undefined ? cost : 0));
-    const actualQty = Number(quantity !== undefined ? quantity : 1);
+    const rawCharges = labCharges !== undefined ? labCharges : (cost !== undefined ? cost : undefined);
+    const actualCharges = pickPositiveIntOrNum(rawCharges, null, 0);
+    const actualQty = pickPositiveIntOrNum(quantity, 1, 0.0001);
+    const gstNum = pickPositiveIntOrNum(gstAmount, 0, 0);
 
-    if (!labName || actualCharges === undefined) {
-      return res.status(400).json({ message: 'Required fields are missing.' });
+    if (!labName || actualCharges === null || actualQty === null || gstNum === null) {
+      return res.status(400).json({ message: 'Valid labName, positive quantity, and non-negative charges/GST are required.' });
     }
 
-    const calculatedTotal = (actualQty * actualCharges) + Number(gstAmount || 0);
+    const calculatedTotal = (actualQty * actualCharges) + gstNum;
 
     const expense = new DentalLabExpense({
       organizationId: req.tenantId,
@@ -608,7 +685,7 @@ export const createLabExpense = async (req, res) => {
       quantity: actualQty,
       cost: actualCharges,
       labCharges: actualCharges,
-      gstAmount,
+      gstAmount: gstNum,
       totalAmount: calculatedTotal,
       paymentMethod,
       paymentStatus,
@@ -632,26 +709,29 @@ export const getLabExpenses = async (req, res) => {
     const query = { organizationId: req.tenantId };
 
     if (search) {
+      const safeSearch = escapeRegex(String(search).trim());
       query.$or = [
-        { labName: { $regex: search, $options: 'i' } },
-        { patientName: { $regex: search, $options: 'i' } }
+        { labName: { $regex: safeSearch, $options: 'i' } },
+        { patientName: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'sentDate', month, year);
     Object.assign(query, dateFilter);
 
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 10));
     const expenses = await DentalLabExpense.find(query)
       .sort({ sentDate: -1 })
-      .skip((Number(page) - 1) * Number(limit))
-      .limit(Number(limit));
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit);
 
     const total = await DentalLabExpense.countDocuments(query);
 
     res.json({
       expenses,
-      totalPages: Math.ceil(total / Number(limit)),
-      currentPage: Number(page),
+      totalPages: Math.ceil(total / safeLimit),
+      currentPage: safePage,
       total
     });
   } catch (error) {
@@ -662,32 +742,41 @@ export const getLabExpenses = async (req, res) => {
 export const updateLabExpense = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-
-    const chargesVal = updateData.labCharges !== undefined ? updateData.labCharges : updateData.cost;
-    if (chargesVal !== undefined) {
-      updateData.cost = Number(chargesVal);
-      updateData.labCharges = Number(chargesVal);
-    }
-    const qtyVal = updateData.quantity !== undefined ? updateData.quantity : 1;
-
-    if (chargesVal !== undefined) {
-      updateData.totalAmount = (Number(qtyVal) * Number(chargesVal)) + Number(updateData.gstAmount || 0);
+    const existing = await DentalLabExpense.findOne({ _id: id, organizationId: req.tenantId });
+    if (!existing) {
+      return res.status(404).json({ message: 'Expense not found.' });
     }
 
-    if (updateData.treatmentType && !updateData.workType) {
-      updateData.workType = updateData.treatmentType;
+    const allowed = pickAllowedFields(req.body, [
+      'labName', 'labTechnician', 'patientName', 'patientId', 'doctorName',
+      'caseNumber', 'workType', 'treatmentType', 'workDescription', 'sentDate',
+      'expectedDeliveryDate', 'receivedDate', 'quantity', 'cost', 'labCharges',
+      'gstAmount', 'paymentMethod', 'paymentStatus', 'paymentDate', 'notes',
+      'invoiceUrl', 'invoicePublicId'
+    ]);
+
+    const rawCharges = allowed.labCharges !== undefined ? allowed.labCharges : allowed.cost;
+    const nextCharges = pickPositiveIntOrNum(rawCharges, existing.labCharges ?? existing.cost ?? 0, 0);
+    const nextQty = pickPositiveIntOrNum(allowed.quantity, existing.quantity || 1, 0.0001);
+    const nextGst = pickPositiveIntOrNum(allowed.gstAmount, existing.gstAmount || 0, 0);
+    if (nextCharges === null || nextQty === null || nextGst === null) {
+      return res.status(400).json({ message: 'Quantity must be positive and charges/GST must be non-negative.' });
+    }
+
+    allowed.cost = nextCharges;
+    allowed.labCharges = nextCharges;
+    allowed.quantity = nextQty;
+    allowed.gstAmount = nextGst;
+    allowed.totalAmount = (nextQty * nextCharges) + nextGst;
+    if (allowed.treatmentType && !allowed.workType) {
+      allowed.workType = allowed.treatmentType;
     }
 
     const expense = await DentalLabExpense.findOneAndUpdate(
       { _id: id, organizationId: req.tenantId },
-      updateData,
+      { $set: allowed },
       { new: true }
     );
-
-    if (!expense) {
-      return res.status(404).json({ message: 'Expense not found.' });
-    }
 
     res.json(expense);
   } catch (error) {
@@ -703,6 +792,19 @@ export const deleteLabExpense = async (req, res) => {
     if (!expense) {
       return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: expense.organizationId || req.tenantId,
+      category: 'Expenses',
+      itemType: 'Lab Expense',
+      title: expense.labName || expense.workType || 'Lab Expense',
+      subtitle: [expense.totalAmount ? `₹${expense.totalAmount}` : '', formatShortDate(expense.sentDate || expense.createdAt)].filter(Boolean).join(' • '),
+      clientName: expense.patientName || '',
+      location: 'Expenses',
+      modelName: 'DentalLabExpense',
+      doc: expense,
+    });
 
     res.json({ message: 'Expense deleted successfully.' });
   } catch (error) {
@@ -762,11 +864,15 @@ export const createOtherExpense = async (req, res) => {
       invoicePublicId
     } = req.body;
 
-    if (!expenseName || !purchaseDate || !quantity || unitPrice === undefined) {
-      return res.status(400).json({ message: 'Required fields are missing.' });
+    const qtyNum = pickPositiveIntOrNum(quantity, null, 0.0001);
+    const priceNum = pickPositiveIntOrNum(unitPrice, null, 0);
+    const gstNum = pickPositiveIntOrNum(gstAmount, 0, 0);
+
+    if (!expenseName || !purchaseDate || qtyNum === null || priceNum === null || gstNum === null) {
+      return res.status(400).json({ message: 'Valid expenseName, purchaseDate, positive quantity, and non-negative pricing are required.' });
     }
 
-    const calculatedTotal = (Number(quantity) * Number(unitPrice)) + Number(gstAmount || 0);
+    const calculatedTotal = (qtyNum * priceNum) + gstNum;
 
     const expense = new OtherExpense({
       organizationId: req.tenantId,
@@ -775,9 +881,9 @@ export const createOtherExpense = async (req, res) => {
       vendor,
       purchaseDate,
       invoiceNumber,
-      quantity,
-      unitPrice,
-      gstAmount,
+      quantity: qtyNum,
+      unitPrice: priceNum,
+      gstAmount: gstNum,
       totalAmount: calculatedTotal,
       paymentMethod,
       paymentStatus,
@@ -800,26 +906,29 @@ export const getOtherExpenses = async (req, res) => {
     const query = { organizationId: req.tenantId };
 
     if (search) {
+      const safeSearch = escapeRegex(String(search).trim());
       query.$or = [
-        { expenseName: { $regex: search, $options: 'i' } },
-        { category: { $regex: search, $options: 'i' } }
+        { expenseName: { $regex: safeSearch, $options: 'i' } },
+        { category: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
     const dateFilter = getDateFilter(filterType, startDate, endDate, 'purchaseDate', month, year);
     Object.assign(query, dateFilter);
 
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 10));
     const expenses = await OtherExpense.find(query)
       .sort({ purchaseDate: -1 })
-      .skip((Number(page) - 1) * Number(limit))
-      .limit(Number(limit));
+      .skip((safePage - 1) * safeLimit)
+      .limit(safeLimit);
 
     const total = await OtherExpense.countDocuments(query);
 
     res.json({
       expenses,
-      totalPages: Math.ceil(total / Number(limit)),
-      currentPage: Number(page),
+      totalPages: Math.ceil(total / safeLimit),
+      currentPage: safePage,
       total
     });
   } catch (error) {
@@ -830,21 +939,34 @@ export const getOtherExpenses = async (req, res) => {
 export const updateOtherExpense = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-
-    if (updateData.quantity !== undefined && updateData.unitPrice !== undefined) {
-      updateData.totalAmount = (Number(updateData.quantity) * Number(updateData.unitPrice)) + Number(updateData.gstAmount || 0);
+    const existing = await OtherExpense.findOne({ _id: id, organizationId: req.tenantId });
+    if (!existing) {
+      return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    const allowed = pickAllowedFields(req.body, [
+      'expenseName', 'category', 'vendor', 'purchaseDate', 'invoiceNumber',
+      'quantity', 'unitPrice', 'gstAmount', 'paymentMethod', 'paymentStatus',
+      'notes', 'invoiceUrl', 'invoicePublicId'
+    ]);
+
+    const nextQty = pickPositiveIntOrNum(allowed.quantity, existing.quantity, 0.0001);
+    const nextPrice = pickPositiveIntOrNum(allowed.unitPrice, existing.unitPrice, 0);
+    const nextGst = pickPositiveIntOrNum(allowed.gstAmount, existing.gstAmount || 0, 0);
+    if (nextQty === null || nextPrice === null || nextGst === null) {
+      return res.status(400).json({ message: 'Quantity must be positive and unitPrice/gstAmount must be non-negative.' });
+    }
+
+    allowed.quantity = nextQty;
+    allowed.unitPrice = nextPrice;
+    allowed.gstAmount = nextGst;
+    allowed.totalAmount = (nextQty * nextPrice) + nextGst;
 
     const expense = await OtherExpense.findOneAndUpdate(
       { _id: id, organizationId: req.tenantId },
-      updateData,
+      { $set: allowed },
       { new: true }
     );
-
-    if (!expense) {
-      return res.status(404).json({ message: 'Expense not found.' });
-    }
 
     res.json(expense);
   } catch (error) {
@@ -860,6 +982,18 @@ export const deleteOtherExpense = async (req, res) => {
     if (!expense) {
       return res.status(404).json({ message: 'Expense not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: expense.organizationId || req.tenantId,
+      category: 'Expenses',
+      itemType: 'Other Expense',
+      title: expense.expenseName || expense.category || 'Clinic Expense',
+      subtitle: [expense.totalAmount ? `₹${expense.totalAmount}` : '', formatShortDate(expense.purchaseDate || expense.createdAt)].filter(Boolean).join(' • '),
+      location: 'Expenses',
+      modelName: 'OtherExpense',
+      doc: expense,
+    });
 
     res.json({ message: 'Expense deleted successfully.' });
   } catch (error) {
@@ -970,13 +1104,18 @@ export const deleteExpenseRecord = async (req, res) => {
       return res.status(404).json({ message: 'Record not found.' });
     }
 
-    if (record.fileKey) {
-      try {
-        await deleteFileFromS3(record.fileKey);
-      } catch (s3Err) {
-        console.warn(`S3 delete failed for key ${record.fileKey}:`, s3Err.message);
-      }
-    }
+    await moveToTrash({
+      req,
+      organizationId: record.organizationId || req.tenantId,
+      category: 'Expenses',
+      itemType: 'Expense Document',
+      title: record.recordName || 'Expense Record',
+      subtitle: [record.expenseType, formatShortDate(record.createdAt)].filter(Boolean).join(' • '),
+      location: 'Expenses',
+      modelName: 'ExpenseRecord',
+      doc: record,
+      s3KeysToDeleteOnPurge: record.fileKey ? [record.fileKey] : [],
+    });
 
     await ExpenseRecord.deleteOne({ _id: id });
     res.json({ message: 'Record deleted successfully.' });

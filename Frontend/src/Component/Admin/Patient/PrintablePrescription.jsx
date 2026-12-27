@@ -1,4 +1,5 @@
 import React from 'react';
+import { getServerUrl } from '../../../services/api';
 
 const PrintablePrescription = ({ 
   template, 
@@ -88,7 +89,10 @@ const PrintablePrescription = ({
         const notes = t.notes ? ` (${t.notes})` : '';
         const key = `${proc}:::${notes}`;
         if (!groups.has(key)) groups.set(key, { proc, notes, teeth: [] });
-        groups.get(key).teeth.push(String(t.toothId || t.toothNumber));
+        const tId = String(t.toothId || t.toothNumber);
+        if (!groups.get(key).teeth.includes(tId)) {
+          groups.get(key).teeth.push(tId);
+        }
       });
 
       return Array.from(groups.values()).map(({ proc, notes, teeth }) => {
@@ -249,8 +253,7 @@ const PrintablePrescription = ({
     const pathStr = typeof path === 'string' ? path : (path?.url || path?.src || String(path || ''));
     if (!pathStr || pathStr === '[object Object]') return null;
     if (pathStr.startsWith('data:') || pathStr.startsWith('http://') || pathStr.startsWith('https://') || pathStr.startsWith('blob:')) return pathStr; 
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = pathStr.startsWith('/') ? pathStr : `/${pathStr}`;
     return `${serverUrl}${cleanPath}`;
   };

@@ -12,6 +12,8 @@ import {
   downloadExpensePdfResponse
 } from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
+import DateInput from '../../../components/common/DateInput';
+import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalLabExpenses = () => {
   // Lists and loading states
@@ -40,7 +42,7 @@ const DentalLabExpenses = () => {
     labTechnician: '',
     treatmentType: 'Crown',
     workDescription: '',
-    sentDate: new Date().toISOString().split('T')[0],
+    sentDate: getLocalTodayYMD(),
     expectedDeliveryDate: '',
     receivedDate: '',
     quantity: 1,
@@ -168,7 +170,7 @@ const DentalLabExpenses = () => {
         labTechnician: '',
         treatmentType: 'Crown',
         workDescription: '',
-        sentDate: new Date().toISOString().split('T')[0],
+        sentDate: getLocalTodayYMD(),
         expectedDeliveryDate: '',
         receivedDate: '',
         quantity: 1,
@@ -191,16 +193,16 @@ const DentalLabExpenses = () => {
         labTechnician: expense.labTechnician || '',
         treatmentType: expense.treatmentType || expense.workType || 'Crown',
         workDescription: expense.workDescription || '',
-        sentDate: expense.sentDate ? new Date(expense.sentDate).toISOString().split('T')[0] : '',
-        expectedDeliveryDate: expense.expectedDeliveryDate ? new Date(expense.expectedDeliveryDate).toISOString().split('T')[0] : '',
-        receivedDate: expense.receivedDate ? new Date(expense.receivedDate).toISOString().split('T')[0] : '',
+        sentDate: expense.sentDate ? formatDateToYMD(expense.sentDate) : '',
+        expectedDeliveryDate: expense.expectedDeliveryDate ? formatDateToYMD(expense.expectedDeliveryDate) : '',
+        receivedDate: expense.receivedDate ? formatDateToYMD(expense.receivedDate) : '',
         quantity: expense.quantity || 1,
         labCharges: expense.labCharges || expense.cost || 0,
         cost: expense.labCharges || expense.cost || 0,
         gstAmount: expense.gstAmount || 0,
         totalAmount: expense.totalAmount || 0,
         paymentStatus: expense.paymentStatus || 'Paid',
-        paymentDate: expense.paymentDate ? new Date(expense.paymentDate).toISOString().split('T')[0] : '',
+        paymentDate: expense.paymentDate ? formatDateToYMD(expense.paymentDate) : '',
         paymentMethod: expense.paymentMethod || 'Cash',
         notes: expense.notes || '',
         invoiceUrl: expense.invoiceUrl || '',
@@ -434,15 +436,13 @@ const DentalLabExpenses = () => {
 
           {filterType === 'custom' && (
             <div className="flex items-center gap-2">
-              <input
-                type="date"
+              <DateInput
                 value={customStartDate}
                 onChange={(e) => setCustomStartDate(e.target.value)}
                 className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
               />
               <span className="text-xs text-slate-400 font-bold">to</span>
-              <input
-                type="date"
+              <DateInput
                 value={customEndDate}
                 onChange={(e) => setCustomEndDate(e.target.value)}
                 className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
@@ -695,8 +695,7 @@ const DentalLabExpenses = () => {
                   {/* Date Sent */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Date Sent</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="sentDate"
                       value={formData.sentDate}
                       onChange={handleInputChange}
@@ -708,8 +707,7 @@ const DentalLabExpenses = () => {
                   {/* Expected Delivery Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Expected Delivery Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="expectedDeliveryDate"
                       value={formData.expectedDeliveryDate}
                       onChange={handleInputChange}
@@ -721,8 +719,7 @@ const DentalLabExpenses = () => {
                   {/* Received Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Received Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="receivedDate"
                       value={formData.receivedDate}
                       onChange={handleInputChange}
@@ -814,8 +811,7 @@ const DentalLabExpenses = () => {
                   {/* Payment Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Payment Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="paymentDate"
                       value={formData.paymentDate}
                       onChange={handleInputChange}

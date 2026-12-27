@@ -32,6 +32,62 @@ const patientSchema = new mongoose.Schema({
     required: false,
     trim: true
   },
+  middleName: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  preferredName: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  sex: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  preferredLanguage: {
+    type: String,
+    trim: true,
+    default: 'English'
+  },
+  dateFirstSeen: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  relationshipStatus: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  employmentStatus: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  ethnicity: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  patientNotes: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  alternateEmail: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    default: ''
+  },
+  customPersonalFields: [{
+    section: { type: String, trim: true, default: 'about' },
+    label: { type: String, trim: true, required: true },
+    value: { type: String, trim: true, default: '' }
+  }],
   age: {
     type: Number,
     min: [0, 'Age must be positive']
@@ -105,6 +161,11 @@ const patientSchema = new mongoose.Schema({
     type: String,
     trim: true
   },
+  currentMedications: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   assignedDoctor: {
     type: String,
     trim: true,
@@ -126,9 +187,9 @@ const patientSchema = new mongoose.Schema({
     default: 'pending'
   },
   vitals: {
-    bloodPressure: { type: String, default: '120/80', trim: true },
-    heartRate: { type: String, default: '72', trim: true },
-    temperature: { type: String, default: '98.6', trim: true },
+    bloodPressure: { type: String, default: '', trim: true },
+    heartRate: { type: String, default: '', trim: true },
+    temperature: { type: String, default: '', trim: true },
     weight: { type: String, default: '-', trim: true },
     height: { type: String, default: '-', trim: true }
   },
@@ -152,6 +213,19 @@ const patientSchema = new mongoose.Schema({
   },
   lastShortId: {
     type: String,
+    default: null
+  },
+  bookingSource: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  isOviaanBooked: {
+    type: Boolean,
+    default: false
+  },
+  oviaanBookedAt: {
+    type: Date,
     default: null
   },
   reports: [{

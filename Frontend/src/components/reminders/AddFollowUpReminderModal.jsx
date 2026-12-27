@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Bell, Calendar, Clock, Search, User, AlertCircle, ChevronDown, Check, Loader2, Tag, UserCheck, ShieldCheck, Phone } from 'lucide-react';
 import { patientApi, userApi, followUpReminderApi } from '../../services/api';
 import { toast } from 'react-toastify';
+import DateInput from '../common/DateInput';
+import { formatDateToYMD } from '../../utils/dateUtils';
 
 const AddFollowUpReminderModal = ({ isOpen, onClose, onSuccess, patient = null, onReminderAdded, editReminder = null }) => {
   const [loading, setLoading] = useState(false);
@@ -30,7 +32,7 @@ const AddFollowUpReminderModal = ({ isOpen, onClose, onSuccess, patient = null, 
         note: editReminder.note || '',
         reminderType: editReminder.reminderType || 'FOLLOW_UP_VISIT',
         priority: editReminder.priority || 'MEDIUM',
-        reminderDate: reminderAt.toISOString().split('T')[0],
+        reminderDate: formatDateToYMD(reminderAt),
         reminderTime: reminderAt.toTimeString().split(' ')[0].substring(0, 5),
         customPatientName: editReminder.customPatientName || '',
         customPatientMobile: editReminder.customPatientMobile || ''
@@ -303,8 +305,7 @@ const AddFollowUpReminderModal = ({ isOpen, onClose, onSuccess, patient = null, 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-gray-700">Date</label>
-                <input
-                  type="date"
+                <DateInput
                   name="reminderDate"
                   required
                   value={formData.reminderDate}

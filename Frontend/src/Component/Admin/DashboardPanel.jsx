@@ -10,6 +10,7 @@ const DashboardPanel = ({
   selectedDoctorFilter,
   setSelectedDoctorFilter,
   doctors,
+  setActiveTab,
   openModal,
   openPatientForm,
   openDoctorForm,

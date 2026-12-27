@@ -12,8 +12,8 @@ import {
   User,
   AlertCircle
 } from 'lucide-react';
-import axios from 'axios';
-import { toast } from 'react-hot-toast';
+import api from '../../../services/api';
+import { toast } from 'react-toastify';
 
 const POSBilling = () => {
   const [cart, setCart] = useState([]);
@@ -54,7 +54,7 @@ const POSBilling = () => {
 
     // 2. Fetch from Backend
     try {
-      const response = await axios.get(`/api/products/barcode/${barcode}`);
+      const response = await api.get(`/products/barcode/${encodeURIComponent(barcode)}`);
       const product = response.data;
       
       setCart(prev => [...prev, {
@@ -86,9 +86,10 @@ const POSBilling = () => {
   };
 
   const calculateTotals = () => {
-    const subtotal = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
-    const tax = cart.reduce((sum, item) => sum + ((item.price * item.qty * item.tax) / 100), 0);
-    const total = subtotal + tax - discount;
+    const subtotal = cart.reduce((sum, item) => sum + ((Number(item.price) || 0) * (Number(item.qty) || 0)), 0);
+    const tax = cart.reduce((sum, item) => sum + (((Number(item.price) || 0) * (Number(item.qty) || 0) * (Number(item.tax) || 0)) / 100), 0);
+    const safeDiscount = Math.max(0, Number(discount) || 0);
+    const total = Math.max(0, subtotal + tax - safeDiscount);
     return { subtotal, tax, total };
   };
 
@@ -111,7 +112,7 @@ const POSBilling = () => {
         notes: 'POS Transaction'
       };
 
-      const response = await axios.post('/api/billing/pos', payload);
+      await api.post('/billing/pos', payload);
       toast.success('Billing completed successfully!');
       
       // Reset POS
@@ -246,7 +247,8 @@ const POSBilling = () => {
                 <input 
                   type="number" 
                   value={discount}
-                  onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
+                  min="0"
+                  onChange={(e) => setDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
                   className="w-20 bg-gray-900 border border-gray-700 rounded px-2 py-1 text-right text-red-400 focus:border-red-500 outline-none"
                 />
               </div>
@@ -264,7 +266,7 @@ const POSBilling = () => {
               <div className="space-y-3">
                 <p className="text-xs font-bold uppercase text-gray-500">Payment Method</p>
                 <div className="grid grid-cols-2 gap-2">
-                  {['Cash', 'Card', 'UPI', 'UPI'].map((method, i) => (
+                  {['Cash', 'Card', 'UPI', 'NetBanking'].map((method, i) => (
                     <button 
                       key={i}
                       onClick={() => setPaymentMethod(method)}

@@ -1,5 +1,6 @@
 import ProgressNoteMaster from '../models/ProgressNoteMaster.js';
 import mongoose from 'mongoose';
+import { moveToTrash } from '../utils/trashHelper.js';
 
 export const saveNote = async (req, res) => {
   try {
@@ -108,6 +109,17 @@ export const deleteNote = async (req, res) => {
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Note not found' });
     }
+    await moveToTrash({
+      req,
+      organizationId: deleted.organizationId || organizationId,
+      category: 'Templates & Settings',
+      itemType: 'Progress Note Template',
+      title: deleted.note || 'Progress Note Template',
+      subtitle: deleted.noteType || '',
+      location: 'Progress Note Templates',
+      modelName: 'ProgressNoteMaster',
+      doc: deleted,
+    });
     res.status(200).json({ success: true, message: 'Note deleted' });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Error deleting note', error: error.message });

@@ -23,8 +23,17 @@ import { getSignedDownloadUrl } from '../services/s3Service.js';
 import { generateInvoicePDF, generateDailyCaseRegisterPDF } from '../services/pdfService.js';
 
 import { sanitizePhone } from '../utils/phoneUtils.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
+import { getIstDateYMD, getIstDayBounds } from '../utils/dateUtils.js';
+import { upsertServicesBulk } from '../utils/serviceCatalogHelper.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
 import { saveMedicineNames } from './medicineController.js';
 import { calculateInvoiceTotals } from '../utils/billingCalculations.js';
+import {
+  deductFefoMedicineBatches,
+  rollbackMedicineBatchDeductions,
+  rollbackProductStockDeductions,
+} from '../utils/inventoryStockHelper.js';
 
 const resolveDoctorUserId = async (doctorIdStr, tenantId) => {
   if (!doctorIdStr) return null;
@@ -194,8 +203,9 @@ const syncDoctorVisitExpense = async (bill, tenantId, userId) => {
 
 export const getAllBills = async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 1000000; // Large default for legacy calls
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 200;
     const skip = (page - 1) * limit;
 
     const query = { organizationId: req.tenantId };
@@ -208,7 +218,7 @@ export const getAllBills = async (req, res) => {
     
     // Support search
     if (req.query.search) {
-      const searchRegex = new RegExp(req.query.search, 'i');
+      const searchRegex = new RegExp(escapeRegex(String(req.query.search).trim()), 'i');
       query.$or = [
         { patientName: searchRegex },
         { patientId: searchRegex },
@@ -217,15 +227,11 @@ export const getAllBills = async (req, res) => {
       ];
     }
 
-    console.log('[BILLING DEBUG] getAllBills query:', JSON.stringify(query));
-
     const [bills, total] = await Promise.all([
       Billing.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       Billing.countDocuments(query)
     ]);
 
-    console.log(`[BILLING DEBUG] Found ${bills.length} bills (total: ${total}), billTypes:`, [...new Set(bills.map(b => b.billType))]);
-    
     // Attach signed URLs for S3 stored invoices
     for (let bill of bills) {
       if (bill.storageProvider === 'aws_s3' && bill.invoiceS3Key) {
@@ -237,8 +243,7 @@ export const getAllBills = async (req, res) => {
       }
     }
 
-    // Calculate summary metrics for the filtered query
-    // NOTE: aggregate match requires explicit ObjectId casting
+    // Calculate summary metrics consistent with getBillingStats (exclude Cancelled/Dead/Refunded and track partial paid/due accurately)
     const aggregateQuery = { ...query };
     if (aggregateQuery.organizationId && typeof aggregateQuery.organizationId === 'string') {
       aggregateQuery.organizationId = new mongoose.Types.ObjectId(aggregateQuery.organizationId);
@@ -246,13 +251,51 @@ export const getAllBills = async (req, res) => {
 
     const summary = await Billing.aggregate([
       { $match: aggregateQuery },
-      { $group: {
+      {
+        $group: {
           _id: null,
-          totalPaid: { $sum: { $cond: [{ $eq: ["$status", "Paid"] }, "$amount", 0] } },
-          totalPending: { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, "$amount", 0] } },
-          totalAmount: { $sum: "$amount" },
+          totalPaid: {
+            $sum: {
+              $cond: [
+                { $in: ['$status', ['Cancelled', 'Dead', 'Refunded']] },
+                0,
+                {
+                  $cond: [
+                    { $eq: ['$status', 'Paid'] },
+                    { $cond: [{ $gt: ['$paidAmount', 0] }, '$paidAmount', { $ifNull: ['$amount', 0] }] },
+                    { $max: [0, { $ifNull: ['$paidAmount', 0] }] }
+                  ]
+                }
+              ]
+            }
+          },
+          totalPending: {
+            $sum: {
+              $cond: [
+                { $in: ['$status', ['Pending', 'Due', 'Partial']] },
+                {
+                  $cond: [
+                    { $gt: ['$dueAmount', 0] },
+                    '$dueAmount',
+                    { $max: [0, { $subtract: [{ $ifNull: ['$amount', 0] }, { $ifNull: ['$paidAmount', 0] }] }] }
+                  ]
+                },
+                0
+              ]
+            }
+          },
+          totalAmount: {
+            $sum: {
+              $cond: [
+                { $in: ['$status', ['Cancelled', 'Dead', 'Refunded']] },
+                0,
+                { $ifNull: ['$amount', 0] }
+              ]
+            }
+          },
           count: { $sum: 1 }
-      }}
+        }
+      }
     ]);
 
     const metrics = summary.length > 0 ? summary[0] : { totalPaid: 0, totalPending: 0, totalAmount: 0, count: 0 };
@@ -261,10 +304,10 @@ export const getAllBills = async (req, res) => {
       return res.json({
         bills,
         summary: {
-          totalPaid: metrics.totalPaid,
-          totalPending: metrics.totalPending,
-          totalBilled: metrics.totalAmount,
-          averageInvoice: metrics.count > 0 ? metrics.totalAmount / metrics.count : 0,
+          totalPaid: round2(metrics.totalPaid),
+          totalPending: round2(metrics.totalPending),
+          totalBilled: round2(metrics.totalAmount),
+          averageInvoice: metrics.count > 0 ? round2(metrics.totalAmount / metrics.count) : 0,
           invoiceCount: metrics.count
         },
         pagination: {
@@ -304,11 +347,7 @@ const round2 = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 
 export const getBillingStats = async (req, res) => {
   try {
     const orgId = new mongoose.Types.ObjectId(req.tenantId);
-    const now = new Date();
-    const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const { ymd: todayStr, start: startOfToday, end: endOfToday } = getIstDayBounds();
 
     const paidAmountExpr = {
       $cond: [
@@ -707,115 +746,87 @@ export const createBill = async (req, res) => {
       await bill.save();
     }
 
-    // Auto-save medicine names and deduct stock from Internal Pharmacy batches for Pharmacy bills
+    // Auto-save medicine names and atomically deduct unexpired FEFO stock for Pharmacy bills
     if ((billType || 'General') === 'Pharmacy' && Array.isArray(items) && items.length > 0) {
       const medicineNames = items
         .map(i => i.description || '')
         .filter(n => n.trim().length >= 2);
-      // Non-blocking — runs in background, won't break billing
       saveMedicineNames(medicineNames);
 
+      const deductions = [];
+      const createdTxIds = [];
       try {
         for (const item of items) {
-          const qtyNeeded = parseInt(item.qty || item.quantity || 1);
-          if (qtyNeeded <= 0) continue;
+          const qtyNeeded = Number(item.qty || item.quantity || 1);
+          if (!Number.isFinite(qtyNeeded) || qtyNeeded <= 0) continue;
 
           let medicine = null;
           if (item.medicineId && mongoose.Types.ObjectId.isValid(item.medicineId)) {
             medicine = await Medicine.findOne({
               _id: item.medicineId,
-              organizationId: req.tenantId
+              $or: [{ organizationId: req.tenantId }, { isGlobal: true }],
             });
           }
           if (!medicine && item.description) {
             const trimmedName = item.description.trim();
             medicine = await Medicine.findOne({
               organizationId: req.tenantId,
-              name: { $regex: new RegExp(`^${trimmedName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i') }
+              name: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, 'i') }
             });
           }
 
           if (medicine) {
-            // Deduct stock using FEFO (First-Expiry-First-Out) from active batches with stock
-            const batches = await MedicineBatch.find({
+            const hasActiveBatches = await MedicineBatch.exists({
               organizationId: req.tenantId,
               medicineId: medicine._id,
-              status: 'Active',
-              stockQuantity: { $gt: 0 }
-            }).sort({ expiryDate: 1 });
-
-            let remainingQty = qtyNeeded;
-            for (const batch of batches) {
-              if (remainingQty <= 0) break;
-              const deduct = Math.min(batch.stockQuantity, remainingQty);
-              batch.stockQuantity -= deduct;
-              remainingQty -= deduct;
-
-              if (batch.stockQuantity === 0 && new Date(batch.expiryDate) < new Date()) {
-                batch.status = 'Expired';
-              }
-              await batch.save();
-
-              await StockTransaction.create({
+            });
+            if (hasActiveBatches) {
+              const itemDeductions = await deductFefoMedicineBatches({
                 organizationId: req.tenantId,
                 medicineId: medicine._id,
-                batchId: batch._id,
-                transactionType: 'Pharmacy Bill Dispense',
-                quantity: -deduct,
-                referenceId: bill._id ? bill._id.toString() : (bill.billId || 'Pharmacy Bill'),
-                date: new Date()
+                quantity: qtyNeeded,
+                medicineName: medicine.name || item.description || 'Medicine',
               });
+              for (const d of itemDeductions) {
+                deductions.push({ batchId: d.batchId, quantity: d.quantity });
+                const tx = await StockTransaction.create({
+                  organizationId: req.tenantId,
+                  medicineId: medicine._id,
+                  batchId: d.batchId,
+                  transactionType: 'Pharmacy Bill Dispense',
+                  quantity: -d.quantity,
+                  referenceId: bill._id ? bill._id.toString() : (bill.billId || 'Pharmacy Bill'),
+                  date: new Date()
+                });
+                createdTxIds.push(tx._id);
+              }
             }
           }
         }
       } catch (stockErr) {
-        console.error('Error deducting pharmacy stock on bill creation:', stockErr);
+        await rollbackMedicineBatchDeductions(deductions, req.tenantId);
+        if (createdTxIds.length > 0) {
+          await StockTransaction.deleteMany({ _id: { $in: createdTxIds }, organizationId: req.tenantId }).catch(() => {});
+        }
+        if (isNew && bill?._id) {
+          await Billing.findOneAndDelete({ _id: bill._id, organizationId: req.tenantId }).catch(() => {});
+        }
+        return res.status(stockErr.statusCode || 400).json({ message: stockErr.message });
       }
     }
 
-    // Auto-save custom procedure prices to DentalProcedureMaster for Dental bills
-    if (billType === 'Dental' && Array.isArray(items) && items.length > 0) {
-      const activeDoctorId = await resolveDoctorUserId(doctorId, req.tenantId) || req.user?._id;
-      if (activeDoctorId) {
-        try {
-          const DentalProcedureMaster = mongoose.model('DentalProcedureMaster');
-          for (const item of items) {
-            const procedureName = item.description || '';
-            const unitPrice = Number(item.unitPrice || item.price || item.cost || 0);
-            if (procedureName.trim() && unitPrice >= 0) {
-              const trimmedName = procedureName.trim();
-              const nameRegex = new RegExp(`^${trimmedName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i');
-              try {
-                await DentalProcedureMaster.findOneAndUpdate(
-                  {
-                    organizationId: req.tenantId,
-                    doctorId: activeDoctorId,
-                    name: nameRegex
-                  },
-                  {
-                    organizationId: req.tenantId,
-                    doctorId: activeDoctorId,
-                    name: trimmedName,
-                    defaultCost: unitPrice,
-                    isActive: true
-                  },
-                  { upsert: true }
-                );
-              } catch (upErr) {
-                if (upErr.code === 11000) {
-                  await DentalProcedureMaster.findOneAndUpdate(
-                    { organizationId: req.tenantId, name: nameRegex },
-                    { defaultCost: unitPrice, isActive: true }
-                  );
-                } else {
-                  throw upErr;
-                }
-              }
-            }
-          }
-        } catch (masterErr) {
-          console.warn('Could not auto-save custom procedure master from billing:', masterErr.message);
-        }
+    // Auto-save custom procedure/service names globally & update this organization's unit pricing
+    if ((billType === 'Dental' || billType === 'DoctorVisit') && Array.isArray(items) && items.length > 0) {
+      try {
+        await upsertServicesBulk(
+          req.tenantId,
+          items.map((item) => ({
+            name: item.procedureName || item.description || '',
+            defaultCost: Number(item.unitPrice ?? item.price ?? item.cost ?? 0),
+          }))
+        );
+      } catch (masterErr) {
+        console.warn('Could not auto-save service master from billing:', masterErr.message);
       }
     }
 
@@ -837,13 +848,66 @@ export const createBill = async (req, res) => {
   }
 };
 
+const restoreBillInventoryIfNeeded = async (bill, organizationId, reason = 'Bill voided') => {
+  if (!bill?._id || !organizationId) return;
+
+  const alreadyReversed = await StockTransaction.exists({
+    organizationId,
+    $or: [{ referenceId: bill._id }, { referenceId: bill._id.toString() }],
+    quantity: { $gt: 0 },
+    transactionType: 'Stock Adjustment (Increase)',
+  });
+  if (alreadyReversed) return;
+
+  if (Array.isArray(bill.items) && bill.items.length > 0) {
+    const productDeductions = bill.items
+      .filter((it) => it?.productId && Number(it.qty || it.quantity || 0) > 0)
+      .map((it) => ({ productId: it.productId, qty: Number(it.qty || it.quantity) }));
+    if (productDeductions.length > 0) {
+      await rollbackProductStockDeductions(productDeductions, organizationId);
+    }
+  }
+
+  const saleTxs = await StockTransaction.find({
+    organizationId,
+    $or: [{ referenceId: bill._id }, { referenceId: bill._id.toString() }],
+    quantity: { $lt: 0 },
+    transactionType: { $in: ['Sale Stock Reduced', 'Pharmacy Bill Dispense'] },
+  }).lean();
+
+  if (saleTxs.length > 0) {
+    await rollbackMedicineBatchDeductions(
+      saleTxs.map((tx) => ({ batchId: tx.batchId, quantity: Math.abs(tx.quantity) })),
+      organizationId
+    );
+    await StockTransaction.insertMany(
+      saleTxs.map((tx) => ({
+        organizationId,
+        medicineId: tx.medicineId,
+        batchId: tx.batchId,
+        transactionType: 'Stock Adjustment (Increase)',
+        quantity: Math.abs(tx.quantity),
+        referenceId: bill._id,
+        referenceType: 'Bill',
+        notes: `${reason} (${bill.billId || bill._id})`,
+        date: new Date(),
+      }))
+    ).catch((err) => console.warn('[Billing] Stock reversal tx insert warning:', err.message));
+  }
+};
+
 export const updateBillStatus = async (req, res) => {
   try {
     const { status, paymentMethod, paymentMode, transactionId, notes } = req.body;
+    const allowedStatuses = ['Paid', 'Pending', 'Due', 'Partial', 'Refunded', 'Cancelled', 'Dead'];
+    if (status && !allowedStatuses.includes(status)) {
+      return res.status(400).json({ message: `Invalid bill status: ${status}` });
+    }
+
     const bill = await Billing.findOne({ _id: req.params.id, organizationId: req.tenantId });
-    
     if (!bill) return res.status(404).json({ message: 'Bill not found' });
 
+    const prevStatus = bill.status;
     const normalizedMethod = normalizePaymentMethodValue(paymentMethod || paymentMode);
 
     if (status) bill.status = status;
@@ -904,6 +968,10 @@ export const updateBillStatus = async (req, res) => {
     }
 
     await bill.save();
+
+    if (['Cancelled', 'Refunded'].includes(status) && !['Cancelled', 'Refunded'].includes(prevStatus)) {
+      await restoreBillInventoryIfNeeded(bill, req.tenantId, `Stock restored on bill ${status.toLowerCase()}`);
+    }
 
     // Sync with Appointment paymentStatus if appointmentId exists
     if (bill.appointmentId) {
@@ -1142,6 +1210,21 @@ export const updateBill = async (req, res) => {
       await syncDoctorVisitExpense(bill, req.tenantId, req.user?.id || req.user?._id);
     }
 
+    // Auto-save updated procedure/service names globally & update this organization's unit pricing
+    if ((bill.billType === 'Dental' || bill.billType === 'DoctorVisit') && Array.isArray(bill.items) && bill.items.length > 0) {
+      try {
+        await upsertServicesBulk(
+          req.tenantId,
+          bill.items.map((item) => ({
+            name: item.procedureName || item.description || '',
+            defaultCost: Number(item.unitPrice ?? item.price ?? item.cost ?? 0),
+          }))
+        );
+      } catch (masterErr) {
+        console.warn('Could not auto-save service master on bill update:', masterErr.message);
+      }
+    }
+
     // Sync with Appointment status
     if (bill.appointmentId) {
       await syncAppointmentStatus(bill.appointmentId, bill.status, req.tenantId || bill.organizationId);
@@ -1158,12 +1241,43 @@ export const updateBill = async (req, res) => {
 
 export const deleteBill = async (req, res) => {
   try {
+    // Atomically delete first so concurrent deletes cannot double-restore inventory
     const bill = await Billing.findOneAndDelete({ _id: req.params.id, organizationId: req.tenantId });
     if (!bill) return res.status(404).json({ message: 'Bill not found' });
+
+    const companions = [];
     if (bill.visitingDoctorDetails?.expenseId) {
-      await OtherExpense.findOneAndDelete({ _id: bill.visitingDoctorDetails.expenseId, organizationId: req.tenantId });
+      const linkedExpense = await OtherExpense.findOneAndDelete({
+        _id: bill.visitingDoctorDetails.expenseId,
+        organizationId: req.tenantId
+      });
+      if (linkedExpense) {
+        companions.push({ modelName: 'OtherExpense', doc: linkedExpense });
+      }
     }
-    res.json({ message: 'Bill deleted successfully' });
+
+    await restoreBillInventoryIfNeeded(bill, req.tenantId, 'Stock restored on deletion of bill');
+
+    const billAmount = Number(bill.totalAmount ?? bill.finalAmount ?? bill.amount ?? 0);
+    const billLabel = bill.invoiceNumber || bill.billId || bill.receiptNumber;
+    await moveToTrash({
+      req,
+      organizationId: req.tenantId || bill.organizationId,
+      category: 'Billing & Payments',
+      itemType: 'Invoice / Bill',
+      title: billLabel ? `Bill ${billLabel}` : (bill.treatmentName || 'Clinic Invoice'),
+      subtitle: [
+        `₹${billAmount.toLocaleString('en-IN')}`,
+        bill.billDate ? formatShortDate(bill.billDate) : formatShortDate(bill.createdAt),
+      ].filter(Boolean).join(' • '),
+      clientName: bill.patientName || '',
+      location: 'Billing & Payments',
+      modelName: 'Billing',
+      doc: bill,
+      companions,
+    });
+
+    res.json({ message: 'Bill deleted successfully and linked inventory restored' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1188,14 +1302,20 @@ export const getBillById = async (req, res) => {
   }
 };
 export const createPOSBill = async (req, res) => {
+  const deductedProducts = [];
   try {
     const {
       patientId, patientName, patientPhone, items, discount = 0, paymentMethod, templateId, notes,
       billId: rawCustomBillId, invoiceNumber: rawCustomInvoiceNumber, receiptNumber: rawCustomReceiptNumber, date, billDate
     } = req.body;
 
-    if (!items || items.length === 0) {
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ message: 'At least one item is required' });
+    }
+
+    const numericDiscount = Number(discount || 0);
+    if (!Number.isFinite(numericDiscount) || numericDiscount < 0) {
+      return res.status(400).json({ message: 'Discount must be a non-negative number' });
     }
 
     const customBillId = normalizeBillCode(rawCustomBillId);
@@ -1210,7 +1330,54 @@ export const createPOSBill = async (req, res) => {
       });
     }
 
-    // 1. Generate Invoice Number (CLINIC-YYYY-XXXX) unless custom provided
+    // 1. Validate & atomically deduct stock before creating Counter/Bill records
+    const processedItems = [];
+    for (const item of items) {
+      if (!item?.productId || !mongoose.Types.ObjectId.isValid(item.productId)) {
+        await rollbackProductStockDeductions(deductedProducts, req.tenantId);
+        return res.status(400).json({ message: 'Each POS item requires a valid productId' });
+      }
+      const qty = Number(item.qty ?? item.quantity ?? 1);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        await rollbackProductStockDeductions(deductedProducts, req.tenantId);
+        return res.status(400).json({ message: 'Item quantity must be greater than zero' });
+      }
+
+      const updatedProduct = await Product.findOneAndUpdate(
+        {
+          _id: item.productId,
+          organizationId: req.tenantId,
+          stock: { $gte: qty },
+        },
+        { $inc: { stock: -qty } },
+        { new: true }
+      );
+
+      if (!updatedProduct) {
+        await rollbackProductStockDeductions(deductedProducts, req.tenantId);
+        const existingProduct = await Product.findOne({ _id: item.productId, organizationId: req.tenantId }).lean();
+        if (!existingProduct) {
+          return res.status(404).json({ message: `Product not found (${item.productId})` });
+        }
+        return res.status(400).json({
+          message: `Insufficient stock for ${existingProduct.name}. Available: ${existingProduct.stock || 0}, Requested: ${qty}`
+        });
+      }
+
+      deductedProducts.push({ productId: updatedProduct._id, qty });
+
+      const itemSubtotal = Number(updatedProduct.price || 0) * qty;
+      processedItems.push({
+        productId: updatedProduct._id,
+        description: updatedProduct.name,
+        qty,
+        unitPrice: Number(updatedProduct.price || 0),
+        tax: Number(updatedProduct.tax || 0),
+        subtotal: itemSubtotal
+      });
+    }
+
+    // 2. Generate Invoice Number (CLINIC-YYYY-XXXX) unless custom provided
     const year = new Date().getFullYear();
     const counterName = `invoice_${req.tenantId}_${year}`;
     const counter = await Counter.findOneAndUpdate(
@@ -1225,39 +1392,9 @@ export const createPOSBill = async (req, res) => {
       await assertUniqueBillId(req.tenantId, billId);
     }
 
-    // 2. Process items and calculate totals
-    let subtotal = 0;
-    let totalTax = 0;
-    const processedItems = [];
-
-    for (const item of items) {
-      const product = await Product.findOne({ _id: item.productId, organizationId: req.tenantId });
-      if (!product) continue;
-
-      const qty = item.qty || 1;
-      const itemSubtotal = product.price * qty;
-      const itemTax = (itemSubtotal * (product.tax || 0)) / 100;
-
-      subtotal += itemSubtotal;
-      totalTax += itemTax;
-
-      processedItems.push({
-        productId: product._id,
-        description: product.name,
-        qty: qty,
-        unitPrice: product.price,
-        tax: product.tax,
-        subtotal: itemSubtotal
-      });
-
-      // 3. Deduct Stock
-      product.stock = Math.max(0, (product.stock || 0) - qty);
-      await product.save();
-    }
-
     const totals = calculateInvoiceTotals({
       items: processedItems,
-      discountValue: discount,
+      discountValue: numericDiscount,
       discountType: 'flat'
     });
 
@@ -1283,7 +1420,7 @@ export const createPOSBill = async (req, res) => {
       taxableAmount: totals.taxableAmount,
       paidAmount: totals.grandTotal, // POS usually assumes full payment
       status: 'Paid',
-      paymentMethod: paymentMethod || 'Cash',
+      paymentMethod: normalizePaymentMethodValue(paymentMethod) || 'Cash',
       templateId,
       items: processedItems,
       notes
@@ -1292,6 +1429,7 @@ export const createPOSBill = async (req, res) => {
     await newBill.save();
     res.status(201).json(newBill);
   } catch (error) {
+    await rollbackProductStockDeductions(deductedProducts, req.tenantId);
     console.error('POS Billing error:', error);
     if (error.code === 11000) {
       return res.status(400).json({ message: 'Bill No. already exists in this clinic. Please use a unique Bill No.' });
@@ -1534,7 +1672,7 @@ export const getBillsByPatient = async (req, res) => {
     
     // Support search
     if (req.query.search) {
-      const searchRegex = new RegExp(req.query.search, 'i');
+      const searchRegex = new RegExp(escapeRegex(String(req.query.search).trim()), 'i');
       query.$or = [
         { patientName: searchRegex },
         { patientId: searchRegex },
@@ -2049,8 +2187,8 @@ export const downloadDailyCaseRegisterPDF = async (req, res) => {
     }
 
     // Determine values for report
-    const startReportDate = startDateVal || req.query.date || new Date().toISOString().substring(0, 10);
-    const endReportDate = endDateVal || req.query.date || new Date().toISOString().substring(0, 10);
+    const startReportDate = startDateVal || req.query.date || getIstDateYMD();
+    const endReportDate = endDateVal || req.query.date || getIstDateYMD();
 
     const pdfBuffer = await generateDailyCaseRegisterPDF(data, {
       startDate: startReportDate,

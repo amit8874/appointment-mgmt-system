@@ -240,7 +240,7 @@ const UsageAnalytics = () => {
                     </span>
                   </td>
                   <td className="px-6 py-4 text-center text-[10px] font-bold text-slate-600">
-                    {format(new Date(item.lastSeen), 'PPp')}
+                    {format(new Date(item.lastSeen), 'dd/MM/yyyy p')}
                   </td>
                   <td className="px-6 py-4">
                     <span className="px-2 py-0.5 bg-slate-100 text-slate-400 rounded-md text-[9px] font-black uppercase tracking-widest border border-slate-100">

@@ -9,20 +9,154 @@ import Patient from '../models/PaitentEditProfile.js';
 import Doctor from '../models/Doctor.js';
 import User from '../models/User.js';
 import Counter from '../models/Counter.js';
-import PatientClinicalNote from '../models/PatientClinicalNote.js';
+import PatientNote from '../models/PatientNote.js';
 import { incrementUsage } from '../middleware/subscription.js';
 import { generatePatientId, getMonthlyPrefix } from '../utils/idGenerator.js';
 import Organization from '../models/Organization.js';
 import { sendWhatsAppTemplate } from '../services/whatsappService.js';
-import { sanitizePhone } from '../utils/phoneUtils.js';
+import { sanitizePhone, normalizeMobileLast10 } from '../utils/phoneUtils.js';
 import OTP from '../models/OTP.js';
 import { syncPatientDataToDependents } from '../utils/patientSync.js';
-import { formatPatientFullName, cleanPatientName, sanitizePatientNames } from '../utils/nameUtils.js';
+import { formatPatientFullName, cleanPatientName, sanitizePatientNames, splitPatientFullName } from '../utils/nameUtils.js';
+import { syncAppointmentToGoogleCalendar, deleteGoogleCalendarEvent } from '../services/googleCalendarService.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { resolveAppointmentStatusPair } from '../utils/calendarStatuses.js';
+import { formatDateDDMMYYYY, getIstDateYMD } from '../utils/dateUtils.js';
+import { issueOtpRecord, verifyAndConsumeOtpRecord } from '../utils/otpHelper.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
+
+const getIstNowDateAndTime = () => {
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const dateStr = getIstDateYMD();
+  const timeStr = `${String(istNow.getUTCHours()).padStart(2, '0')}:${String(istNow.getUTCMinutes()).padStart(2, '0')}`;
+  return { dateStr, timeStr, istNow };
+};
+
+const resolveOrgDoctor = async (organizationId, doctorId, doctorName = '') => {
+  const orgScope = organizationId ? { organizationId } : {};
+  let docObj = null;
+  if (doctorId) {
+    if (mongoose.Types.ObjectId.isValid(doctorId)) {
+      docObj = await Doctor.findOne({ _id: doctorId, ...orgScope });
+    }
+    if (!docObj) {
+      docObj = await Doctor.findOne({ doctorId: String(doctorId), ...orgScope });
+    }
+  }
+  if (!docObj && doctorName && organizationId) {
+    const cleanName = escapeRegex(String(doctorName).replace(/^Dr\.?\s*/i, '').trim());
+    if (cleanName) {
+      docObj = await Doctor.findOne({
+        organizationId,
+        name: { $regex: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') },
+      });
+    }
+  }
+  return docObj;
+};
+
+const buildDoctorSlotMatchClauses = (docObj, fallbackDoctorId = '', fallbackDoctorName = '') => {
+  const doctorMatchClauses = [];
+  const docIdStr = docObj?._id ? docObj._id.toString() : '';
+  const docCustomId = docObj?.doctorId ? docObj.doctorId.trim() : null;
+  const docName = (docObj?.name || fallbackDoctorName || '').trim();
+
+  if (docIdStr) {
+    doctorMatchClauses.push({ doctorId: docIdStr });
+    if (mongoose.Types.ObjectId.isValid(docIdStr)) {
+      doctorMatchClauses.push({ doctorId: docObj._id });
+    }
+  } else if (fallbackDoctorId) {
+    doctorMatchClauses.push({ doctorId: String(fallbackDoctorId) });
+    if (mongoose.Types.ObjectId.isValid(fallbackDoctorId)) {
+      doctorMatchClauses.push({ doctorId: new mongoose.Types.ObjectId(fallbackDoctorId) });
+    }
+  }
+
+  if (docCustomId) {
+    if (docName) {
+      const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
+      doctorMatchClauses.push({
+        doctorId: docCustomId,
+        $or: [
+          { doctorName: { $regex: new RegExp(cleanName, 'i') } },
+          { doctorName: { $exists: false } },
+          { doctorName: null },
+          { doctorName: '' }
+        ]
+      });
+    } else {
+      doctorMatchClauses.push({ doctorId: docCustomId });
+    }
+  }
+
+  if (docName) {
+    const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
+    if (cleanName) {
+      doctorMatchClauses.push({
+        doctorName: { $regex: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') }
+      });
+    }
+  }
+
+  return doctorMatchClauses;
+};
+
+const hasDoctorSlotConflict = async ({
+  organizationId,
+  date,
+  time,
+  docObj,
+  doctorId,
+  doctorName = '',
+  excludeAppointmentId = null,
+}) => {
+  if (!date || !time) return false;
+  const doctorClauses = buildDoctorSlotMatchClauses(docObj, doctorId, doctorName);
+  if (doctorClauses.length === 0) return false;
+
+  const baseFilter = {
+    ...(organizationId ? { organizationId } : {}),
+    date,
+    time,
+    ...(excludeAppointmentId ? { _id: { $ne: excludeAppointmentId } } : {}),
+    $or: doctorClauses,
+  };
+
+  const [pending, confirmed, oldActive] = await Promise.all([
+    PendingAppointment.findOne(baseFilter).select('_id').lean(),
+    ConfirmedAppointment.findOne(baseFilter).select('_id').lean(),
+    OldAppointment.findOne({ ...baseFilter, status: { $nin: ['cancelled', 'missed'] } }).select('_id').lean(),
+  ]);
+
+  return Boolean(pending || confirmed || oldActive);
+};
+
+const verifyCallerOwnsPatientAppointmentScope = async (patientIdParam, req) => {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role === 'superadmin') return true;
+  if (['orgadmin', 'admin', 'doctor', 'receptionist'].includes(role)) return true;
+  if (role !== 'patient') return false;
+  if (String(req.user._id) === String(patientIdParam)) return true;
+  const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+  const patientOr = [{ patientId: String(patientIdParam) }];
+  if (mongoose.Types.ObjectId.isValid(patientIdParam)) {
+    patientOr.push({ _id: patientIdParam });
+  }
+  const p = await Patient.findOne({ $or: patientOr }).select('userId mobile').lean().catch(() => null);
+  if (!p) return false;
+  const patMobile = normalizeMobileLast10(p.mobile || '');
+  return Boolean(
+    (p.userId && String(p.userId) === String(req.user._id)) ||
+    (userMobile && patMobile && userMobile === patMobile)
+  );
+};
 
 /**
- * Helper to safely create or link an appointment clinical note without creating duplicates.
+ * Helper to safely create or update a Simple Patient / Appointment Note
+ * in PatientNote (strictly separated from Clinical Notes).
  */
-const saveAppointmentClinicalNote = async ({
+const saveAppointmentPatientNote = async ({
   organizationId,
   patientId,
   doctorId,
@@ -34,47 +168,104 @@ const saveAppointmentClinicalNote = async ({
   time,
   title,
   note,
+  contentHtml,
+  noteStatus,
+  noteDateTime,
+  editorRole,
+  medicalCodes,
+  attachments,
+  signatureSnapshot,
+  tags,
   noteType,
+  noteSource = 'appointment',
   priority,
   userId,
   userRole
 }) => {
-  if (!note || typeof note !== 'string' || !note.trim()) return null;
+  const hasRichContent = Boolean(
+    (typeof note === 'string' && note.trim()) ||
+    (typeof contentHtml === 'string' && contentHtml.replace(/<[^>]+>/g, '').trim())
+  );
+  if (!hasRichContent) return null;
   try {
-    const trimmedNote = note.trim();
-    const recentThreshold = new Date(Date.now() - 5 * 60 * 1000); // 5 minutes
+    const trimmedNote = (typeof note === 'string' && note.trim())
+      ? note.trim()
+      : (typeof contentHtml === 'string' ? contentHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
 
+    // Resolve sequential display patientId (e.g. '2026120001') to Patient._id so notes stay isolated per patient
+    let resolvedPatientObjId;
+    if (patientId && mongoose.Types.ObjectId.isValid(patientId)) {
+      resolvedPatientObjId = patientId;
+    } else if (patientId && organizationId) {
+      const matchedPat = await Patient.findOne({ organizationId, patientId: String(patientId) })
+        .select('_id')
+        .lean();
+      if (matchedPat?._id) resolvedPatientObjId = matchedPat._id;
+    }
+
+    const recentThreshold = new Date(Date.now() - 5 * 60 * 1000); // 5 minutes
     const orConditions = [];
     if (appointmentId && mongoose.Types.ObjectId.isValid(appointmentId)) {
-      orConditions.push({ appointmentId });
+      orConditions.push({ appointmentId, isDeleted: false });
     }
     const matchCond = {
       note: trimmedNote,
+      isDeleted: false,
       createdAt: { $gte: recentThreshold }
     };
-    if (patientId && mongoose.Types.ObjectId.isValid(patientId)) {
-      matchCond.patientId = patientId;
+    if (resolvedPatientObjId) {
+      matchCond.patientId = resolvedPatientObjId;
     } else if (patientName) {
       matchCond.patientName = patientName;
     }
     orConditions.push(matchCond);
 
-    const existingNote = await PatientClinicalNote.findOne({
+    const existingNote = await PatientNote.findOne({
       organizationId,
+      isDeleted: false,
       $or: orConditions
     });
 
     if (existingNote) {
+      let dirty = false;
       if (appointmentId && (!existingNote.appointmentId || String(existingNote.appointmentId) !== String(appointmentId))) {
         existingNote.appointmentId = appointmentId;
+        dirty = true;
+      }
+      if (trimmedNote && existingNote.note !== trimmedNote) {
+        existingNote.note = trimmedNote;
+        dirty = true;
+      }
+      if (title && existingNote.title !== title) {
+        existingNote.title = title;
+        dirty = true;
+      }
+      if (date && existingNote.appointmentDate !== date) {
+        existingNote.appointmentDate = date;
+        dirty = true;
+      }
+      if (time !== undefined && existingNote.appointmentTime !== time) {
+        existingNote.appointmentTime = time;
+        dirty = true;
+      }
+      if (doctorName && existingNote.doctorName !== doctorName) {
+        existingNote.doctorName = doctorName;
+        dirty = true;
+      }
+      if (resolvedPatientObjId && !existingNote.patientId) {
+        existingNote.patientId = resolvedPatientObjId;
+        dirty = true;
+      }
+      if (dirty) {
         await existingNote.save();
       }
       return existingNote;
     }
 
-    return await PatientClinicalNote.create({
+    const finalStatus = noteStatus === 'signed' ? 'signed' : 'draft';
+    return await PatientNote.create({
       organizationId,
-      patientId: (patientId && mongoose.Types.ObjectId.isValid(patientId)) ? patientId : undefined,
+      patientId: resolvedPatientObjId,
       doctorId: (doctorId && mongoose.Types.ObjectId.isValid(doctorId)) ? doctorId : undefined,
       appointmentId: (appointmentId && mongoose.Types.ObjectId.isValid(appointmentId)) ? appointmentId : undefined,
       patientName: patientName || '',
@@ -82,15 +273,27 @@ const saveAppointmentClinicalNote = async ({
       doctorName: doctorName || '',
       appointmentDate: date || '',
       appointmentTime: time || '',
+      noteCategory: 'patient',
+      noteSource: noteSource || 'appointment',
       title: title || 'Appointment Note',
       note: trimmedNote,
+      contentHtml: contentHtml || '',
+      status: finalStatus,
+      signedAt: finalStatus === 'signed' ? new Date() : undefined,
+      noteDateTime: noteDateTime ? new Date(noteDateTime) : new Date(),
+      editorRole: editorRole || 'Editor',
+      medicalCodes: Array.isArray(medicalCodes) ? medicalCodes : [],
+      attachments: Array.isArray(attachments) ? attachments : [],
+      signatureSnapshot: finalStatus === 'signed' && signatureSnapshot ? signatureSnapshot : undefined,
+      tags: Array.isArray(tags) ? tags : [],
       noteType: noteType || 'appointment',
+      visibility: 'both',
       priority: priority || 'medium',
       createdBy: (userId && mongoose.Types.ObjectId.isValid(userId)) ? userId : undefined,
-      createdByRole: userRole || 'doctor'
+      createdByRole: userRole || 'receptionist'
     });
   } catch (err) {
-    console.error('[AppointmentController] Error in saveAppointmentClinicalNote:', err);
+    console.error('[AppointmentController] Error in saveAppointmentPatientNote:', err);
     return null;
   }
 };
@@ -119,17 +322,7 @@ const sendDoctorAppointmentWhatsApp = async ({
 }) => {
   try {
     let doctorPhone = '';
-    let targetDoctor = null;
-
-    if (doctorId && mongoose.Types.ObjectId.isValid(doctorId)) {
-      targetDoctor = await Doctor.findById(doctorId);
-    } else if (doctorId) {
-      targetDoctor = await Doctor.findOne({ organizationId, doctorId });
-    }
-
-    if (!targetDoctor && doctorName) {
-      targetDoctor = await Doctor.findOne({ organizationId, name: doctorName });
-    }
+    const targetDoctor = await resolveOrgDoctor(organizationId, doctorId, doctorName);
 
     if (targetDoctor) {
       doctorPhone = targetDoctor.phone || targetDoctor.mobile;
@@ -151,7 +344,7 @@ const sendDoctorAppointmentWhatsApp = async ({
     const organization = await Organization.findById(organizationId);
     const clinicName = organization?.name || 'our clinic';
 
-    const formattedDate = date ? (new Date(date).toLocaleDateString('en-US') === 'Invalid Date' ? date : new Date(date).toLocaleDateString('en-US')) : 'Not Specified';
+    const formattedDate = formatDateDDMMYYYY(date, 'Not Specified');
     const formattedTime = time || 'Not Specified';
     const cleanDoctorName = (targetDoctor?.name || doctorName || 'Doctor').replace(/^Dr\.?\s*/i, '');
 
@@ -194,10 +387,215 @@ const sendDoctorAppointmentWhatsApp = async ({
   }
 };
 
+const formatDisplayPhone = (rawPhone) => {
+  const raw = String(rawPhone || '').trim();
+  if (!raw) return 'Not Provided';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 10) return `+91 ${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+91 ${digits.slice(2)}`;
+  if (raw.startsWith('+')) return raw;
+  return digits ? `+${digits}` : raw;
+};
+
+/**
+ * Sends a WhatsApp alert to the clinic's registered Admin/Owner mobile number
+ * when a patient books an appointment via the Oviaan public portal.
+ * Template: doctor_oviaan_booking_alert
+ * Body:
+ * Hello Dr. {{1}},
+ * You have received a new online appointment booking via Oviaan for {{2}}.
+ * Appointment Details:
+ * • Patient Name: {{3}}
+ * • Patient Phone: {{4}}
+ * • Date: {{5}}
+ * • Slot Time: {{6}}
+ * Please contact the patient for confirmation or more details.
+ * Thank you,
+ * Team Oviaan
+ */
+const sendAdminOviaanPublicBookingWhatsApp = async ({
+  organizationId,
+  doctorName,
+  patientName,
+  patientPhone,
+  date,
+  time,
+  appointmentId,
+  req,
+}) => {
+  try {
+    const org = await Organization.findById(organizationId)
+      .select('name phone ownerId')
+      .lean();
+    if (!org) {
+      console.warn(`[WhatsApp] Cannot send Oviaan admin alert: Organization ${organizationId} not found`);
+      return null;
+    }
+
+    const owner = org.ownerId
+      ? await User.findById(org.ownerId).select('name mobile').lean()
+      : null;
+
+    let adminPhone = owner?.mobile || org.phone || '';
+    if (!adminPhone) {
+      const fallbackAdmin = await User.findOne({
+        organizationId,
+        role: { $in: ['orgadmin', 'admin'] },
+        mobile: { $exists: true, $ne: '' },
+      })
+        .select('name mobile')
+        .lean();
+      adminPhone = fallbackAdmin?.mobile || '';
+    }
+
+    const sanitizedAdminMobile = sanitizePhone(adminPhone);
+    if (!sanitizedAdminMobile) {
+      console.warn(`[WhatsApp] Cannot send Oviaan admin alert: No registered admin mobile found for org ${organizationId}`);
+      return null;
+    }
+
+    const templateName =
+      process.env.WHATSAPP_DOCTOR_OVIAAN_BOOKING_TEMPLATE || 'doctor_oviaan_booking_alert';
+    const templateLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
+    const clinicName = org.name || 'our clinic';
+    const cleanDoctorName =
+      (doctorName || owner?.name || 'Doctor').replace(/^Dr\.?\s*/i, '').trim() || 'Doctor';
+    const displayPatientPhone = formatDisplayPhone(patientPhone);
+    const formattedDate = formatDateDDMMYYYY(date, 'Not Specified');
+    const formattedTime = time || 'Not Specified';
+
+    const waResponse = await sendWhatsAppTemplate(
+      sanitizedAdminMobile,
+      templateName,
+      templateLang,
+      [
+        cleanDoctorName,          // {{1}}: Doctor Name
+        clinicName,               // {{2}}: Clinic Name
+        patientName || 'Patient', // {{3}}: Patient Name
+        displayPatientPhone,      // {{4}}: Patient Phone
+        formattedDate,            // {{5}}: Date
+        formattedTime,            // {{6}}: Slot Time
+      ],
+      [],
+      {
+        organizationId,
+        chargeCredit: true,
+        messageType: 'DOCTOR_OVIAAN_BOOKING_ALERT',
+        relatedEntityType: 'Appointment',
+        relatedEntityId: appointmentId,
+        metadata: {
+          source: 'appointmentController_publicBooking',
+          templateName,
+          adminPhone: sanitizedAdminMobile,
+          patientPhone: displayPatientPhone,
+        },
+        io: req?.app?.get ? req.app.get('io') : undefined,
+      }
+    );
+
+    if (waResponse?.messages?.[0]?.id) {
+      console.log(
+        `[WhatsApp] Oviaan public booking admin alert sent to ${sanitizedAdminMobile}. ID: ${waResponse.messages[0].id}`
+      );
+    }
+    return waResponse;
+  } catch (err) {
+    console.error('[WhatsApp] Error sending Oviaan public booking admin alert:', err?.response?.data || err.message);
+    return null;
+  }
+};
+
+/**
+ * Enriches appointment objects with `isOviaanBooked` whenever either the appointment itself
+ * or the linked Patient record was acquired/booked through the Oviaan public portal.
+ */
+const attachOviaanPatientFlag = async (appointmentsList, organizationId = null) => {
+  if (!Array.isArray(appointmentsList) || appointmentsList.length === 0) {
+    return [];
+  }
+
+  const rawIds = [
+    ...new Set(
+      appointmentsList
+        .map((a) => (a?.patientId ? String(a.patientId).trim() : ''))
+        .filter(Boolean)
+    ),
+  ];
+
+  if (rawIds.length === 0) {
+    return appointmentsList.map((a) => ({
+      ...a,
+      isOviaanBooked: Boolean(a?.isOviaanBooked || a?.bookingSource === 'public_website'),
+    }));
+  }
+
+  const objectIds = rawIds
+    .filter((id) => mongoose.Types.ObjectId.isValid(id) && String(id).length === 24)
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const oviaanPatients = await Patient.find({
+    ...(organizationId ? { organizationId } : {}),
+    $and: [
+      {
+        $or: [
+          { patientId: { $in: rawIds } },
+          ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : []),
+        ],
+      },
+      {
+        $or: [{ isOviaanBooked: true }, { bookingSource: 'public_website' }],
+      },
+    ],
+  })
+    .select('_id patientId')
+    .lean();
+
+  const oviaanKeys = new Set();
+  oviaanPatients.forEach((p) => {
+    if (p.patientId) oviaanKeys.add(String(p.patientId));
+    if (p._id) oviaanKeys.add(String(p._id));
+  });
+
+  return appointmentsList.map((a) => {
+    const pid = a?.patientId ? String(a.patientId).trim() : '';
+    const isOviaan = Boolean(
+      a?.isOviaanBooked ||
+      a?.bookingSource === 'public_website' ||
+      (pid && oviaanKeys.has(pid))
+    );
+    return {
+      ...a,
+      isOviaanBooked: isOviaan,
+      ...(isOviaan && !a.bookingSource ? { bookingSource: 'public_website' } : {}),
+    };
+  });
+};
+
 export const getDoctorAppointments = async (req, res) => {
   try {
     const { doctorId } = req.params;
     const organizationId = req.tenantId;
+
+    if (String(req.user?.role || '').toLowerCase() === 'doctor') {
+      const doctorDoc = await Doctor.findOne({
+        organizationId,
+        $or: [
+          ...(mongoose.Types.ObjectId.isValid(doctorId) ? [{ _id: doctorId }] : []),
+          { doctorId },
+        ]
+      }).lean();
+      const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+      const docMobile = normalizeMobileLast10(doctorDoc?.phone || '');
+      const ownsDoctor =
+        String(req.user._id) === String(doctorId) ||
+        (doctorDoc &&
+          ((req.user.email && doctorDoc.email && req.user.email.toLowerCase() === doctorDoc.email.toLowerCase()) ||
+            (userMobile && docMobile && userMobile === docMobile)));
+      if (!ownsDoctor) {
+        return res.status(403).json({ message: 'Not authorized to view another doctor appointments' });
+      }
+    }
+
     const query = { doctorId, organizationId };
     
     const [pending, confirmed, cancelled, oldAppointments] = await Promise.all([
@@ -215,66 +613,82 @@ export const getDoctorAppointments = async (req, res) => {
       ...oldAppointments.map(app => ({ ...app.toObject() }))
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json(all);
+    res.json(await attachOviaanPatientFlag(all, organizationId));
   } catch (error) {
     console.error('Error:', error);
     res.status(500).json({ message: error.message });
   }
 };
 
+const resolveUniqueNewPatientId = async (organizationId, candidateId) => {
+  if (candidateId && candidateId !== 'Loading...') {
+    const dup = await Patient.findOne({ organizationId, patientId: candidateId });
+    if (!dup) {
+      return candidateId;
+    }
+    if (!candidateId.startsWith(getMonthlyPrefix())) {
+      const error = new Error(
+        `Patient ID "${candidateId}" is already registered to ${dup.fullName || dup.firstName}. Please use a different Patient ID.`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+  return generatePatientId(organizationId);
+};
+
+const buildPatientAppointmentFilter = async (patientId, organizationId) => {
+  if (mongoose.Types.ObjectId.isValid(patientId)) {
+    const orgFilter = organizationId ? { organizationId } : {};
+    const directPatient = await Patient.findOne({
+      $or: [{ _id: patientId }, { patientId }],
+      ...orgFilter,
+    });
+
+    if (directPatient) {
+      const idMatches = [directPatient.patientId, directPatient._id?.toString()].filter(Boolean);
+      return {
+        organizationId: organizationId || directPatient.organizationId,
+        patientId: { $in: idMatches },
+      };
+    }
+
+    const user = await User.findById(patientId);
+    if (user && user.role === 'patient') {
+      const userOrg = organizationId || user.organizationId;
+      const patient = await Patient.findOne({ mobile: user.mobile, organizationId: userOrg });
+      if (patient) {
+        const idMatches = [patient.patientId, patient._id?.toString()].filter(Boolean);
+        return {
+          organizationId: userOrg,
+          $or: [
+            { patientId: { $in: idMatches } },
+            ...(patient.mobile ? [{ patientPhone: patient.mobile }] : []),
+          ],
+        };
+      }
+    }
+
+    return {
+      ...(organizationId ? { organizationId } : {}),
+      $or: [{ patientId }, { _id: patientId }],
+    };
+  }
+
+  return {
+    ...(organizationId ? { organizationId } : {}),
+    patientId,
+  };
+};
+
 export const getPatientSummary = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const organizationId = req.tenantId;
-    
-    let patientFilter = {};
-    
-    if (/^[a-fA-F0-9]{24}$/.test(patientId)) {
-      let patient = await Patient.findOne({
-        $or: [
-          { _id: patientId },
-          { patientId: patientId }
-        ],
-        ...(organizationId ? { organizationId } : {})
-      });
-      
-      // If no patient record found by that ID, it might be a User ID
-      if (!patient) {
-        const user = await User.findById(patientId);
-        if (user && user.role === 'patient') {
-          // Find clinical patient by user's mobile + name (standard link)
-          patient = await Patient.findOne({ 
-            mobile: user.mobile,
-            ...(organizationId ? { organizationId } : { organizationId: user.organizationId })
-          });
-        }
-      }
-
-      if (patient) {
-        patientFilter = {
-          organizationId: patient.organizationId,
-          $or: [
-            { patientId: patient.patientId },
-            { patientPhone: patient.mobile }
-          ]
-        };
-      } else {
-        patientFilter = {
-          $or: [
-            { patientId: patientId },
-            { _id: patientId }
-          ]
-        };
-        if (organizationId) {
-          patientFilter.organizationId = organizationId;
-        }
-      }
-    } else {
-      patientFilter = { patientId: patientId };
-      if (organizationId) {
-        patientFilter.organizationId = organizationId;
-      }
+    if (!(await verifyCallerOwnsPatientAppointmentScope(patientId, req))) {
+      return res.status(403).json({ message: 'Not authorized to view these appointments' });
     }
+    const organizationId = req.user?.role === 'patient' ? undefined : req.tenantId;
+    const patientFilter = await buildPatientAppointmentFilter(patientId, organizationId);
 
     const [pending, confirmed, cancelled, oldAppointments] = await Promise.all([
       PendingAppointment.find(patientFilter).populate('organizationId', 'name branding').sort({ createdAt: -1 }),
@@ -316,14 +730,17 @@ export const getPatientSummary = async (req, res) => {
       });
     }
 
-    const enrichedAppointments = allAppointments.map(app => {
-      const doc = docMap[app.doctorId];
-      return {
-        ...app,
-        doctorQualification: app.doctorQualification || doc?.qualification || '',
-        doctorSpecialization: app.doctorSpecialization || app.specialty || doc?.specialization || doc?.department || ''
-      };
-    });
+    const enrichedAppointments = await attachOviaanPatientFlag(
+      allAppointments.map(app => {
+        const doc = docMap[app.doctorId];
+        return {
+          ...app,
+          doctorQualification: app.doctorQualification || doc?.qualification || '',
+          doctorSpecialization: app.doctorSpecialization || app.specialty || doc?.specialization || doc?.department || ''
+        };
+      }),
+      organizationId || null
+    );
 
     res.json(enrichedAppointments);
   } catch (error) {
@@ -334,49 +751,35 @@ export const getPatientSummary = async (req, res) => {
 
 export const bookPatientAppointment = async (req, res) => {
   try {
-    const { organizationId, patientId, doctorId, doctorName, specialty, date, time, reason, symptoms, notes, amount, paymentStatus, paymentMethod, patientDetails, sendWhatsApp = false, sendWhatsAppToDoctor = false, skipBilling = false, isNewPatient = false } = req.body;
+    const callerRole = String(req.user?.role || '').toLowerCase();
+    const { organizationId: bodyOrgId, patientId, doctorId, doctorName, specialty, date, time, reason, symptoms, notes, amount, paymentStatus, paymentMethod, patientDetails, sendWhatsApp = false, sendWhatsAppToDoctor = false, skipBilling = false, isNewPatient = false } = req.body;
+    const organizationId = callerRole === 'patient' || callerRole === 'superadmin'
+      ? bodyOrgId
+      : (req.tenantId || bodyOrgId);
 
     if (!organizationId) return res.status(400).json({ message: 'Organization is required' });
     if (!patientDetails || !patientDetails.firstName) {
       return res.status(400).json({ message: 'Patient first name is required' });
     }
+    if (callerRole === 'patient' && patientId) {
+      const ownsTarget = await verifyCallerOwnsPatientAppointmentScope(patientId, req);
+      if (!ownsTarget) {
+        return res.status(403).json({ message: 'Cannot book under another patient identifier' });
+      }
+    }
 
     if (doctorId && date && time) {
-      let docObjCheck = null;
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        docObjCheck = await Doctor.findById(doctorId);
-      }
-      if (!docObjCheck) {
-        docObjCheck = await Doctor.findOne({ doctorId });
-      }
-
-      const doctorClauses = [{ doctorId: doctorId.toString() }];
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        doctorClauses.push({ doctorId: new mongoose.Types.ObjectId(doctorId) });
-      }
-      if (docObjCheck) {
-        doctorClauses.push({ doctorId: docObjCheck._id.toString() });
-        if (docObjCheck.doctorId) {
-          doctorClauses.push({ doctorId: docObjCheck.doctorId });
-        }
-        if (docObjCheck.name) {
-          const cleanName = docObjCheck.name.replace(/^Dr\.?\s*/i, '').trim();
-          doctorClauses.push({ doctorName: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') });
-        }
-      }
-
-      const tenantFilter = {
+      const docObjCheck = await resolveOrgDoctor(organizationId, doctorId, doctorName);
+      const conflict = await hasDoctorSlotConflict({
         organizationId,
         date,
         time,
-        $or: doctorClauses
-      };
-      const [pending, confirmed] = await Promise.all([
-        PendingAppointment.findOne(tenantFilter),
-        ConfirmedAppointment.findOne(tenantFilter)
-      ]);
+        docObj: docObjCheck,
+        doctorId,
+        doctorName,
+      });
 
-      if (pending || confirmed) {
+      if (conflict) {
         return res.status(400).json({ message: 'This time slot is already booked for this doctor' });
       }
     }
@@ -392,36 +795,48 @@ export const bookPatientAppointment = async (req, res) => {
       }
     }
 
-    // If caller explicitly indicated this is a new patient registration, do not overwrite an existing patient record with this ID
-    if (isNewPatient && existingPatient && !candidateId.startsWith(getMonthlyPrefix())) {
-      return res.status(400).json({
-        message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
-      });
+    // If caller explicitly indicated this is a new patient registration, never overwrite an existing patient record
+    if (isNewPatient && existingPatient) {
+      if (!candidateId.startsWith(getMonthlyPrefix())) {
+        return res.status(400).json({
+          message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
+        });
+      }
+      existingPatient = null;
     }
 
     if (!existingPatient) {
-      let newPatientId = '';
-      if (candidateId && candidateId !== 'Loading...') {
-        const dup = await Patient.findOne({ organizationId, patientId: candidateId });
-        if (dup && candidateId.startsWith(getMonthlyPrefix())) {
-          newPatientId = await generatePatientId(organizationId || req.tenantId);
-        } else if (dup) {
-          return res.status(400).json({
-            message: `Patient ID "${candidateId}" is already registered to ${dup.fullName || dup.firstName}. Please use a different Patient ID.`
-          });
+      let newPatientId;
+      try {
+        newPatientId = await resolveUniqueNewPatientId(organizationId, candidateId);
+      } catch (idErr) {
+        if (idErr.statusCode === 400) {
+          return res.status(400).json({ message: idErr.message });
         }
-        newPatientId = candidateId;
-      } else {
-        newPatientId = await generatePatientId(organizationId);
+        throw idErr;
       }
 
-      const sanitizedNames = sanitizePatientNames(patientDetails.designation, patientDetails.firstName, patientDetails.lastName);
+      const bpaSource = (!patientDetails.firstName && patientDetails.fullName)
+        ? splitPatientFullName(patientDetails.fullName, patientDetails.designation)
+        : {
+            designation: patientDetails.designation,
+            firstName: patientDetails.firstName,
+            middleName: patientDetails.middleName || '',
+            lastName: patientDetails.lastName,
+          };
+      const sanitizedNames = sanitizePatientNames(
+        bpaSource.designation,
+        bpaSource.firstName,
+        bpaSource.lastName,
+        bpaSource.middleName
+      );
 
       existingPatient = new Patient({
         organizationId,
         patientId: newPatientId,
         designation: sanitizedNames.designation || '',
         firstName: sanitizedNames.firstName || '',
+        middleName: sanitizedNames.middleName || '',
         lastName: sanitizedNames.lastName || '',
         fullName: sanitizedNames.fullName || 'Unknown Patient',
         mobile: patientDetails.phone || '',
@@ -445,10 +860,13 @@ export const bookPatientAppointment = async (req, res) => {
       try {
         await existingPatient.save();
       } catch (saveError) {
-        // Handle duplicate key error if it happens despite our preceding check
-        if (saveError.code === 11000) {
+        // Only fall back by mobile if NOT explicitly registering a new patient; if auto ID collided, retry with fresh ID
+        if (saveError.code === 11000 && !isNewPatient && patientDetails.phone) {
           existingPatient = await Patient.findOne({ organizationId, mobile: patientDetails.phone });
           if (!existingPatient) throw saveError;
+        } else if (saveError.code === 11000 && isNewPatient && saveError?.keyPattern?.patientId) {
+          existingPatient.patientId = await generatePatientId(organizationId);
+          await existingPatient.save();
         } else {
           throw saveError;
         }
@@ -456,6 +874,9 @@ export const bookPatientAppointment = async (req, res) => {
     } else {
       if (!existingPatient.organizationId) {
         existingPatient.organizationId = organizationId;
+      }
+      if (!existingPatient.mobile && patientDetails.phone && String(patientDetails.phone).trim()) {
+        existingPatient.mobile = String(patientDetails.phone).trim();
       }
       if (patientDetails.email) existingPatient.email = patientDetails.email;
       if (patientDetails.address) existingPatient.address = patientDetails.address;
@@ -493,19 +914,14 @@ export const bookPatientAppointment = async (req, res) => {
     const patientIdToUse = existingPatient.patientId || existingPatient._id.toString();
     const patientName = formatPatientFullName(patientDetails.designation, patientDetails.firstName, patientDetails.lastName) || 'Unknown Patient';
 
-    // Look up doctor details
-    let docObj = null;
-    if (doctorId) {
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        docObj = await Doctor.findById(doctorId);
-      }
-      if (!docObj) {
-        docObj = await Doctor.findOne({ doctorId });
-      }
-    }
-    const finalAmount = Number(amount) || docObj?.fee || 500;
+    // Look up doctor details scoped to organization
+    const docObj = await resolveOrgDoctor(organizationId, doctorId, doctorName);
+    const isClinicStaffCaller = ['superadmin', 'orgadmin', 'admin', 'doctor', 'receptionist'].includes(callerRole);
+    const serverFee = Number(docObj?.fee) >= 0 ? Number(docObj.fee) : 500;
+    const finalAmount = isClinicStaffCaller && Number(amount) >= 0 && amount !== undefined ? Number(amount) : serverFee;
 
-    const normalizedPaymentStatus = (paymentStatus || '').toLowerCase();
+    const effectivePaymentStatus = isClinicStaffCaller && paymentStatus ? paymentStatus : 'pending';
+    const normalizedPaymentStatus = effectivePaymentStatus.toLowerCase();
     const isPaid = normalizedPaymentStatus === 'paid';
     
     // Doctor appointments are always confirmed bookings
@@ -538,15 +954,17 @@ export const bookPatientAppointment = async (req, res) => {
       rateListType: patientDetails.rateListType || 'Main',
       dispatchMethods: patientDetails.dispatchMethods || [],
       amount: finalAmount,
-      paymentStatus: paymentStatus || 'pending',
-      paymentMethod: paymentMethod || 'N/A',
-      status: 'confirmed'
+      paymentStatus: effectivePaymentStatus,
+      paymentMethod: isClinicStaffCaller ? (paymentMethod || 'N/A') : 'N/A',
+      status: req.body?.status || 'confirmed',
+      calendarStatusKey: req.body?.calendarStatusKey || ''
     });
 
     await appointment.save();
+    void syncAppointmentToGoogleCalendar(appointment);
 
     if (notes && notes.trim() !== '') {
-      await saveAppointmentClinicalNote({
+      await saveAppointmentPatientNote({
         organizationId,
         patientId: existingPatient?._id,
         doctorId: docObj ? docObj._id : (mongoose.Types.ObjectId.isValid(doctorId) ? doctorId : undefined),
@@ -558,6 +976,14 @@ export const bookPatientAppointment = async (req, res) => {
         time: time || '',
         title: req.body.noteTitle || 'Appointment Note',
         note: notes,
+        contentHtml: req.body.noteHtml || '',
+        noteStatus: req.body.noteStatus || 'draft',
+        noteDateTime: req.body.noteDateTime || undefined,
+        editorRole: req.body.noteEditorRole || 'Editor',
+        medicalCodes: req.body.noteMedicalCodes || [],
+        attachments: req.body.noteAttachments || [],
+        signatureSnapshot: req.body.noteSignatureSnapshot || null,
+        tags: req.body.noteTags || [],
         noteType: req.body.noteType || 'appointment',
         priority: req.body.notePriority || 'medium',
         userId: req.user?._id || existingPatient?._id,
@@ -610,15 +1036,15 @@ export const bookPatientAppointment = async (req, res) => {
           doctorId: docObj ? docObj.doctorId : doctorId || '',
           doctorName: doctorName || '',
           amount: fee,
-          paidAmount: paymentStatus === 'paid' ? fee : 0,
-          dueAmount: paymentStatus === 'paid' ? 0 : fee,
+          paidAmount: isPaid ? fee : 0,
+          dueAmount: isPaid ? 0 : fee,
           appointmentId: appointment._id.toString(),
           appointmentDate: date || '',
           appointmentTime: time || '',
           items: [{ description: 'Consultation Fee', cost: fee, unitPrice: fee, subtotal: fee, qty: 1 }],
-          status: paymentStatus === 'paid' ? 'Paid' : 'Pending',
+          status: isPaid ? 'Paid' : 'Pending',
           notes: `Patient Web Booking on ${date || ''} at ${time || ''}`,
-          paymentMethod: paymentMethod || 'N/A'
+          paymentMethod: isClinicStaffCaller ? (paymentMethod || 'N/A') : 'N/A'
         });
         await newBill.save();
       } catch (billingError) {
@@ -634,7 +1060,7 @@ export const bookPatientAppointment = async (req, res) => {
     res.status(201).json(responseData);
 
     // 8. Send WhatsApp Confirmation Message to Patient
-    if (sendWhatsApp) {
+    if (sendWhatsApp && patientDetails?.phone && String(patientDetails.phone).trim()) {
       try {
         const organization = await Organization.findById(organizationId);
       const clinicName = organization?.name || 'our clinic';
@@ -658,7 +1084,7 @@ export const bookPatientAppointment = async (req, res) => {
           patientName || 'Patient',
           doctorName || 'Doctor',
           clinicName,
-          date ? (new Date(date).toLocaleDateString('en-US') === 'Invalid Date' ? date : new Date(date).toLocaleDateString('en-US')) : 'Not Specified',
+          formatDateDDMMYYYY(date, 'Not Specified'),
           time || 'Not Specified'
         ],
         [],
@@ -668,6 +1094,7 @@ export const bookPatientAppointment = async (req, res) => {
           messageType: 'APPOINTMENT_CONFIRMATION',
           relatedEntityType: 'Appointment',
           relatedEntityId: appointment._id,
+          createdBy: req.user?._id,
           metadata: {
             source: 'appointmentController',
             templateName: 'appointment_confirmation'
@@ -703,24 +1130,17 @@ export const bookPatientAppointment = async (req, res) => {
   }
 };
 
-// Send WhatsApp OTP
+// Send WhatsApp OTP (cryptographic + HMAC hashed + rate-limited)
 export const sendWhatsAppOTP = async (req, res) => {
   try {
     const { phone } = req.body;
-    if (!phone) return res.status(400).json({ message: 'Phone number is required' });
+    const normalizedPhone = normalizeMobileLast10(phone || '');
+    if (!/^\d{10}$/.test(normalizedPhone)) {
+      return res.status(400).json({ message: 'Valid 10-digit phone number is required' });
+    }
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    // Store OTP in database (will expire in 5 mins)
-    await OTP.findOneAndUpdate(
-      { phone },
-      { otp, createdAt: new Date() },
-      { upsert: true, new: true }
-    );
-
-    // Format phone for WhatsApp
-    const sanitizedPhone = sanitizePhone(phone);
+    const otp = await issueOtpRecord(normalizedPhone, 'appointment');
+    const sanitizedPhone = sanitizePhone(normalizedPhone);
 
     // Send via WhatsApp Template
     try {
@@ -749,15 +1169,15 @@ export const sendWhatsAppOTP = async (req, res) => {
 export const verifyWhatsAppOTP = async (req, res) => {
   try {
     const { phone, otp } = req.body;
-    if (!phone || !otp) return res.status(400).json({ message: 'Phone and OTP are required' });
-
-    const record = await OTP.findOne({ phone, otp });
-    if (!record) {
-      return res.status(400).json({ message: 'Invalid or expired OTP' });
+    const normalizedPhone = normalizeMobileLast10(phone || '');
+    if (!/^\d{10}$/.test(normalizedPhone) || !otp) {
+      return res.status(400).json({ message: 'Valid 10-digit phone and OTP are required' });
     }
 
-    // Delete OTP once verified
-    await OTP.deleteOne({ _id: record._id });
+    const result = await verifyAndConsumeOtpRecord(normalizedPhone, otp, 'appointment');
+    if (!result.valid) {
+      return res.status(400).json({ message: result.reason || 'Invalid or expired OTP' });
+    }
 
     res.json({ success: true, message: 'OTP verified successfully' });
   } catch (error) {
@@ -769,50 +1189,11 @@ export const verifyWhatsAppOTP = async (req, res) => {
 export const getPatientAppointments = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const organizationId = req.tenantId;
-    
-    let patientFilter = {};
-    
-    if (mongoose.Types.ObjectId.isValid(patientId)) {
-      // 1. Try to find by Patient _id
-      let patient = await Patient.findOne({ _id: patientId, ...(organizationId ? { organizationId } : {}) });
-      
-      // 2. If not found, try to find a User, then the Patient by that User's mobile
-      if (!patient) {
-        const user = await User.findById(patientId);
-        if (user && user.role === 'patient') {
-          patient = await Patient.findOne({ 
-            mobile: user.mobile,
-            ...(organizationId ? { organizationId } : { organizationId: user.organizationId })
-          });
-        }
-      }
-
-      if (patient) {
-        patientFilter = {
-          organizationId: patient.organizationId,
-          $or: [
-            { patientId: patient.patientId },
-            { patientPhone: patient.mobile }
-          ]
-        };
-      } else {
-        patientFilter = {
-          $or: [
-            { patientId: patientId },
-            { _id: patientId }
-          ]
-        };
-        if (organizationId) {
-          patientFilter.organizationId = organizationId;
-        }
-      }
-    } else {
-      patientFilter = { patientId: patientId };
-      if (organizationId) {
-        patientFilter.organizationId = organizationId;
-      }
+    if (!(await verifyCallerOwnsPatientAppointmentScope(patientId, req))) {
+      return res.status(403).json({ message: 'Not authorized to view these appointments' });
     }
+    const organizationId = req.user?.role === 'patient' ? undefined : req.tenantId;
+    const patientFilter = await buildPatientAppointmentFilter(patientId, organizationId);
     
     const [pending, confirmed, cancelled, oldAppointments] = await Promise.all([
       PendingAppointment.find(patientFilter).sort({ createdAt: -1 }),
@@ -848,7 +1229,7 @@ export const getPatientAppointments = async (req, res) => {
       }))
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json(allAppointments);
+    res.json(await attachOviaanPatientFlag(allAppointments, organizationId));
   } catch (error) {
     console.error('Error fetching patient appointments:', error);
     res.status(500).json({ message: error.message });
@@ -859,36 +1240,7 @@ export const getPatientTenantAppointments = async (req, res) => {
   try {
     const { patientId } = req.params;
     const organizationId = req.tenantId;
-    
-    let patientFilter = { organizationId };
-    
-    // Check if the provided ID is a valid MongoDB ObjectId
-    if (mongoose.Types.ObjectId.isValid(patientId)) {
-      // 1. Try to find by Patient _id
-      let patient = await Patient.findOne({ _id: patientId, organizationId });
-      
-      // 2. If not found, try to find a User, then the Patient by that User's mobile
-      if (!patient) {
-        const user = await User.findById(patientId);
-        if (user && user.role === 'patient') {
-          patient = await Patient.findOne({ mobile: user.mobile, organizationId });
-        }
-      }
-
-      if (patient) {
-        // We found a clinical record! Search by Clinical ID OR Mobile
-        patientFilter.$or = [
-          { patientId: patient.patientId },
-          { patientPhone: patient.mobile }
-        ];
-      } else {
-        // Could be a direct User ID login but no Patient record (unlikely with our sync)
-        patientFilter.patientId = patientId; 
-      }
-    } else {
-      // It's a clinical ID string (e.g., P0001)
-      patientFilter.patientId = patientId;
-    }
+    const patientFilter = await buildPatientAppointmentFilter(patientId, organizationId);
 
     const [pending, confirmed, cancelled, oldAppointments] = await Promise.all([
       PendingAppointment.find(patientFilter).sort({ createdAt: -1 }),
@@ -898,13 +1250,13 @@ export const getPatientTenantAppointments = async (req, res) => {
     ]);
 
     const allAppointments = [
-      ...pending.map(app => ({ ...app.toObject(), status: 'pending' })),
-      ...confirmed.map(app => ({ ...app.toObject(), status: 'confirmed' })),
+      ...pending.map(app => ({ ...app.toObject(), status: app.status || 'pending' })),
+      ...confirmed.map(app => ({ ...app.toObject(), status: app.status || 'confirmed' })),
       ...cancelled.map(app => ({ ...app.toObject(), status: 'cancelled' })),
       ...oldAppointments.map(app => ({ ...app.toObject() }))
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json(allAppointments);
+    res.json(await attachOviaanPatientFlag(allAppointments, organizationId));
   } catch (error) {
     console.error('Error fetching tenant-specific patient appointments:', error);
     res.status(500).json({ message: error.message });
@@ -927,13 +1279,13 @@ export const getAllAppointments = async (req, res) => {
     ]);
 
     const allAppointments = [
-      ...pending.map(app => ({ ...app.toObject(), status: 'pending' })),
-      ...confirmed.map(app => ({ ...app.toObject(), status: 'confirmed' })),
+      ...pending.map(app => ({ ...app.toObject(), status: app.status || 'pending' })),
+      ...confirmed.map(app => ({ ...app.toObject(), status: app.status || 'confirmed' })),
       ...cancelled.map(app => ({ ...app.toObject(), status: 'cancelled' })),
       ...oldAppointments.map(app => ({ ...app.toObject() }))
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json(allAppointments);
+    res.json(await attachOviaanPatientFlag(allAppointments, req.tenantId));
   } catch (error) {
     console.error('Error fetching all appointments:', error);
     res.status(500).json({ message: error.message });
@@ -946,42 +1298,17 @@ export const bookAppointment = async (req, res) => {
 
     if (!patientDetails || !patientDetails.firstName) return res.status(400).json({ message: 'Patient first name is required' });
 
-    if (doctorId && date && time) {
-      let docObjCheck = null;
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        docObjCheck = await Doctor.findById(doctorId);
-      }
-      if (!docObjCheck) {
-        docObjCheck = await Doctor.findOne({ doctorId });
-      }
-
-      const doctorClauses = [{ doctorId: doctorId.toString() }];
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        doctorClauses.push({ doctorId: new mongoose.Types.ObjectId(doctorId) });
-      }
-      if (docObjCheck) {
-        doctorClauses.push({ doctorId: docObjCheck._id.toString() });
-        if (docObjCheck.doctorId) {
-          doctorClauses.push({ doctorId: docObjCheck.doctorId });
-        }
-        if (docObjCheck.name) {
-          const cleanName = docObjCheck.name.replace(/^Dr\.?\s*/i, '').trim();
-          doctorClauses.push({ doctorName: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') });
-        }
-      }
-
-      const tenantFilter = {
+    const resolvedOrgDoc = await resolveOrgDoctor(req.tenantId, doctorId, doctorName);
+    if ((doctorId || doctorName) && date && time) {
+      const conflict = await hasDoctorSlotConflict({
         organizationId: req.tenantId,
         date,
         time,
-        $or: doctorClauses
-      };
-      const [pending, confirmed] = await Promise.all([
-        PendingAppointment.findOne(tenantFilter),
-        ConfirmedAppointment.findOne(tenantFilter)
-      ]);
-
-      if (pending || confirmed) {
+        docObj: resolvedOrgDoc,
+        doctorId,
+        doctorName,
+      });
+      if (conflict) {
         return res.status(400).json({ message: 'This time slot is already booked for this doctor' });
       }
     }
@@ -1006,35 +1333,49 @@ export const bookAppointment = async (req, res) => {
       }
     }
 
-    if (isNewPatient && existingPatient && !candidateId.startsWith(getMonthlyPrefix())) {
-      return res.status(400).json({
-        message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
-      });
+    if (isNewPatient && existingPatient) {
+      if (!candidateId.startsWith(getMonthlyPrefix())) {
+        return res.status(400).json({
+          message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
+        });
+      }
+      existingPatient = null;
     }
 
     if (!existingPatient) {
-      let newPatientId = '';
-      if (candidateId && candidateId !== 'Loading...') {
-        const dup = await Patient.findOne({ organizationId: req.tenantId, patientId: candidateId });
-        if (dup && candidateId.startsWith(getMonthlyPrefix())) {
-          newPatientId = await generatePatientId(organizationId || req.tenantId);
-        } else if (dup) {
-          return res.status(400).json({
-            message: `Patient ID "${candidateId}" is already registered to ${dup.fullName || dup.firstName}. Please use a different Patient ID.`
-          });
+      let newPatientId;
+      try {
+        newPatientId = await resolveUniqueNewPatientId(req.tenantId, candidateId);
+      } catch (idErr) {
+        if (idErr.statusCode === 400) {
+          return res.status(400).json({ message: idErr.message });
         }
-        newPatientId = candidateId;
-      } else {
-        newPatientId = await generatePatientId(req.tenantId);
+        throw idErr;
       }
+
+      const baSource = (!patientDetails.firstName && patientDetails.fullName)
+        ? splitPatientFullName(patientDetails.fullName, patientDetails.designation)
+        : {
+            designation: patientDetails.designation,
+            firstName: patientDetails.firstName,
+            middleName: patientDetails.middleName || '',
+            lastName: patientDetails.lastName,
+          };
+      const baSanitized = sanitizePatientNames(
+        baSource.designation,
+        baSource.firstName,
+        baSource.lastName,
+        baSource.middleName
+      );
 
       existingPatient = new Patient({
         organizationId: req.tenantId,
         patientId: newPatientId,
-        designation: patientDetails.designation || '',
-        firstName: patientDetails.firstName || '',
-        lastName: patientDetails.lastName || '',
-        fullName: formatPatientFullName(patientDetails.designation, patientDetails.firstName, patientDetails.lastName) || 'Unknown Patient',
+        designation: baSanitized.designation || '',
+        firstName: baSanitized.firstName || '',
+        middleName: baSanitized.middleName || '',
+        lastName: baSanitized.lastName || '',
+        fullName: baSanitized.fullName || 'Unknown Patient',
         mobile: patientDetails.phone || '',
         email: patientDetails.email || '',
         address: patientDetails.address || '',
@@ -1089,24 +1430,17 @@ export const bookAppointment = async (req, res) => {
     const patientPhone = patientDetails?.phone || '';
     const patientEmail = patientDetails?.email || '';
 
-    // Look up doctor details
-    let docObj = null;
-    if (doctorId) {
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        docObj = await Doctor.findById(doctorId);
-      }
-      if (!docObj) {
-        docObj = await Doctor.findOne({ doctorId });
-      }
-    }
-    const fee = docObj?.fee || 500;
+    // Look up doctor details scoped to this organization
+    const organizationId = req.tenantId;
+    const docObj = await resolveOrgDoctor(organizationId, doctorId, doctorName);
+    const fee = docObj?.fee !== undefined && docObj?.fee !== null ? Number(docObj.fee) : 500;
 
     const resolvedDoctorId = docObj ? docObj._id.toString() : (doctorId ? doctorId.toString() : '');
     const resolvedDoctorName = doctorName || docObj?.name || '';
 
     const appointment = new ConfirmedAppointment({
       shortId,
-      organizationId: req.tenantId,
+      organizationId,
       patientId: patientIdToUse,
       doctorId: resolvedDoctorId,
       doctorName: resolvedDoctorName,
@@ -1121,13 +1455,15 @@ export const bookAppointment = async (req, res) => {
       patientAge: patientDetails.age,
       amount: fee,
       paymentStatus: 'pending',
-      status: 'confirmed'
+      status: req.body?.status || 'confirmed',
+      calendarStatusKey: req.body?.calendarStatusKey || ''
     });
 
     await appointment.save();
+    void syncAppointmentToGoogleCalendar(appointment);
 
     if (notes && notes.trim() !== '') {
-      await saveAppointmentClinicalNote({
+      await saveAppointmentPatientNote({
         organizationId,
         patientId: existingPatient?._id,
         doctorId: docObj ? docObj._id : (mongoose.Types.ObjectId.isValid(doctorId) ? doctorId : undefined),
@@ -1139,6 +1475,14 @@ export const bookAppointment = async (req, res) => {
         time: time || '',
         title: req.body.noteTitle || 'Appointment Note',
         note: notes,
+        contentHtml: req.body.noteHtml || '',
+        noteStatus: req.body.noteStatus || 'draft',
+        noteDateTime: req.body.noteDateTime || undefined,
+        editorRole: req.body.noteEditorRole || 'Editor',
+        medicalCodes: req.body.noteMedicalCodes || [],
+        attachments: req.body.noteAttachments || [],
+        signatureSnapshot: req.body.noteSignatureSnapshot || null,
+        tags: req.body.noteTags || [],
         noteType: req.body.noteType || 'appointment',
         priority: req.body.notePriority || 'medium',
         userId: req.user?._id || existingPatient?._id,
@@ -1187,12 +1531,15 @@ export const bookAppointment = async (req, res) => {
         );
         const billId = `BIL${String(billCounter.value).padStart(6, '0')}`;
         
-        // Look up doctor fee
-        let docObj = await Doctor.findOne({ doctorId });
-        if (!docObj) {
-          docObj = await Doctor.findById(doctorId);
-        }
-        const fee = Number(amount) || docObj?.fee || 500;
+        // Look up doctor fee scoped to organization (preserve Rs. 0 fees)
+        const docObj = resolvedOrgDoc || await resolveOrgDoctor(req.tenantId, doctorId, doctorName);
+        const explicitFee = amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount)) && Number(amount) >= 0
+          ? Number(amount)
+          : null;
+        const docFee = docObj?.fee !== undefined && docObj?.fee !== null && Number.isFinite(Number(docObj.fee)) && Number(docObj.fee) >= 0
+          ? Number(docObj.fee)
+          : null;
+        const fee = explicitFee ?? docFee ?? 500;
   
         const newBill = new Billing({
           billId,
@@ -1222,7 +1569,7 @@ export const bookAppointment = async (req, res) => {
     res.status(201).json(appointment);
 
     // 7. Send WhatsApp Confirmation Message to Patient
-    if (sendWhatsApp) {
+    if (sendWhatsApp && patientPhone && String(patientPhone).trim()) {
       try {
       const organization = await Organization.findById(req.tenantId);
       const clinicName = organization?.name || 'our clinic';
@@ -1246,7 +1593,7 @@ export const bookAppointment = async (req, res) => {
           patientName || 'Patient',
           doctorName || 'Doctor',
           clinicName,
-          date ? (new Date(date).toLocaleDateString('en-US') === 'Invalid Date' ? date : new Date(date).toLocaleDateString('en-US')) : 'Not Specified',
+          formatDateDDMMYYYY(date, 'Not Specified'),
           time || 'Not Specified'
         ],
         [],
@@ -1296,10 +1643,12 @@ export const bookAppointment = async (req, res) => {
 
 export const updateAppointmentStatus = async (req, res) => {
   try {
-    const { status, cancellationReason } = req.body;
+    const { status: rawStatus, calendarStatusKey: rawCalendarStatusKey, isStarred, cancellationReason } = req.body;
     const appointmentId = req.params.id;
 
-    if (!status) return res.status(400).json({ message: 'Status is required' });
+    if (!rawStatus && !rawCalendarStatusKey && isStarred === undefined) {
+      return res.status(400).json({ message: 'Status is required' });
+    }
 
     const orgScope = req.tenantId ? { organizationId: req.tenantId } : {};
     let appointment = await PendingAppointment.findOne({ _id: appointmentId, ...orgScope });
@@ -1319,22 +1668,70 @@ export const updateAppointmentStatus = async (req, res) => {
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
-    if (status && status !== appointment.status) {
-      let newModel;
+    if (!rawStatus && !rawCalendarStatusKey && isStarred !== undefined) {
+      const updatedStar = await currentModel.findByIdAndUpdate(
+        appointmentId,
+        { $set: { isStarred: Boolean(isStarred) } },
+        { new: true }
+      );
+      return res.json(updatedStar || appointment);
+    }
+
+    const orgDoc = appointment.organizationId
+      ? await Organization.findById(appointment.organizationId).select('calendarStatuses')
+      : null;
+    const { baseStatus: status, calendarStatusKey } = resolveAppointmentStatusPair(
+      orgDoc?.calendarStatuses,
+      rawStatus,
+      rawCalendarStatusKey
+    );
+
+    if (
+      status !== appointment.status ||
+      calendarStatusKey !== (appointment.calendarStatusKey || '') ||
+      isStarred !== undefined
+    ) {
+      let newModel = ConfirmedAppointment;
       if (status === 'confirmed' || status === 'in-progress' || status === 'arrived' || status === 'waiting' || status === 'with-doctor') newModel = ConfirmedAppointment;
       else if (status === 'completed' || status === 'checkout' || status === 'missed') newModel = OldAppointment;
       else if (status === 'cancelled') newModel = CancelledAppointment;
       else if (status === 'pending') newModel = PendingAppointment;
 
-      const newAppointment = new newModel({
-        ...appointment.toObject(),
-        _id: appointment._id, // Explicitly preserve the _id across collections
-        status: status,
-        cancellationReason: cancellationReason || appointment.cancellationReason
-      });
+      let newAppointment;
+      if (newModel.modelName === currentModel.modelName) {
+        newAppointment = await currentModel.findByIdAndUpdate(
+          appointmentId,
+          {
+            $set: {
+              status,
+              calendarStatusKey,
+              ...(isStarred !== undefined ? { isStarred: Boolean(isStarred) } : {}),
+              cancellationReason: cancellationReason || appointment.cancellationReason,
+            },
+          },
+          { new: true }
+        );
+      } else {
+        newAppointment = new newModel({
+          ...appointment.toObject(),
+          _id: appointment._id, // Explicitly preserve the _id across collections
+          status: status,
+          calendarStatusKey,
+          ...(isStarred !== undefined ? { isStarred: Boolean(isStarred) } : {}),
+          cancellationReason: cancellationReason || appointment.cancellationReason
+        });
 
-      await newAppointment.save();
-      await currentModel.findByIdAndDelete(appointmentId);
+        await newAppointment.save();
+        await currentModel.findByIdAndDelete(appointmentId);
+      }
+
+      if (status === 'cancelled') {
+        if (appointment.googleEventId) {
+          void deleteGoogleCalendarEvent(appointment.organizationId, appointment.googleEventId, appointment.googleCalendarId);
+        }
+      } else {
+        void syncAppointmentToGoogleCalendar(newAppointment);
+      }
 
       // Send WhatsApp Confirmation if status is now 'confirmed'
       if (status === 'confirmed') {
@@ -1361,7 +1758,7 @@ export const updateAppointmentStatus = async (req, res) => {
                 patientName || 'Patient',
                 newAppointment.doctorName || 'Doctor',
                 clinicName,
-                newAppointment.date ? (new Date(newAppointment.date).toLocaleDateString('en-US') === 'Invalid Date' ? newAppointment.date : new Date(newAppointment.date).toLocaleDateString('en-US')) : 'Not Specified',
+                formatDateDDMMYYYY(newAppointment.date, 'Not Specified'),
                 newAppointment.time || 'Not Specified'
               ],
               [],
@@ -1417,7 +1814,7 @@ export const updateAppointmentStatus = async (req, res) => {
                   patientName || 'Patient',
                   newAppointment.doctorName || 'Doctor',
                   clinicName,
-                  newAppointment.date ? (new Date(newAppointment.date).toLocaleDateString('en-US') === 'Invalid Date' ? newAppointment.date : new Date(newAppointment.date).toLocaleDateString('en-US')) : 'Not Specified',
+                  formatDateDDMMYYYY(newAppointment.date, 'Not Specified'),
                   newAppointment.time || 'Not Specified'
                 ],
                 [],
@@ -1512,27 +1909,41 @@ export const updateAppointment = async (req, res) => {
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
     if (date && time) {
-      const slotScope = appointment.organizationId ? { organizationId: appointment.organizationId } : orgScope;
-      const [pending, confirmed] = await Promise.all([
-        PendingAppointment.findOne({ _id: { $ne: appointmentId }, ...slotScope, doctorId: appointment.doctorId, date, time }),
-        ConfirmedAppointment.findOne({ _id: { $ne: appointmentId }, ...slotScope, doctorId: appointment.doctorId, date, time })
-      ]);
+      const slotScope = appointment.organizationId || req.tenantId;
+      const docForCheck = await resolveOrgDoctor(slotScope, appointment.doctorId, appointment.doctorName);
+      const conflict = await hasDoctorSlotConflict({
+        organizationId: slotScope,
+        date,
+        time,
+        docObj: docForCheck,
+        doctorId: appointment.doctorId,
+        doctorName: appointment.doctorName,
+        excludeAppointmentId: appointmentId,
+      });
 
-      if (pending || confirmed) {
+      if (conflict) {
         return res.status(400).json({ message: 'This time slot is already booked' });
       }
     }
 
     if (status && status !== appointment.status) {
-      let newModel;
-      if (status === 'confirmed' || status === 'in-progress') newModel = ConfirmedAppointment;
-      else if (status === 'completed' || status === 'missed') newModel = OldAppointment;
-      else if (status === 'cancelled') newModel = CancelledAppointment;
-      else if (status === 'pending') newModel = PendingAppointment;
+      let newModel = null;
+      if (['confirmed', 'in-progress', 'arrived', 'waiting', 'with-doctor', 'checkout'].includes(status)) {
+        newModel = ConfirmedAppointment;
+      } else if (status === 'completed' || status === 'missed') {
+        newModel = OldAppointment;
+      } else if (status === 'cancelled') {
+        newModel = CancelledAppointment;
+      } else if (status === 'pending') {
+        newModel = PendingAppointment;
+      }
 
-      const newAppointment = new newModel({
-        ...appointment.toObject(),
-        _id: appointment._id, // Explicitly preserve the _id across collections
+      if (!newModel) {
+        return res.status(400).json({ message: `Invalid appointment status: ${status}` });
+      }
+
+      const nextFields = {
+        status,
         date: date || appointment.date,
         time: time || appointment.time,
         reason: reason !== undefined ? reason : appointment.reason,
@@ -1540,10 +1951,31 @@ export const updateAppointment = async (req, res) => {
         notes: req.body.notes !== undefined ? req.body.notes : appointment.notes,
         visitNotes: req.body.visitNotes !== undefined ? req.body.visitNotes : appointment.visitNotes,
         cancellationReason: cancellationReason !== undefined ? cancellationReason : appointment.cancellationReason,
-      });
+      };
 
-      await newAppointment.save();
-      await currentModel.findByIdAndDelete(appointmentId);
+      let newAppointment;
+      if (newModel.modelName === currentModel.modelName) {
+        newAppointment = await currentModel.findOneAndUpdate(
+          { _id: appointmentId, ...orgScope },
+          { $set: nextFields },
+          { new: true }
+        );
+      } else {
+        newAppointment = new newModel({
+          ...appointment.toObject(),
+          _id: appointment._id, // Explicitly preserve the _id across collections
+          ...nextFields,
+        });
+        await newAppointment.save();
+        await currentModel.findByIdAndDelete(appointmentId);
+      }
+      if (status === 'cancelled') {
+        if (appointment.googleEventId) {
+          void deleteGoogleCalendarEvent(appointment.organizationId, appointment.googleEventId, appointment.googleCalendarId);
+        }
+      } else {
+        void syncAppointmentToGoogleCalendar(newAppointment);
+      }
 
       // Send WhatsApp Confirmation if status is now 'confirmed'
       if (status === 'confirmed') {
@@ -1570,7 +2002,7 @@ export const updateAppointment = async (req, res) => {
                 patientName || 'Patient',
                 newAppointment.doctorName || 'Doctor',
                 clinicName,
-                newAppointment.date ? (new Date(newAppointment.date).toLocaleDateString('en-US') === 'Invalid Date' ? newAppointment.date : new Date(newAppointment.date).toLocaleDateString('en-US')) : 'Not Specified',
+                formatDateDDMMYYYY(newAppointment.date, 'Not Specified'),
                 newAppointment.time || 'Not Specified'
               ],
               [],
@@ -1629,7 +2061,7 @@ export const updateAppointment = async (req, res) => {
                     patientName || 'Patient',
                     newAppointment.doctorName || 'Doctor',
                     clinicName,
-                    newAppointment.date ? (new Date(newAppointment.date).toLocaleDateString('en-US') === 'Invalid Date' ? newAppointment.date : new Date(newAppointment.date).toLocaleDateString('en-US')) : 'Not Specified',
+                    formatDateDDMMYYYY(newAppointment.date, 'Not Specified'),
                     newAppointment.time || 'Not Specified'
                   ],
                   [],
@@ -1676,12 +2108,14 @@ export const updateAppointment = async (req, res) => {
         updateData.date = date;
         if (date !== appointment.date) {
           updateData.whatsappReminderSent = false;
+          updateData.morningReminderSent = false;
         }
       }
       if (time) {
         updateData.time = time;
         if (time !== appointment.time) {
           updateData.whatsappReminderSent = false;
+          updateData.morningReminderSent = false;
         }
       }
       if (reason !== undefined) updateData.reason = reason;
@@ -1694,11 +2128,12 @@ export const updateAppointment = async (req, res) => {
         updateData,
         { new: true, runValidators: true }
       );
+      void syncAppointmentToGoogleCalendar(updatedAppointment);
 
       const noteToSync = req.body.notes !== undefined ? req.body.notes : req.body.visitNotes;
       if (noteToSync && typeof noteToSync === 'string' && noteToSync.trim() !== '') {
         try {
-          await saveAppointmentClinicalNote({
+          await saveAppointmentPatientNote({
             organizationId: updatedAppointment.organizationId,
             patientId: updatedAppointment.patientId,
             doctorId: updatedAppointment.doctorId,
@@ -1734,12 +2169,43 @@ export const deleteAppointment = async (req, res) => {
       _id: req.params.id,
       ...(req.tenantId ? { organizationId: req.tenantId } : {})
     };
+    let modelName = 'PendingAppointment';
     let appointment = await PendingAppointment.findOneAndDelete(deleteFilter);
-    if (!appointment) appointment = await ConfirmedAppointment.findOneAndDelete(deleteFilter);
-    if (!appointment) appointment = await CancelledAppointment.findOneAndDelete(deleteFilter);
-    if (!appointment) appointment = await OldAppointment.findOneAndDelete(deleteFilter);
+    if (!appointment) {
+      modelName = 'ConfirmedAppointment';
+      appointment = await ConfirmedAppointment.findOneAndDelete(deleteFilter);
+    }
+    if (!appointment) {
+      modelName = 'CancelledAppointment';
+      appointment = await CancelledAppointment.findOneAndDelete(deleteFilter);
+    }
+    if (!appointment) {
+      modelName = 'Appointment';
+      appointment = await OldAppointment.findOneAndDelete(deleteFilter);
+    }
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
+
+    const patientLabel =
+      appointment.patientName ||
+      formatPatientFullName(appointment.designation, appointment.firstName, appointment.lastName, appointment.middleName) ||
+      'Patient';
+    await moveToTrash({
+      req,
+      organizationId: appointment.organizationId || req.tenantId,
+      category: 'Appointments',
+      itemType: 'Appointment',
+      title: appointment.purpose || appointment.doctorName || 'Appointment',
+      subtitle: formatShortDate(appointment.appointmentDate || appointment.date, appointment.appointmentTime || appointment.time),
+      clientName: patientLabel,
+      location: 'Calendar',
+      modelName,
+      doc: appointment,
+    });
+
+    if (appointment.googleEventId) {
+      void deleteGoogleCalendarEvent(appointment.organizationId, appointment.googleEventId, appointment.googleCalendarId);
+    }
 
     res.json({ message: 'Appointment deleted successfully', appointment });
   } catch (error) {
@@ -1752,92 +2218,81 @@ export const getAvailableSlots = async (req, res) => {
   try {
     const { doctorId, date } = req.params;
 
-    let doctor = null;
-    if (mongoose.Types.ObjectId.isValid(doctorId)) {
-      doctor = await Doctor.findById(doctorId);
-    }
-    if (!doctor) {
-      doctor = await Doctor.findOne({ doctorId });
-    }
+    const doctor = await resolveOrgDoctor(req.tenantId || null, doctorId);
     if (!doctor) return res.status(404).json({ message: 'Doctor not found' });
 
-    if (doctor.status !== 'Active') {
+    if (!['Active', 'Verified'].includes(doctor.status)) {
       return res.json({ available: false, availableSlots: [], message: 'Doctor is not available' });
     }
 
     const allowPast = req.query.allowPast === 'true' || req.query.allowPast === true;
-    const appointmentDate = new Date(date);
-    const dayOfWeek = appointmentDate.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
+    const override = doctor.availabilityOverrides?.find((o) => o.date === date);
 
-    const dayAvailability = doctor.availability?.[dayOfWeek];
-    if (!dayAvailability && !allowPast) {
+    let isAvailable = false;
+    let workingHours = [];
+
+    if (override) {
+      isAvailable = Boolean(override.isAvailable);
+      workingHours = Array.isArray(override.workingHours) && override.workingHours.length > 0
+        ? override.workingHours
+        : [];
+    } else {
+      const appointmentDate = new Date(`${date}T00:00:00Z`);
+      const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      const dayOfWeek = !Number.isNaN(appointmentDate.getTime())
+        ? days[appointmentDate.getUTCDay()]
+        : new Date(date).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toLowerCase();
+
+      isAvailable = Boolean(doctor.availability?.[dayOfWeek]);
+      if (Array.isArray(doctor.workingHours) && doctor.workingHours.length > 0) {
+        workingHours = doctor.workingHours;
+      } else if (doctor.workingHours?.start && doctor.workingHours?.end) {
+        workingHours = [{ start: doctor.workingHours.start, end: doctor.workingHours.end }];
+      } else {
+        workingHours = [{ start: '09:00', end: '17:00' }];
+      }
+      if (!isAvailable && allowPast) {
+        isAvailable = true;
+      }
+    }
+
+    if (!isAvailable) {
       return res.json({
         available: false,
         availableSlots: [],
-        message: `Doctor is not available on ${dayOfWeek}`
+        message: override ? 'Doctor is marked as unavailable for this date' : 'Doctor is not available on this day'
       });
     }
 
-    const startTime = doctor.workingHours?.start || '09:00';
-    const endTime = doctor.workingHours?.end || '17:00';
-
+    const slotStepMinutes = Number(doctor.slotDuration) > 0 ? Number(doctor.slotDuration) : 15;
     const allSlots = [];
-    const start = new Date(`1970-01-01T${startTime}:00`);
-    const end = new Date(`1970-01-01T${endTime}:00`);
-    while (start < end) {
-      const time = `${start.getHours().toString().padStart(2, '0')}:${start.getMinutes().toString().padStart(2, '0')}`;
-      allSlots.push(time);
-      start.setMinutes(start.getMinutes() + 30);
-    }
-
-    const docIdStr = doctor._id ? doctor._id.toString() : '';
-    const docCustomId = doctor.doctorId ? doctor.doctorId.trim() : null;
-    const docName = (doctor.name || '').trim();
-
-    const doctorMatchClauses = [];
-    if (docIdStr) {
-      doctorMatchClauses.push({ doctorId: docIdStr });
-      if (mongoose.Types.ObjectId.isValid(docIdStr)) {
-        doctorMatchClauses.push({ doctorId: doctor._id });
+    for (const shift of workingHours) {
+      if (!shift?.start || !shift?.end) continue;
+      const start = new Date(`1970-01-01T${shift.start}:00`);
+      const end = new Date(`1970-01-01T${shift.end}:00`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
+      while (start < end) {
+        const slot = `${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`;
+        if (!allSlots.includes(slot)) allSlots.push(slot);
+        start.setMinutes(start.getMinutes() + slotStepMinutes);
       }
     }
-    if (docCustomId) {
-      if (docName) {
-        const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
-        doctorMatchClauses.push({
-          doctorId: docCustomId,
-          $or: [
-            { doctorName: { $regex: new RegExp(cleanName, 'i') } },
-            { doctorName: { $exists: false } },
-            { doctorName: null },
-            { doctorName: '' }
-          ]
-        });
-      } else {
-        doctorMatchClauses.push({ doctorId: docCustomId });
-      }
-    }
-    if (docName) {
-      const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
-      doctorMatchClauses.push({
-        doctorName: { $regex: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') }
-      });
-    }
 
+    const doctorMatchClauses = buildDoctorSlotMatchClauses(doctor, doctorId);
     const bookedQuery = {
       organizationId: doctor.organizationId,
       date,
-      $or: doctorMatchClauses.length > 0 ? doctorMatchClauses : [{ doctorId: docIdStr }]
+      $or: doctorMatchClauses.length > 0 ? doctorMatchClauses : [{ doctorId: doctor._id.toString() }]
     };
 
     const [pending, confirmed, old] = await Promise.all([
       PendingAppointment.find(bookedQuery),
       ConfirmedAppointment.find(bookedQuery),
-      OldAppointment.find({ ...bookedQuery, status: { $ne: 'cancelled' } })
+      OldAppointment.find({ ...bookedQuery, status: { $nin: ['cancelled', 'missed'] } })
     ]);
 
-    const bookedTimes = [...pending, ...confirmed, ...old].map(app => app.time);
-    const availableSlots = allSlots.filter(slot => !bookedTimes.includes(slot));
+    const bookedTimes = [...pending, ...confirmed, ...old].map((app) => app.time);
+    const availableSlots = allSlots.filter((slot) => !bookedTimes.includes(slot));
 
     res.json({ availableSlots });
   } catch (error) {
@@ -1848,13 +2303,7 @@ export const getAvailableSlots = async (req, res) => {
 
 export const getStatsToday = async (req, res) => {
   try {
-    let localDate = req.query.date;
-    if (!localDate) {
-      const today = new Date();
-      // Adjust timezone to India since the CMS is primarily localized
-      const istTime = new Date(today.getTime() + (5.5 * 60 * 60 * 1000));
-      localDate = istTime.getFullYear() + '-' + String(istTime.getMonth() + 1).padStart(2, '0') + '-' + String(istTime.getDate()).padStart(2, '0');
-    }
+    const localDate = req.query.date || getIstDateYMD();
 
     const [pending, confirmed, cancelled, old] = await Promise.all([
       PendingAppointment.countDocuments({ organizationId: req.tenantId, date: localDate }),
@@ -1890,7 +2339,8 @@ export const bookPublicAppointment = async (req, res) => {
       patientName, 
       patientPhone, 
       patientEmail,
-      isForSelf 
+      isForSelf,
+      notes
     } = req.body;
 
     if (!doctorId || !date || !time || !patientPhone || !patientName) {
@@ -1899,7 +2349,7 @@ export const bookPublicAppointment = async (req, res) => {
 
     // 1. Find doctor to get organizationId and Fee
     let doctor = await Doctor.findOne({ doctorId }).populate('organizationId');
-    if (!doctor) {
+    if (!doctor && mongoose.Types.ObjectId.isValid(doctorId)) {
       doctor = await Doctor.findById(doctorId).populate('organizationId');
     }
 
@@ -1912,14 +2362,17 @@ export const bookPublicAppointment = async (req, res) => {
       return res.status(400).json({ message: 'Doctor is not associated with an organization' });
     }
 
-    // NEW: Check if this slot is already booked
     const doctorIdValue = doctor.doctorId || doctor._id.toString();
-    const [pending, confirmed] = await Promise.all([
-      PendingAppointment.findOne({ doctorId: doctorIdValue, date, time }),
-      ConfirmedAppointment.findOne({ doctorId: doctorIdValue, date, time })
-    ]);
+    const conflict = await hasDoctorSlotConflict({
+      organizationId,
+      date,
+      time,
+      docObj: doctor,
+      doctorId: doctorIdValue,
+      doctorName: doctor.name,
+    });
 
-    if (pending || confirmed) {
+    if (conflict) {
       return res.status(400).json({ message: 'This time slot is already booked' });
     }
 
@@ -1935,15 +2388,19 @@ export const bookPublicAppointment = async (req, res) => {
     const baseId = 23440000;
     const shortId = baseId + counter.value;
 
-    // 3. Find or Create Patient based on mobile number and organization
-    let patient = await Patient.findOne({ mobile: patientPhone, organizationId });
+    // 3. Find or Create Patient based on normalized mobile number and organization
+    const normalizedMobile = normalizeMobileLast10(patientPhone);
+    const phoneMatchValues = [...new Set([normalizedMobile, String(patientPhone).trim()].filter(Boolean))];
+    let patient = await Patient.findOne({ organizationId, mobile: { $in: phoneMatchValues } });
 
     if (!patient) {
-      // Try globally because of the unique mobile index in the DB
-      patient = await Patient.findOne({ mobile: patientPhone });
-      if (patient && !patient.organizationId) {
-        patient.organizationId = organizationId;
-        await patient.save();
+      const orphanPatient = await Patient.findOne({
+        mobile: { $in: phoneMatchValues },
+        $or: [{ organizationId: null }, { organizationId: { $exists: false } }],
+      });
+      if (orphanPatient) {
+        orphanPatient.organizationId = organizationId;
+        patient = orphanPatient;
       }
     }
 
@@ -1951,19 +2408,30 @@ export const bookPublicAppointment = async (req, res) => {
       // Generate internal Patient ID
       const newPatientId = await generatePatientId(organizationId);
 
-      // Split name for firstName requirement
-      const nameParts = patientName.trim().split(' ');
-      const firstName = nameParts[0];
-      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+      // Split name cleanly for firstName/lastName
+      const parsedName = splitPatientFullName(patientName);
+      const sanitizedNames = sanitizePatientNames(
+        parsedName.designation,
+        parsedName.firstName || patientName.trim().split(/\s+/)[0],
+        parsedName.lastName,
+        parsedName.middleName
+      );
 
       patient = new Patient({
         organizationId,
         patientId: newPatientId,
-        firstName,
-        lastName,
-        fullName: patientName,
-        mobile: patientPhone,
-        email: patientEmail,
+        designation: sanitizedNames.designation || '',
+        firstName: sanitizedNames.firstName || patientName.trim().split(/\s+/)[0],
+        middleName: sanitizedNames.middleName || '',
+        lastName: sanitizedNames.lastName || '',
+        fullName: sanitizedNames.fullName || patientName.trim(),
+        mobile: normalizedMobile || patientPhone,
+        email: patientEmail || '',
+        assignedDoctor: doctor.name || '',
+        assignedDoctorId: doctor.doctorId || doctor._id.toString(),
+        bookingSource: 'public_website',
+        isOviaanBooked: true,
+        oviaanBookedAt: new Date(),
         status: 'active'
       });
       
@@ -1971,7 +2439,7 @@ export const bookPublicAppointment = async (req, res) => {
         await patient.save();
       } catch (saveError) {
         if (saveError.code === 11000) {
-          patient = await Patient.findOne({ mobile: patientPhone });
+          patient = await Patient.findOne({ organizationId, mobile: { $in: phoneMatchValues } });
           if (!patient) throw saveError;
         } else {
           throw saveError;
@@ -1979,6 +2447,15 @@ export const bookPublicAppointment = async (req, res) => {
       }
     }
 
+    // Mark patient (new or existing clinic patient) as acquired/booked via Oviaan
+    patient.isOviaanBooked = true;
+    patient.bookingSource = 'public_website';
+    if (!patient.oviaanBookedAt) {
+      patient.oviaanBookedAt = new Date();
+    }
+    if (!patient.email && patientEmail) {
+      patient.email = patientEmail;
+    }
 
     // 4. Create Pending Appointment
     const appointment = new PendingAppointment({
@@ -1996,28 +2473,38 @@ export const bookPublicAppointment = async (req, res) => {
       amount: doctor.fee || 500,
       paymentStatus: 'pending', // Pay at clinic
       bookingSource: 'public_website',
+      isOviaanBooked: true,
       isForSelf: isForSelf === undefined ? true : isForSelf
     });
 
     await appointment.save();
+    void syncAppointmentToGoogleCalendar(appointment);
 
-    if (notes && notes.trim() !== '') {
-      await saveAppointmentClinicalNote({
+    if (notes && typeof notes === 'string' && notes.trim() !== '') {
+      await saveAppointmentPatientNote({
         organizationId,
-        patientId: existingPatient?._id,
-        doctorId: docObj ? docObj._id : (mongoose.Types.ObjectId.isValid(doctorId) ? doctorId : undefined),
+        patientId: patient?._id,
+        doctorId: doctor?._id,
         appointmentId: appointment._id,
         patientName,
-        patientPhone: patientDetails?.phone || '',
-        doctorName: doctorName || (docObj ? docObj.name : ''),
+        patientPhone: patientPhone || '',
+        doctorName: doctor.name || '',
         date: date || '',
         time: time || '',
         title: req.body.noteTitle || 'Appointment Note',
         note: notes,
+        contentHtml: req.body.noteHtml || '',
+        noteStatus: req.body.noteStatus || 'draft',
+        noteDateTime: req.body.noteDateTime || undefined,
+        editorRole: req.body.noteEditorRole || 'Editor',
+        medicalCodes: req.body.noteMedicalCodes || [],
+        attachments: req.body.noteAttachments || [],
+        signatureSnapshot: req.body.noteSignatureSnapshot || null,
+        tags: req.body.noteTags || [],
         noteType: req.body.noteType || 'appointment',
         priority: req.body.notePriority || 'medium',
-        userId: req.user?._id || existingPatient?._id,
-        userRole: req.user?.role || 'doctor'
+        userId: req.user?._id || patient?._id,
+        userRole: req.user?.role || 'patient'
       });
     }
 
@@ -2094,12 +2581,15 @@ export const bookPublicAppointment = async (req, res) => {
         io.to(room).emit("public-appointment-booked", { 
           appointment: {
             ...appointment.toObject(),
+            bookingSource: 'public_website',
+            isOviaanBooked: true,
             patientDetails: {
               name: patientName,
               phone: patientPhone,
               email: patientEmail,
               age: patient.age,
-              gender: patient.gender
+              gender: patient.gender,
+              isOviaanBooked: true
             }
           }
         });
@@ -2119,7 +2609,9 @@ export const bookPublicAppointment = async (req, res) => {
         patientEmail: appointment.patientEmail,
         patientPhone: appointment.patientPhone,
         doctorName: appointment.doctorName,
-        amount: appointment.amount
+        amount: appointment.amount,
+        bookingSource: 'public_website',
+        isOviaanBooked: true
       }
     });
 
@@ -2147,7 +2639,7 @@ export const bookPublicAppointment = async (req, res) => {
           patientName || 'Patient',
           doctor.name || 'Doctor',
           clinicName,
-          date ? (new Date(date).toLocaleDateString('en-US') === 'Invalid Date' ? date : new Date(date).toLocaleDateString('en-US')) : 'Not Specified',
+          formatDateDDMMYYYY(date, 'Not Specified'),
           time || 'Not Specified'
         ],
         [],
@@ -2157,6 +2649,7 @@ export const bookPublicAppointment = async (req, res) => {
           messageType: 'APPOINTMENT_CONFIRMATION',
           relatedEntityType: 'Appointment',
           relatedEntityId: appointment._id,
+          createdBy: req.user?._id,
           metadata: {
             source: 'appointmentController',
             templateName: 'appointment_confirmation'
@@ -2174,6 +2667,18 @@ export const bookPublicAppointment = async (req, res) => {
       console.error('[WhatsApp] Failed to send public booking confirmation:', waError.message);
     }
 
+    // 9. Send WhatsApp Alert to Registered Admin/Owner Mobile Number
+    await sendAdminOviaanPublicBookingWhatsApp({
+      organizationId,
+      doctorName: doctor.name,
+      patientName,
+      patientPhone,
+      date,
+      time,
+      appointmentId: appointment._id,
+      req,
+    });
+
   } catch (error) {
     console.error('Error booking public appointment:', error);
     res.status(500).json({ message: error.message });
@@ -2187,6 +2692,7 @@ export const bookPublicAppointment = async (req, res) => {
 export const cancelPublicAppointment = async (req, res) => {
   try {
     const { shortId } = req.params;
+    const providedPhone = normalizeMobileLast10(req.body?.patientPhone || req.body?.phone || req.query?.phone || '');
 
     if (!shortId) {
       return res.status(400).json({ message: 'Appointment ID is required' });
@@ -2196,6 +2702,12 @@ export const cancelPublicAppointment = async (req, res) => {
     const pendingApp = await PendingAppointment.findOne({ shortId });
     if (!pendingApp) {
       return res.status(404).json({ message: 'Appointment not found or already processed' });
+    }
+
+    // Prevent unauthenticated shortId enumeration cancellations without verifying matching phone
+    const expectedPhone = normalizeMobileLast10(pendingApp.patientPhone || '');
+    if (expectedPhone && (!providedPhone || providedPhone !== expectedPhone)) {
+      return res.status(403).json({ message: 'Matching patient phone number is required to cancel this appointment' });
     }
 
     // 2. Create a record in CancelledAppointment
@@ -2211,6 +2723,9 @@ export const cancelPublicAppointment = async (req, res) => {
 
     // 3. Delete from PendingAppointment
     await PendingAppointment.deleteOne({ shortId });
+    if (pendingApp.googleEventId) {
+      void deleteGoogleCalendarEvent(pendingApp.organizationId, pendingApp.googleEventId, pendingApp.googleCalendarId);
+    }
 
     // 4. Create notifications for all organization staff
     try {
@@ -2261,7 +2776,7 @@ export const cancelPublicAppointment = async (req, res) => {
           pendingApp.patientName || 'Patient',
           pendingApp.doctorName || 'Doctor',
           clinicName,
-          pendingApp.date ? (new Date(pendingApp.date).toLocaleDateString('en-US') === 'Invalid Date' ? pendingApp.date : new Date(pendingApp.date).toLocaleDateString('en-US')) : 'Not Specified',
+          formatDateDDMMYYYY(pendingApp.date, 'Not Specified'),
           pendingApp.time || 'Not Specified'
         ],
         [],
@@ -2299,14 +2814,8 @@ export const getTodayAppointments = async (req, res) => {
   try {
     const organizationId = req.tenantId;
     
-    // Read local date from frontend if provided, otherwise fallback to server UTC
-    let today = req.query.date;
-    if (!today) {
-      const d = new Date();
-      // Adjust to IST (+5:30) for better defaults since clinic is in India
-      const istTime = new Date(d.getTime() + (5.5 * 60 * 60 * 1000));
-      today = istTime.toISOString().split('T')[0];
-    }
+    // Read date from query if provided, otherwise fallback to IST today
+    const today = req.query.date || getIstDateYMD();
     
     const query = { organizationId, date: today };
     const [pending, confirmed, cancelled, old] = await Promise.all([
@@ -2323,7 +2832,7 @@ export const getTodayAppointments = async (req, res) => {
       ...old.map(a => ({ ...a.toObject() }))
     ];
 
-    res.json(all);
+    res.json(await attachOviaanPatientFlag(all, organizationId));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -2332,7 +2841,7 @@ export const getTodayAppointments = async (req, res) => {
 export const patchAppointmentStatus = async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, cancellationReason } = req.body;
+    const { status: rawStatus, calendarStatusKey: rawCalendarStatusKey, isStarred, cancellationReason } = req.body;
     const organizationId = req.tenantId;
 
     // 1. Find the current appointment in any possible collection
@@ -2350,8 +2859,26 @@ export const patchAppointmentStatus = async (req, res) => {
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
+    if (!rawStatus && !rawCalendarStatusKey && isStarred !== undefined) {
+      const updatedStar = await oldModel.findByIdAndUpdate(
+        id,
+        { $set: { isStarred: Boolean(isStarred), updatedAt: new Date() } },
+        { new: true }
+      );
+      return res.json(updatedStar || appointment);
+    }
+
+    const orgDoc = organizationId
+      ? await Organization.findById(organizationId).select('calendarStatuses')
+      : null;
+    const { baseStatus: status, calendarStatusKey } = resolveAppointmentStatusPair(
+      orgDoc?.calendarStatuses,
+      rawStatus,
+      rawCalendarStatusKey
+    );
+
     // 2. Determine the target collection for the new status
-    let newModel;
+    let newModel = ConfirmedAppointment;
     if (status === 'confirmed' || status === 'in-progress' || status === 'arrived' || status === 'waiting' || status === 'with-doctor') newModel = ConfirmedAppointment;
     else if (status === 'completed' || status === 'checkout' || status === 'missed') newModel = OldAppointment;
     else if (status === 'cancelled') newModel = CancelledAppointment;
@@ -2365,7 +2892,9 @@ export const patchAppointmentStatus = async (req, res) => {
       updatedAppointment = await newModel.findByIdAndUpdate(
         id,
         { 
-          status, 
+          status,
+          calendarStatusKey,
+          ...(isStarred !== undefined ? { isStarred: Boolean(isStarred) } : {}),
           cancellationReason: cancellationReason || appointment.cancellationReason,
           updatedAt: new Date()
         },
@@ -2376,6 +2905,8 @@ export const patchAppointmentStatus = async (req, res) => {
       const appointmentData = {
         ...appointment.toObject(),
         status,
+        calendarStatusKey,
+        ...(isStarred !== undefined ? { isStarred: Boolean(isStarred) } : {}),
         cancellationReason: cancellationReason || appointment.cancellationReason,
         updatedAt: new Date()
       };
@@ -2388,6 +2919,14 @@ export const patchAppointmentStatus = async (req, res) => {
     }
 
     // 4. Emit Real-time update
+    if (status === 'cancelled') {
+      if (appointment.googleEventId) {
+        void deleteGoogleCalendarEvent(appointment.organizationId, appointment.googleEventId, appointment.googleCalendarId);
+      }
+    } else {
+      void syncAppointmentToGoogleCalendar(updatedAppointment);
+    }
+
     const io = req.app.get("io");
     if (io) {
       const room = organizationId.toString();
@@ -2421,8 +2960,10 @@ export const patchReschedule = async (req, res) => {
     } = req.body;
     const organizationId = req.tenantId;
 
-    if (!appointmentDate || !appointmentTime) {
-      return res.status(400).json({ message: 'Appointment date and time are required for rescheduling' });
+    const resolvedTime = appointmentTime ? String(appointmentTime).trim() : '';
+
+    if (!appointmentDate) {
+      return res.status(400).json({ message: 'Appointment date is required for rescheduling' });
     }
 
     const orgScope = organizationId ? { organizationId } : {};
@@ -2443,54 +2984,36 @@ export const patchReschedule = async (req, res) => {
 
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
-    // Target doctor resolution
-    let targetDoctor = null;
+    // Target doctor resolution scoped to organization
     const reqDoctorId = doctorId || appointment.doctorId;
     const reqDoctorName = doctorName || appointment.doctorName;
-
-    if (reqDoctorId && mongoose.Types.ObjectId.isValid(reqDoctorId)) {
-      targetDoctor = await Doctor.findById(reqDoctorId);
-    }
-    if (!targetDoctor && reqDoctorId) {
-      targetDoctor = await Doctor.findOne({ organizationId, doctorId: reqDoctorId });
-    }
-    if (!targetDoctor && reqDoctorName) {
-      targetDoctor = await Doctor.findOne({ organizationId, name: reqDoctorName });
-    }
+    const targetDoctor = await resolveOrgDoctor(organizationId, reqDoctorId, reqDoctorName);
 
     const resolvedDoctorId = targetDoctor ? targetDoctor._id.toString() : (reqDoctorId || appointment.doctorId);
     const resolvedDoctorName = targetDoctor ? targetDoctor.name : (reqDoctorName || appointment.doctorName);
     const resolvedSpecialty = targetDoctor ? (targetDoctor.specialty || targetDoctor.department || '') : (specialty || appointment.specialty || '');
 
-    // Validate slot collision with multi-doctor isolation
-    const doctorClauses = [];
-    if (mongoose.Types.ObjectId.isValid(resolvedDoctorId)) {
-      doctorClauses.push({ doctorId: resolvedDoctorId });
-    }
-    if (targetDoctor?.doctorId) {
-      doctorClauses.push({ doctorId: targetDoctor.doctorId, doctorName: resolvedDoctorName });
-    }
-    if (resolvedDoctorName) {
-      doctorClauses.push({ doctorName: new RegExp(`^${resolvedDoctorName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
-    }
+    if (resolvedTime) {
+      const conflict = await hasDoctorSlotConflict({
+        organizationId,
+        date: appointmentDate,
+        time: resolvedTime,
+        docObj: targetDoctor,
+        doctorId: resolvedDoctorId,
+        doctorName: resolvedDoctorName,
+        excludeAppointmentId: id,
+      });
 
-    const existing = await ConfirmedAppointment.findOne({
-      organizationId,
-      date: appointmentDate,
-      time: appointmentTime,
-      _id: { $ne: id },
-      ...(doctorClauses.length > 0 ? { $or: doctorClauses } : { doctorId: resolvedDoctorId })
-    });
-
-    if (existing) {
-      return res.status(400).json({ message: `Selected time slot is already booked for Dr. ${resolvedDoctorName || 'this doctor'}. Please select another slot.` });
+      if (conflict) {
+        return res.status(400).json({ message: `Selected time slot is already booked for Dr. ${resolvedDoctorName || 'this doctor'}. Please select another slot.` });
+      }
     }
 
     // 3. Update appointment fields
     appointment.date = appointmentDate;
     appointment.appointmentDate = appointmentDate;
-    appointment.time = appointmentTime;
-    appointment.appointmentTime = appointmentTime;
+    appointment.time = resolvedTime;
+    appointment.appointmentTime = resolvedTime;
     appointment.doctorId = resolvedDoctorId;
     appointment.doctorName = resolvedDoctorName;
     if (resolvedSpecialty) appointment.specialty = resolvedSpecialty;
@@ -2498,6 +3021,8 @@ export const patchReschedule = async (req, res) => {
     if (notes !== undefined) appointment.notes = notes;
     appointment.status = 'confirmed';
     appointment.isRescheduled = true;
+    appointment.whatsappReminderSent = false;
+    appointment.morningReminderSent = false;
     appointment.updatedAt = new Date();
 
     let savedAppointment;
@@ -2507,6 +3032,8 @@ export const patchReschedule = async (req, res) => {
         _id: appointment._id,
         status: 'confirmed',
         isRescheduled: true,
+        whatsappReminderSent: false,
+        morningReminderSent: false,
         updatedAt: new Date()
       });
       await savedAppointment.save();
@@ -2514,11 +3041,12 @@ export const patchReschedule = async (req, res) => {
     } else {
       savedAppointment = await appointment.save();
     }
+    void syncAppointmentToGoogleCalendar(savedAppointment);
 
-    // 4. Save clinical notes if provided
+    // 4. Save appointment / reschedule note in PatientNote (separate from Clinical Notes)
     if (notes && typeof notes === 'string' && notes.trim() !== '') {
       try {
-        await saveAppointmentClinicalNote({
+        await saveAppointmentPatientNote({
           organizationId,
           patientId: savedAppointment.patientId,
           doctorId: targetDoctor ? targetDoctor._id : (mongoose.Types.ObjectId.isValid(resolvedDoctorId) ? resolvedDoctorId : undefined),
@@ -2527,28 +3055,39 @@ export const patchReschedule = async (req, res) => {
           patientPhone: savedAppointment.patientPhone || '',
           doctorName: resolvedDoctorName,
           date: appointmentDate || '',
-          time: appointmentTime || '',
+          time: resolvedTime,
           title: req.body.noteTitle || 'Rescheduled Appointment Note',
           note: notes,
           noteType: req.body.noteType || 'appointment',
+          noteSource: 'reschedule',
           priority: req.body.notePriority || 'medium',
           userId: req.user?._id,
-          userRole: req.user?.role || 'doctor'
+          userRole: req.user?.role || 'receptionist'
         });
       } catch (noteErr) {
-        console.warn('Could not save clinical note during reschedule:', noteErr.message);
+        console.warn('Could not save patient note during reschedule:', noteErr.message);
       }
     }
 
-    // 5. Update patient's lastVisit date
+    // 5. Update patient's lastVisit date (look up strictly by patientId/_id first so shared phones don't cross-update)
     try {
-      const patientRecord = await Patient.findOne({ 
-        $or: [
-          { patientId: savedAppointment.patientId },
-          { mobile: savedAppointment.patientPhone }
-        ],
-        organizationId: req.tenantId 
-      });
+      let patientRecord = null;
+      if (savedAppointment.patientId) {
+        patientRecord = await Patient.findOne({
+          organizationId: req.tenantId || organizationId,
+          $or: [
+            { patientId: savedAppointment.patientId },
+            ...(mongoose.Types.ObjectId.isValid(savedAppointment.patientId)
+              ? [{ _id: savedAppointment.patientId }]
+              : []),
+          ],
+        });
+      } else if (savedAppointment.patientPhone && String(savedAppointment.patientPhone).trim()) {
+        patientRecord = await Patient.findOne({
+          mobile: savedAppointment.patientPhone,
+          organizationId: req.tenantId || organizationId,
+        });
+      }
       if (patientRecord) {
         patientRecord.lastVisit = appointmentDate;
         await patientRecord.save();
@@ -2575,8 +3114,8 @@ export const patchReschedule = async (req, res) => {
           const fallbackTemplate = process.env.WHATSAPP_APPOINTMENT_CONFIRMATION_TEMPLATE || 'appointment_confirmation';
           const templateLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
 
-          const formattedDate = appointmentDate ? (new Date(appointmentDate).toLocaleDateString('en-US') === 'Invalid Date' ? appointmentDate : new Date(appointmentDate).toLocaleDateString('en-US')) : 'Not Specified';
-          const formattedTime = appointmentTime || 'Not Specified';
+          const formattedDate = formatDateDDMMYYYY(appointmentDate, 'Not Specified');
+          const formattedTime = resolvedTime || 'Not Specified';
 
           const bodyParams = [
             patientName || 'Patient',
@@ -2649,7 +3188,7 @@ export const patchReschedule = async (req, res) => {
           doctorName: resolvedDoctorName,
           patientName: savedAppointment.patientName || `${savedAppointment.firstName || ''} ${savedAppointment.lastName || ''}`.trim() || 'Patient',
           date: appointmentDate,
-          time: appointmentTime,
+          time: resolvedTime,
           appointmentId: savedAppointment._id,
           req
         });
@@ -2681,10 +3220,51 @@ export const deleteAppointmentV2 = async (req, res) => {
     const organizationId = req.tenantId;
 
     const apptFilter = { _id: id, ...(organizationId ? { organizationId } : {}) };
-    let appointment = await PendingAppointment.findOne(apptFilter) || 
+    let appointment = await PendingAppointment.findOne(apptFilter) ||
                       await ConfirmedAppointment.findOne(apptFilter);
+    let modelName = appointment ? appointment.constructor.modelName : null;
 
-    if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
+    if (!appointment) {
+      const cancelledDoc = await CancelledAppointment.findOne(apptFilter);
+      if (cancelledDoc) {
+        const patientLabel =
+          cancelledDoc.patientName ||
+          formatPatientFullName(cancelledDoc.designation, cancelledDoc.firstName, cancelledDoc.lastName, cancelledDoc.middleName) ||
+          'Patient';
+        await moveToTrash({
+          req,
+          organizationId: cancelledDoc.organizationId || organizationId,
+          category: 'Appointments',
+          itemType: 'Appointment',
+          title: cancelledDoc.purpose || cancelledDoc.doctorName || 'Cancelled Appointment',
+          subtitle: formatShortDate(cancelledDoc.appointmentDate || cancelledDoc.date, cancelledDoc.appointmentTime || cancelledDoc.time),
+          clientName: patientLabel,
+          location: 'Calendar',
+          modelName: 'CancelledAppointment',
+          doc: cancelledDoc,
+        });
+        await CancelledAppointment.findOneAndDelete(apptFilter);
+        return res.json({ message: 'Appointment deleted and moved to Trash' });
+      }
+      return res.status(404).json({ message: 'Appointment not found' });
+    }
+
+    const patientLabel =
+      appointment.patientName ||
+      formatPatientFullName(appointment.designation, appointment.firstName, appointment.lastName, appointment.middleName) ||
+      'Patient';
+    await moveToTrash({
+      req,
+      organizationId: appointment.organizationId || organizationId,
+      category: 'Appointments',
+      itemType: 'Appointment',
+      title: appointment.purpose || appointment.doctorName || 'Appointment',
+      subtitle: formatShortDate(appointment.appointmentDate || appointment.date, appointment.appointmentTime || appointment.time),
+      clientName: patientLabel,
+      location: 'Calendar',
+      modelName,
+      doc: appointment,
+    });
 
     const cancelledApp = new CancelledAppointment({
       ...appointment.toObject(),
@@ -2694,6 +3274,9 @@ export const deleteAppointmentV2 = async (req, res) => {
 
     await cancelledApp.save();
     await appointment.constructor.findOneAndDelete(apptFilter);
+    if (appointment.googleEventId) {
+      void deleteGoogleCalendarEvent(appointment.organizationId, appointment.googleEventId, appointment.googleCalendarId);
+    }
 
     const io = req.app.get("io");
     const orgIdStr = organizationId?._id?.toString() || organizationId?.toString();
@@ -2752,7 +3335,7 @@ export const updateVisitNotes = async (req, res) => {
 
     if (noteToSave && typeof noteToSave === 'string' && noteToSave.trim() !== '') {
       try {
-        await saveAppointmentClinicalNote({
+        await saveAppointmentPatientNote({
           organizationId,
           patientId: appointment.patientId,
           doctorId: appointment.doctorId,
@@ -2789,7 +3372,9 @@ export const bookWalkInAppointment = async (req, res) => {
     const { 
       designation,
       firstName,
+      middleName,
       lastName,
+      fullName,
       age,
       ageType,
       mobileNumber,
@@ -2800,6 +3385,7 @@ export const bookWalkInAppointment = async (req, res) => {
       patientId,
       isNewPatient = false,
       symptoms,
+      notes,
       administrativeNotes,
       billingStatus,
       paymentMode,
@@ -2822,7 +3408,7 @@ export const bookWalkInAppointment = async (req, res) => {
 
     const organizationId = req.tenantId;
 
-    if (!firstName) {
+    if (!firstName && !fullName) {
       return res.status(400).json({ message: 'Patient first name is required' });
     }
 
@@ -2832,40 +3418,47 @@ export const bookWalkInAppointment = async (req, res) => {
 
     if (candidateId && candidateId !== 'Loading...') {
       existingPatient = await Patient.findOne({ organizationId, patientId: candidateId });
-      if (isNewPatient && existingPatient && !candidateId.startsWith(getMonthlyPrefix())) {
-        return res.status(400).json({
-          message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
-        });
+      if (isNewPatient && existingPatient) {
+        if (!candidateId.startsWith(getMonthlyPrefix())) {
+          return res.status(400).json({
+            message: `Patient ID "${candidateId}" is already registered to ${existingPatient.fullName || existingPatient.firstName}. Please use a different Patient ID.`
+          });
+        }
+        existingPatient = null;
       }
     }
 
-    if (!existingPatient && mobileNumber && (!candidateId || candidateId === 'Loading...')) {
+    if (!existingPatient && !isNewPatient && mobileNumber && (!candidateId || candidateId === 'Loading...')) {
       existingPatient = await Patient.findOne({ organizationId, mobile: mobileNumber });
     }
 
     if (!existingPatient) {
-      let newPatientId = '';
-      if (candidateId && candidateId !== 'Loading...') {
-        const dup = await Patient.findOne({ organizationId, patientId: candidateId });
-        if (dup && candidateId.startsWith(getMonthlyPrefix())) {
-          newPatientId = await generatePatientId(organizationId || req.tenantId);
-        } else if (dup) {
-          return res.status(400).json({
-            message: `Patient ID "${candidateId}" is already registered to ${dup.fullName || dup.firstName}. Please use a different Patient ID.`
-          });
+      let newPatientId;
+      try {
+        newPatientId = await resolveUniqueNewPatientId(organizationId, candidateId);
+      } catch (idErr) {
+        if (idErr.statusCode === 400) {
+          return res.status(400).json({ message: idErr.message });
         }
-        newPatientId = candidateId;
-      } else {
-        newPatientId = await generatePatientId(organizationId);
+        throw idErr;
       }
 
-      const sanitizedNames = sanitizePatientNames(designation, firstName, lastName);
+      const bwaSource = (!firstName && fullName)
+        ? splitPatientFullName(fullName, designation)
+        : { designation, firstName, middleName: middleName || '', lastName };
+      const sanitizedNames = sanitizePatientNames(
+        bwaSource.designation,
+        bwaSource.firstName,
+        bwaSource.lastName,
+        bwaSource.middleName
+      );
 
       existingPatient = new Patient({
         organizationId,
         patientId: newPatientId,
         designation: sanitizedNames.designation || '',
         firstName: sanitizedNames.firstName || '',
+        middleName: sanitizedNames.middleName || '',
         lastName: sanitizedNames.lastName || '',
         fullName: sanitizedNames.fullName || 'Unknown Patient',
         mobile: mobileNumber || '',
@@ -2889,6 +3482,9 @@ export const bookWalkInAppointment = async (req, res) => {
       await existingPatient.save();
     } else {
       // Update patient info if provided
+      if (!existingPatient.mobile && mobileNumber && String(mobileNumber).trim()) {
+        existingPatient.mobile = String(mobileNumber).trim();
+      }
       if (age) existingPatient.age = age;
       if (ageType) existingPatient.ageType = ageType;
       if (gender) existingPatient.gender = gender ? (gender.charAt(0).toUpperCase() + gender.slice(1).toLowerCase()) : undefined;
@@ -2911,15 +3507,29 @@ export const bookWalkInAppointment = async (req, res) => {
     const visitDate = req.body.date || req.body.visitDate || req.body.appointmentDate;
     const visitTime = req.body.time || req.body.appointmentTime;
 
-    const today = new Date();
-    const istTime = new Date(today.getTime() + (5.5 * 60 * 60 * 1000));
-    const defaultDate = istTime.getFullYear() + '-' + String(istTime.getMonth() + 1).padStart(2, '0') + '-' + String(istTime.getDate()).padStart(2, '0');
-    const defaultTime = String(istTime.getHours()).padStart(2, '0') + ':' + String(istTime.getMinutes()).padStart(2, '0');
+    const { dateStr: defaultDate, timeStr: defaultTime } = getIstNowDateAndTime();
 
     const date = visitDate || defaultDate;
     const time = visitTime || defaultTime;
 
-    // 3. Generate ShortID
+    // 3. Look up doctor scoped to organization & guard explicit scheduled slot conflicts
+    const docObj = await resolveOrgDoctor(organizationId, doctorId, doctorName);
+    const resolvedDoctorId = docObj ? docObj._id.toString() : (doctorId ? doctorId.toString() : '');
+    if (visitDate && visitTime && resolvedDoctorId) {
+      const conflict = await hasDoctorSlotConflict({
+        organizationId,
+        date,
+        time,
+        docObj,
+        doctorId: resolvedDoctorId,
+        doctorName: doctorName || docObj?.name || '',
+      });
+      if (conflict) {
+        return res.status(400).json({ message: 'This time slot is already booked for this doctor' });
+      }
+    }
+
+    // 4. Generate ShortID
     const counter = await Counter.findOneAndUpdate(
       { name: 'global_appointment_short_id' },
       { $inc: { value: 1 } },
@@ -2927,23 +3537,16 @@ export const bookWalkInAppointment = async (req, res) => {
     );
     const shortId = (23440000 + counter.value).toString();
 
-    // 4. Create Confirmed/Pending Appointment (as Walk-in)
-    let docObj = null;
-    if (doctorId) {
-      if (mongoose.Types.ObjectId.isValid(doctorId)) {
-        docObj = await Doctor.findById(doctorId);
-      }
-      if (!docObj) {
-        docObj = await Doctor.findOne({ doctorId });
-      }
-    }
-    const amount = docObj?.fee || 500;
+    // Preserve explicit Rs. 0 fee and allow numeric fee override
+    const rawWalkInFee = req.body.amount;
+    const amount = (rawWalkInFee !== undefined && rawWalkInFee !== null && rawWalkInFee !== '' && Number.isFinite(Number(rawWalkInFee)) && Number(rawWalkInFee) >= 0)
+      ? Number(rawWalkInFee)
+      : (docObj?.fee !== undefined && docObj?.fee !== null && Number.isFinite(Number(docObj.fee)) && Number(docObj.fee) >= 0 ? Number(docObj.fee) : 500);
 
     const normalizedBillingStatus = (billingStatus || '').toLowerCase();
     const isPaid = normalizedBillingStatus === 'paid';
     const AppointmentModel = ConfirmedAppointment;
 
-    const resolvedDoctorId = docObj ? docObj._id.toString() : (doctorId ? doctorId.toString() : '');
     const resolvedDoctorName = doctorName || docObj?.name || '';
 
     const appointment = new AppointmentModel({
@@ -2966,23 +3569,25 @@ export const bookWalkInAppointment = async (req, res) => {
       symptoms: symptoms || '',
       notes: notes || administrativeNotes || '',
       visitType: 'WALK_IN',
-      status: 'confirmed',
+      status: req.body?.status || 'confirmed',
+      calendarStatusKey: req.body?.calendarStatusKey || '',
       amount: amount,
       paymentStatus: isPaid ? 'paid' : 'pending'
     });
 
     await appointment.save();
+    void syncAppointmentToGoogleCalendar(appointment);
 
     const walkInNoteToSync = notes || administrativeNotes;
     if (walkInNoteToSync && typeof walkInNoteToSync === 'string' && walkInNoteToSync.trim() !== '') {
-      await saveAppointmentClinicalNote({
+      await saveAppointmentPatientNote({
         organizationId,
         patientId: existingPatient?._id,
         doctorId: docObj ? docObj._id : (mongoose.Types.ObjectId.isValid(doctorId) ? doctorId : undefined),
         appointmentId: appointment._id,
-        patientName,
-        patientPhone: patientDetails?.phone || '',
-        doctorName: doctorName || (docObj ? docObj.name : ''),
+        patientName: appointment.patientName,
+        patientPhone: appointment.patientPhone || '',
+        doctorName: resolvedDoctorName,
         date: date || '',
         time: time || '',
         title: req.body.noteTitle || 'Appointment Note',
@@ -3014,15 +3619,15 @@ export const bookWalkInAppointment = async (req, res) => {
           doctorId: appointment.doctorId || '',
           doctorName: appointment.doctorName || '',
           amount: amount,
-          paidAmount: billingStatus === 'Paid' ? amount : 0,
-          dueAmount: billingStatus === 'Paid' ? 0 : amount,
+          paidAmount: isPaid ? amount : 0,
+          dueAmount: isPaid ? 0 : amount,
           appointmentId: appointment._id.toString(),
           appointmentDate: date,
           appointmentTime: time,
           items: [{ description: 'Consultation Fee', cost: amount, unitPrice: amount, subtotal: amount, qty: 1 }],
-          status: billingStatus === 'Paid' ? 'Paid' : 'Pending',
+          status: isPaid ? 'Paid' : 'Pending',
           notes: `Walk-in Visit on ${date}`,
-          paymentMethod: billingStatus === 'Paid' ? (paymentMode || 'Cash') : 'N/A'
+          paymentMethod: isPaid ? (paymentMode || 'Cash') : 'N/A'
         });
         await newBill.save();
       } catch (billingError) {
@@ -3050,7 +3655,7 @@ export const bookWalkInAppointment = async (req, res) => {
             appointment.patientName || 'Patient',
             appointment.doctorName || 'Doctor',
             clinicName,
-            date ? (new Date(date).toLocaleDateString('en-US') === 'Invalid Date' ? date : new Date(date).toLocaleDateString('en-US')) : 'Not Specified',
+            formatDateDDMMYYYY(date, 'Not Specified'),
             time || 'Not Specified'
           ],
           [],

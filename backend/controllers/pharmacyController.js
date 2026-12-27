@@ -1,14 +1,87 @@
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import * as XLSX from 'xlsx';
 import Pharmacy from '../models/Pharmacy.js';
 import Product from '../models/Product.js';
 import Inventory from '../models/Inventory.js';
 import Order from '../models/Order.js';
 import User from '../models/User.js';
+import Session from '../models/Session.js';
 import PrescriptionOrder from '../models/PrescriptionOrder.js';
 import InventoryLog from '../models/InventoryLog.js';
 import { generateOrderId } from '../utils/idGenerator.js';
+import { uploadToS3 } from '../utils/uploadToS3.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
+import {
+  escapeRegex,
+  isSafePublicUrl,
+  safeTimingCompare,
+  validateSafeImageOrPdfBuffer,
+} from '../utils/securityHelpers.js';
+
+const hashPrescriptionToken = (token) =>
+  crypto.createHmac('sha256', getJwtSecret()).update(`rx-order:${String(token)}`).digest('hex');
+
+const resolveOptionalUser = async (req) => {
+  if (req.user?._id || req.user?.id) return req.user;
+  const authHeader = req.headers?.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const rawToken = authHeader.split(' ')[1];
+  if (!rawToken || rawToken === 'null' || rawToken === 'undefined') return null;
+  try {
+    const decoded = jwt.verify(rawToken, getJwtSecret());
+    if (!decoded?.id) return null;
+    const [user, activeSession] = await Promise.all([
+      User.findById(decoded.id).select('_id role mobile name').lean(),
+      Session.exists({ token: rawToken, userId: decoded.id, isRevoked: false }),
+    ]);
+    if (!user || !activeSession) return null;
+    return user;
+  } catch {
+    return null;
+  }
+};
+
+const serializePrescriptionOrder = (orderDoc) => {
+  if (!orderDoc) return orderDoc;
+  const obj = typeof orderDoc.toObject === 'function' ? orderDoc.toObject() : { ...orderDoc };
+  delete obj.trackingTokenHash;
+  return obj;
+};
+
+const authorizePrescriptionAccess = async (order, req, { allowPharmacy = false } = {}) => {
+  const rawTrackingToken =
+    req.headers?.['x-prescription-token'] ||
+    req.query?.token ||
+    req.body?.trackingToken ||
+    '';
+
+  if (order.trackingTokenHash && rawTrackingToken) {
+    const expectedHash = hashPrescriptionToken(String(rawTrackingToken).trim());
+    if (safeTimingCompare(order.trackingTokenHash, expectedHash)) {
+      return { allowed: true };
+    }
+  }
+
+  const optionalUser = await resolveOptionalUser(req);
+  if (optionalUser) {
+    const role = String(optionalUser.role || '').toLowerCase();
+    if (role === 'superadmin') return { allowed: true };
+    if (order.patientId && String(order.patientId) === String(optionalUser._id)) {
+      return { allowed: true };
+    }
+    if (allowPharmacy && role === 'pharmacy') {
+      const pharmacy = await Pharmacy.findOne({ ownerId: optionalUser._id }).select('_id').lean();
+      if (pharmacy && (order.status === 'broadcast' || String(order.pharmacyId) === String(pharmacy._id))) {
+        return { allowed: true };
+      }
+    }
+    return { allowed: false, status: 403, message: 'Not authorized to access this prescription order' };
+  }
+
+  return { allowed: false, status: 401, message: 'Prescription tracking token or authentication required' };
+};
 
 // Helper to get pharmacy by owner user ID
 const getPharmacyByOwner = async (ownerId) => {
@@ -166,11 +239,25 @@ export const updateInventory = async (req, res) => {
     const pharmacy = await getPharmacyByOwner(req.user.id);
     const { productId, stockLevel, reorderLevel, locationInStore } = req.body;
 
+    if (!productId || !mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ message: 'Valid productId is required' });
+    }
+    const parsedStock = Number(stockLevel);
+    const parsedReorder = reorderLevel !== undefined ? Number(reorderLevel) : undefined;
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+      return res.status(400).json({ message: 'stockLevel must be a non-negative number' });
+    }
+    if (parsedReorder !== undefined && (!Number.isFinite(parsedReorder) || parsedReorder < 0)) {
+      return res.status(400).json({ message: 'reorderLevel must be a non-negative number' });
+    }
+
+    const updateSet = { stockLevel: parsedStock, lastUpdated: Date.now() };
+    if (parsedReorder !== undefined) updateSet.reorderLevel = parsedReorder;
+    if (locationInStore !== undefined) updateSet.locationInStore = String(locationInStore).trim();
+
     const inventory = await Inventory.findOneAndUpdate(
       { pharmacyId: pharmacy._id, productId },
-      { 
-        $set: { stockLevel, reorderLevel, locationInStore, lastUpdated: Date.now() } 
-      },
+      { $set: updateSet },
       { new: true, upsert: true }
     );
 
@@ -243,20 +330,30 @@ export const updateOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    const pharmacy = await getPharmacyByOwner(req.user.id);
 
-    const updateData = { status };
+    const allowedStatuses = ['pending', 'confirmed', 'preparing', 'ready', 'dispatched', 'completed', 'cancelled'];
+    if (!allowedStatuses.includes(String(status || '').toLowerCase())) {
+      return res.status(400).json({ message: 'Invalid order status' });
+    }
+
+    const updateData = { status: String(status).toLowerCase() };
 
     // Auto-mark as paid when order is completed
-    if (status === 'completed') {
+    if (updateData.status === 'completed') {
       updateData.paymentStatus = 'paid';
     }
 
-    const order = await Order.findByIdAndUpdate(id, updateData, { new: true });
+    const order = await Order.findOneAndUpdate(
+      { _id: id, pharmacyId: pharmacy._id },
+      updateData,
+      { new: true }
+    );
     if (!order) {
-      return res.status(404).json({ message: 'Order not found' });
+      return res.status(404).json({ message: 'Order not found for your pharmacy' });
     }
 
-    res.json({ message: `Order status updated to ${status}`, order });
+    res.json({ message: `Order status updated to ${updateData.status}`, order });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -270,9 +367,20 @@ export const updateOrderStatus = async (req, res) => {
 export const createProduct = async (req, res) => {
   try {
     const { name, description, category, price, manufacturer, sku } = req.body;
+    const orgId = req.tenantId || req.user?.organizationId;
+    const numericPrice = Number(price);
+    if (!name || !category || !Number.isFinite(numericPrice) || numericPrice < 0) {
+      return res.status(400).json({ message: 'Product name, category, and non-negative price are required' });
+    }
     
     const product = await Product.create({
-      name, description, category, price, manufacturer, sku
+      ...(orgId ? { organizationId: orgId } : {}),
+      name: String(name).trim(),
+      description,
+      category: String(category).trim(),
+      price: numericPrice,
+      manufacturer,
+      sku
     });
 
     res.status(201).json({ message: 'Product created successfully', product });
@@ -478,7 +586,7 @@ export const searchMedicines = async (req, res) => {
 
     // Find products matching the query
     const products = await Product.find({
-      name: { $regex: q, $options: 'i' }
+      name: { $regex: escapeRegex(String(q || '').trim()), $options: 'i' }
     }).limit(20);
 
     // Filter products that are actually in stock in at least one active pharmacy
@@ -571,26 +679,42 @@ export const autoAssignOrder = async (req, res) => {
 export const broadcastPrescription = async (req, res) => {
   try {
     const { prescriptionUrl, pinCode, mobileNumber, deliveryMethod, deliveryAddress, notes, location } = req.body;
-    
-    // Support guest checkout by using mobileNumber if no user is authenticated
-    const patientId = req.user ? (req.user._id || req.user.id) : `guest_${mobileNumber}`;
+    const optionalUser = await resolveOptionalUser(req);
+
+    const cleanedMobile = String(mobileNumber || optionalUser?.mobile || '').replace(/\D/g, '').slice(-10);
+    if (!optionalUser && !/^\d{10}$/.test(cleanedMobile)) {
+      return res.status(400).json({ message: 'Valid 10-digit mobile number is required for guest checkout' });
+    }
 
     if (!prescriptionUrl || !pinCode) {
       return res.status(400).json({ message: 'Prescription image and PIN code are required' });
     }
 
+    const rawUrl = String(prescriptionUrl).trim();
+    const isSafePrescriptionUrl =
+      isSafePublicUrl(rawUrl) || /^(\/uploads\/|s3:\/\/)/i.test(rawUrl);
+    if (!isSafePrescriptionUrl) {
+      return res.status(400).json({ message: 'Invalid prescription file URL' });
+    }
+
+    // Associate with authenticated user when available, otherwise guest mobile identifier
+    const patientId = optionalUser ? optionalUser._id : `guest_${cleanedMobile}`;
+    const trackingToken = crypto.randomBytes(24).toString('hex');
+    const trackingTokenHash = hashPrescriptionToken(trackingToken);
+
     const expiryAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes from now
 
     const orderData = {
       patientId,
-      prescriptionUrl,
-      pinCode,
-      mobileNumber,
-      deliveryMethod: deliveryMethod || 'pickup',
+      prescriptionUrl: rawUrl,
+      pinCode: String(pinCode).trim(),
+      mobileNumber: cleanedMobile || String(mobileNumber || '').trim(),
+      deliveryMethod: ['home', 'office', 'pickup'].includes(deliveryMethod) ? deliveryMethod : 'pickup',
       deliveryAddress,
       notes,
       status: 'broadcast',
-      expiryAt
+      expiryAt,
+      trackingTokenHash,
     };
 
     if (location && (location.lat || location.lng)) {
@@ -602,7 +726,8 @@ export const broadcastPrescription = async (req, res) => {
     res.status(201).json({
       success: true,
       message: 'Prescription broadcasted successfully. Nearby pharmacies have 15 minutes to quote.',
-      order: newBroadcast
+      trackingToken,
+      order: serializePrescriptionOrder(newBroadcast)
     });
   } catch (error) {
     console.error('BROADCAST ERROR:', error);
@@ -809,12 +934,21 @@ export const submitQuote = async (req, res) => {
 export const getQuotesForUser = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid prescription order ID' });
+    }
     const broadcast = await PrescriptionOrder.findById(id)
+      .select('+trackingTokenHash')
       .populate('quotes.pharmacyId', 'name address phone logo');
 
     if (!broadcast) return res.status(404).json({ message: 'Broadcast not found' });
 
-    res.json(broadcast);
+    const auth = await authorizePrescriptionAccess(broadcast, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
+
+    res.json(serializePrescriptionOrder(broadcast));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -823,15 +957,27 @@ export const getQuotesForUser = async (req, res) => {
 /**
  * @desc    Select a quote and confirm order
  * @route   POST /api/pharmacy/prescriptions/:id/select-quote
- * @access  Private (Patient)
+ * @access  Private (Patient / Guest with trackingToken)
  */
 export const selectQuote = async (req, res) => {
   try {
     const { id } = req.params;
     const { quoteId } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid prescription order ID' });
+    }
 
-    const broadcast = await PrescriptionOrder.findById(id);
+    const broadcast = await PrescriptionOrder.findById(id).select('+trackingTokenHash');
     if (!broadcast) return res.status(404).json({ message: 'Broadcast not found' });
+
+    const auth = await authorizePrescriptionAccess(broadcast, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
+
+    if (!['broadcast', 'quoted'].includes(broadcast.status)) {
+      return res.status(400).json({ message: 'A quote has already been selected or this request is closed' });
+    }
 
     // Manual patient data resolution for mixed IDs
     let patientDetails = { fullName: "Patient", mobile: "No contact", id: broadcast.patientId };
@@ -1018,7 +1164,11 @@ export const updatePharmacyProfile = async (req, res) => {
 export const getPrescriptionOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid prescription order ID' });
+    }
     const order = await PrescriptionOrder.findById(id)
+      .select('+trackingTokenHash')
       .populate('pharmacyId', 'name address phone')
       .populate('quotedItems.productId', 'name price');
 
@@ -1026,7 +1176,12 @@ export const getPrescriptionOrderStatus = async (req, res) => {
       return res.status(404).json({ message: 'Order not found' });
     }
 
-    res.json(order);
+    const auth = await authorizePrescriptionAccess(order, req, { allowPharmacy: true });
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
+
+    res.json(serializePrescriptionOrder(order));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1041,10 +1196,16 @@ export const updatePrescriptionOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
-    
-    const order = await PrescriptionOrder.findById(id);
+    const pharmacy = await getPharmacyByOwner(req.user.id);
+
+    const ALLOWED_STATUSES = ['pending', 'accepted', 'quoted', 'paid', 'preparing', 'ready', 'dispatched', 'completed', 'cancelled'];
+    if (!ALLOWED_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Invalid order status' });
+    }
+
+    const order = await PrescriptionOrder.findOne({ _id: id, pharmacyId: pharmacy._id });
     if (!order) {
-      return res.status(404).json({ message: 'Order not found' });
+      return res.status(404).json({ message: 'Order not found for your pharmacy' });
     }
 
     order.status = status;
@@ -1074,10 +1235,25 @@ export const updatePrescriptionOrderStatus = async (req, res) => {
 export const cancelPrescriptionOrder = async (req, res) => {
   try {
     const { id } = req.params;
-    const order = await PrescriptionOrder.findById(id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid prescription order ID' });
+    }
+    const order = await PrescriptionOrder.findById(id).select('+trackingTokenHash');
 
     if (!order) {
       return res.status(404).json({ success: false, message: 'Prescription request not found' });
+    }
+
+    const auth = await authorizePrescriptionAccess(order, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ success: false, message: auth.message });
+    }
+
+    if (!['broadcast', 'accepted', 'quoted'].includes(order.status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Packed or completed prescription requests cannot be cancelled online',
+      });
     }
 
     // Update status to cancelled
@@ -1100,61 +1276,67 @@ export const dispenseMedicine = async (req, res) => {
   try {
     const { productId, quantity, orderId } = req.body;
     const pharmacy = await getPharmacyByOwner(req.user.id);
-    
-    if (!productId || !quantity) {
-      return res.status(400).json({ success: false, message: 'Product and quantity are required' });
+    const qty = Number(quantity);
+
+    if (!productId || !mongoose.Types.ObjectId.isValid(productId) || !Number.isFinite(qty) || qty <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid productId and positive quantity are required' });
     }
 
-    const inventory = await Inventory.findOne({ 
-      pharmacyId: pharmacy._id, 
-      productId 
-    }).populate('productId', 'name');
+    // Atomic conditional decrement to prevent concurrent overselling / negative stock
+    const updatedInventory = await Inventory.findOneAndUpdate(
+      {
+        pharmacyId: pharmacy._id,
+        productId,
+        stockLevel: { $gte: qty },
+      },
+      {
+        $inc: { stockLevel: -qty },
+        $set: { lastUpdated: new Date() },
+      },
+      { new: true }
+    ).populate('productId', 'name');
 
-    if (!inventory) {
-      return res.status(404).json({ success: false, message: 'Medicine not found in your inventory' });
-    }
-
-    if (inventory.stockLevel < quantity) {
-      return res.status(400).json({ 
-        success: false, 
-        message: `Insufficient stock. Current: ${inventory.stockLevel}, Requested: ${quantity}` 
+    if (!updatedInventory) {
+      const existing = await Inventory.findOne({ pharmacyId: pharmacy._id, productId }).lean();
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Medicine not found in your inventory' });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient stock. Current: ${existing.stockLevel}, Requested: ${qty}`,
       });
     }
 
-    // Atomic subtraction
-    const originalStock = inventory.stockLevel;
-    inventory.stockLevel -= Number(quantity);
-    await inventory.save();
+    const newStock = updatedInventory.stockLevel;
+    const originalStock = newStock + qty;
 
-    // Find Patient Name for logging
+    // Find Patient Name for logging & scope PrescriptionOrder update strictly to this pharmacy
     let patientName = 'Unknown';
     let patientId = null;
-    if (orderId) {
-      const order = await PrescriptionOrder.findById(orderId);
+    if (orderId && mongoose.Types.ObjectId.isValid(orderId)) {
+      const order = await PrescriptionOrder.findOne({ _id: orderId, pharmacyId: pharmacy._id });
       if (order) {
         patientId = order.patientId;
-        // Simple patient name resolution
         if (typeof patientId === 'string' && patientId.startsWith('guest_')) {
-            patientName = 'Guest Patient';
-        } else {
-            const user = await User.findById(patientId, 'name');
-            if (user) patientName = user.name;
+          patientName = 'Guest Patient';
+        } else if (mongoose.Types.ObjectId.isValid(patientId)) {
+          const user = await User.findById(patientId, 'name');
+          if (user) patientName = user.name;
         }
-        await PrescriptionOrder.findByIdAndUpdate(orderId, { status: 'ready' });
+        await PrescriptionOrder.findOneAndUpdate({ _id: orderId, pharmacyId: pharmacy._id }, { status: 'ready' });
       }
     }
 
-    // Create Inventory Log
     await InventoryLog.create({
       pharmacyId: pharmacy._id,
       productId,
       orderId: orderId || null,
       patientId,
       patientName,
-      quantity: -Number(quantity),
+      quantity: -qty,
       type: 'dispense',
       previousStock: originalStock,
-      newStock: inventory.stockLevel,
+      newStock,
       notes: orderId ? `Dispensed for Order ${orderId}` : 'Manual Dispense'
     });
 
@@ -1162,10 +1344,10 @@ export const dispenseMedicine = async (req, res) => {
       success: true,
       message: 'Medicine dispensed and stock updated',
       data: {
-        productName: inventory.productId.name,
+        productName: updatedInventory.productId?.name || 'Medicine',
         previousStock: originalStock,
-        dispensedQuantity: quantity,
-        remainingStock: inventory.stockLevel,
+        dispensedQuantity: qty,
+        remainingStock: newStock,
         patientName
       }
     });
@@ -1197,47 +1379,40 @@ export const getInventoryLogs = async (req, res) => {
 };
 
 /**
- * @desc    Guest login / register with mobile number only (no password)
- * @route   POST /api/pharmacy/guest-login
- * @access  Public
+ * @desc    Public medicine prescription image/PDF upload for online orders
+ * @route   POST /api/pharmacy/prescriptions/upload
+ * @access  Public (rate-limited, magic-byte validated)
  */
-export const guestMobileLogin = async (req, res) => {
+export const uploadPublicPrescription = async (req, res) => {
   try {
-    const { mobile } = req.body;
-    if (!mobile) return res.status(400).json({ message: 'Mobile number is required' });
-
-    let normalizedMobile = String(mobile).replace(/\D/g, '');
-    if (normalizedMobile.length > 10) normalizedMobile = normalizedMobile.slice(-10);
-    if (normalizedMobile.length !== 10) {
-      return res.status(400).json({ message: 'Please enter a valid 10-digit mobile number' });
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ success: false, message: 'No prescription file uploaded' });
     }
 
-    let user = await User.findOne({ mobile: normalizedMobile, role: 'patient' });
-
-    if (!user) {
-      user = new User({
-        name: `Patient ${normalizedMobile.slice(-4)}`,
-        mobile: normalizedMobile,
-        password: `guest_${normalizedMobile}`,
-        role: 'patient',
-      });
-      await user.save();
+    if (req.file.size > 10 * 1024 * 1024) {
+      return res.status(400).json({ success: false, message: 'Prescription file must be 10MB or less' });
     }
 
-    const token = jwt.sign(
-      { id: user._id, role: user.role, mobile: user.mobile },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '7d' }
-    );
+    const validation = validateSafeImageOrPdfBuffer(req.file.buffer, req.file.mimetype);
+    if (!validation.valid) {
+      return res.status(400).json({ success: false, message: validation.reason || 'Invalid prescription file format' });
+    }
 
-    res.json({
+    const result = await uploadToS3({
+      file: req.file,
+      folderType: 'public-prescriptions',
+      organizationId: 'public-pharmacy',
+    });
+
+    return res.json({
       success: true,
-      token,
-      user: { id: user._id, name: user.name, mobile: user.mobile, role: user.role }
+      message: 'Prescription uploaded successfully',
+      imageUrl: result.signedUrl || result.fileUrl,
+      key: result.s3Key,
     });
   } catch (error) {
-    console.error('[GuestMobileLogin] Error:', error);
-    res.status(500).json({ message: 'Login failed. Please try again.' });
+    console.error('[PublicPrescriptionUpload] Error:', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to upload prescription' });
   }
 };
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   LayoutDashboard, 
   Building2, 
@@ -15,16 +15,39 @@ import {
   Activity,
   Stethoscope,
   MessageSquare,
-  Users
+  Users,
+  BookOpen
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { contactApi } from '../../services/api';
 
 const SuperAdminSidebar = ({ isSidebarOpen, toggleSidebar }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { logout } = useAuth();
+  const [newSupportCount, setNewSupportCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const loadSummary = async () => {
+      try {
+        const res = await contactApi.getSummary();
+        if (active) setNewSupportCount(Number(res?.totalNew || 0));
+      } catch {
+        // ignore badge fetch errors
+      }
+    };
+    loadSummary();
+    const timer = setInterval(loadSummary, 30000);
+    window.addEventListener('superadmin-support-updated', loadSummary);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('superadmin-support-updated', loadSummary);
+    };
+  }, [location.pathname]);
 
   const menuItems = [
     { 
@@ -77,9 +100,10 @@ const SuperAdminSidebar = ({ isSidebarOpen, toggleSidebar }) => {
     },
     { 
       path: '/superadmin/messages', 
-      name: 'Messages', 
+      name: 'Support & Messages', 
       icon: MessageSquare,
-      color: 'text-amber-500'
+      color: 'text-amber-500',
+      badge: newSupportCount
     },
     { 
       path: '/superadmin/community-users', 
@@ -88,7 +112,13 @@ const SuperAdminSidebar = ({ isSidebarOpen, toggleSidebar }) => {
       color: 'text-teal-500'
     },
     { 
-      path: '/superadmin/settings', 
+      path: '/superadmin/blogs', 
+      name: 'Blogs & Stories', 
+      icon: BookOpen,
+      color: 'text-violet-500'
+    },
+    { 
+      path: '/superadmin/settings',  
       name: 'Settings', 
       icon: Settings,
       color: 'text-gray-500'
@@ -163,14 +193,21 @@ const SuperAdminSidebar = ({ isSidebarOpen, toggleSidebar }) => {
                       : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <item.icon className={`w-5 h-5 transition-colors ${isActive ? item.color : 'text-gray-400 group-hover:text-gray-600'}`} />
-                    <span className="font-semibold text-sm">{item.name}</span>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <item.icon className={`w-5 h-5 shrink-0 transition-colors ${isActive ? item.color : 'text-gray-400 group-hover:text-gray-600'}`} />
+                    <span className="font-semibold text-sm truncate">{item.name}</span>
                   </div>
-                  {isActive && (
-                    <motion.div layoutId="activeInd" className="w-1.5 h-1.5 rounded-full bg-indigo-600" />
-                  )}
-                  {!isActive && <ChevronRight className="w-4 h-4 text-gray-300 opacity-0 group-hover:opacity-100 transition-opacity" />}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.badge > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black leading-none">
+                        {item.badge}
+                      </span>
+                    )}
+                    {isActive && (
+                      <motion.div layoutId="activeInd" className="w-1.5 h-1.5 rounded-full bg-indigo-600" />
+                    )}
+                    {!isActive && <ChevronRight className="w-4 h-4 text-gray-300 opacity-0 group-hover:opacity-100 transition-opacity" />}
+                  </div>
                 </button>
               );
             })}

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft, Calendar, MapPin, ChevronDown, Phone, Mail, Award, Clock, User, Stethoscope } from 'lucide-react';
 import AppointmentSelector from './AppointmentSelector';
+import DateInput from '../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 const convertTo24Hour = (time12h) => {
   const [time, modifier] = time12h.split(' ');
@@ -15,8 +17,6 @@ const convertTo24Hour = (time12h) => {
 };
 
 const UserDetailsPage = ({ user, doctor, onGoBack, onContinue }) => {
-  if (!doctor) return <div>Loading...</div>;
-
   const doctorName = doctor?.name;
   const hospitalName = doctor?.hospital;
   const hospitalAddress = doctor?.hospitalAddress || 'Location unavailable';
@@ -31,7 +31,7 @@ const UserDetailsPage = ({ user, doctor, onGoBack, onContinue }) => {
   });
   const [agreeToTerms, setAgreeToTerms] = useState(false);
   const [errors, setErrors] = useState({});
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(getLocalTodayYMD());
   const [selectedSlot, setSelectedSlot] = useState('');
 
   useEffect(() => {
@@ -45,6 +45,8 @@ const UserDetailsPage = ({ user, doctor, onGoBack, onContinue }) => {
       }));
     }
   }, [user]);
+
+  if (!doctor) return <div>Loading...</div>;
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -91,9 +93,9 @@ const UserDetailsPage = ({ user, doctor, onGoBack, onContinue }) => {
   const formatDate = (dateString) => {
     if (!dateString) return '';
     const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'short',
+    return date.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: '2-digit',
       year: 'numeric'
     });
   };
@@ -229,8 +231,7 @@ const UserDetailsPage = ({ user, doctor, onGoBack, onContinue }) => {
                   <div>
                     <label className="block text-sm font-medium text-gray-600 mb-2">Date of Birth</label>
                     <div className="relative">
-                      <input
-                        type="date"
+                      <DateInput
                         name="dob"
                         value={formData.dob}
                         onChange={handleInputChange}

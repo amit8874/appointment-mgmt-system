@@ -365,7 +365,7 @@ const Doctors = () => {
                     <DetailBlock label="Email Address" value={doctor.email} icon={Mail} />
                     <DetailBlock label="Mobile Phone" value={doctor.phone} icon={Phone} />
                     <DetailBlock label="Gender" value={doctor.gender} />
-                    <DetailBlock label="Date of Birth" value={doctor.dob ? new Date(doctor.dob).toLocaleDateString() : 'N/A'} icon={Calendar} />
+                    <DetailBlock label="Date of Birth" value={doctor.dob ? new Date(doctor.dob).toLocaleDateString('en-GB') : 'N/A'} icon={Calendar} />
                     <div className="col-span-2">
                       <DetailBlock label="Clinic / Practice Name" value={doctor.clinicName || doctor.serviceLocation?.practiceName || doctor.organizationId?.name || 'N/A'} icon={Building2} />
                     </div>

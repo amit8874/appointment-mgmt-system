@@ -1,9 +1,10 @@
+import "./config/loadEnv.js";
 import express from "express";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import cors from "cors";
-import dotenv from "dotenv";
 import multer from "multer";
+import jwt from "jsonwebtoken";
 import { uploadToS3 } from "./utils/uploadToS3.js";
 import path from "path";
 import fs from "fs";
@@ -13,6 +14,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 import connectDB from "./config/db.js";
+import User from "./models/User.js";
+import Session from "./models/Session.js";
+import Organization from "./models/Organization.js";
+import Patient from "./models/PaitentEditProfile.js";
+import Pharmacy from "./models/Pharmacy.js";
+import { authenticateToken, requireSuperAdmin } from "./middleware/auth.js";
+import { getJwtSecret } from "./utils/jwtConfig.js";
+import {
+  securityHeaders,
+  sanitizeMongoOperators,
+  validateSafeImageOrPdfBuffer,
+  isExactLocalhostOrigin,
+} from "./utils/securityHelpers.js";
 import userRoutes from "./routes/userRoutes.js";
 import patientRoutes from "./routes/patientRoutes.js";
 import appointmentRoutes from "./routes/appointmentRoutes.js";
@@ -38,6 +52,7 @@ import messageRoutes from "./routes/messageRoutes.js";
 import whatsappRoutes from "./routes/whatsappRoutes.js";
 import webhookRoutes from "./routes/webhook.js";
 import contactRoutes from "./routes/contactRoutes.js";
+import blogRoutes from "./routes/blogRoutes.js";
 import whatsappCreditRoutes from "./routes/whatsappCredits.js";
 import medicineRoutes from "./routes/medicineRoutes.js";
 import emailRoutes from "./routes/emailRoutes.js";
@@ -52,6 +67,7 @@ import patientProgressImageRoutes from "./routes/patientProgressImageRoutes.js";
 import patientProgressComparisonRoutes from "./routes/patientProgressComparisonRoutes.js";
 import translationRoutes from "./routes/translationRoutes.js";
 import clinicalNoteRoutes from "./routes/clinicalNoteRoutes.js";
+import patientNoteRoutes from "./routes/patientNoteRoutes.js";
 import progressNoteRoutes from "./routes/progressNoteRoutes.js";
 import prescriptionContentTemplateRoutes from "./routes/prescriptionContentTemplateRoutes.js";
 import { seedGlobalComplaints } from "./controllers/complaintController.js";
@@ -71,37 +87,33 @@ import { clinicActivityMiddleware } from "./utils/clinicActivityNotifier.js";
 import seoRoutes, { injectSeoMeta } from "./routes/seoRoutes.js";
 import communityRoutes from "./routes/communityRoutes.js";
 import oviaanAiRoutes from "./routes/oviaanAiRoutes.js";
+import googleCalendarRoutes from "./routes/googleCalendarRoutes.js";
+import calendarTaskRoutes from "./routes/calendarTaskRoutes.js";
+import trashRoutes from "./routes/trashRoutes.js";
 
-// Load environment variables based on NODE_ENV (restarted)
 const nodeEnv = (process.env.NODE_ENV || 'development').toLowerCase();
-if (nodeEnv === 'production') {
-  dotenv.config({ path: '.env.production' });
-  console.log('Loading production environment variables');
-} else {
-  dotenv.config();
-}
+
+// Fail fast if JWT secret is missing or insecure
+getJwtSecret();
 
 // Configure CORS allowed origins with automatic mobile app support
 const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim())
+  ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(o => o && o !== '*')
   : ['http://localhost:5173', 'http://localhost:3000', 'http://localhost:5000', 'https://oviaan.com', 'https://www.oviaan.com'];
 
 const isAllowedOrigin = (origin) => {
   if (!origin) return true; // Native apps, curl, server-to-server
-  if (allowedOrigins.includes('*') || allowedOrigins.indexOf(origin) !== -1) return true;
-  // Always permit mobile apps (Capacitor/Cordova) and local development
-  if (
-    origin.startsWith('capacitor://') ||
-    origin.startsWith('http://localhost') ||
-    origin.startsWith('https://localhost') ||
-    origin.startsWith('ionic://')
-  ) {
+  if (allowedOrigins.includes(origin)) return true;
+  if (isExactLocalhostOrigin(origin)) return true;
+  if (origin === 'capacitor://localhost' || origin === 'ionic://localhost') {
     return true;
   }
   return false;
 };
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: {
@@ -115,8 +127,8 @@ const io = new Server(httpServer, {
     methods: ["GET", "POST"],
     credentials: true
   },
-  transports: ["websocket", "polling"], // Allow both but prefer websocket
-  allowEIO3: true // Backward compatibility if needed
+  transports: ["websocket", "polling"],
+  allowEIO3: true
 });
 
 
@@ -124,29 +136,110 @@ const io = new Server(httpServer, {
 app.set("io", io);
 registerOviaanVoiceSocket(io);
 
+io.use(async (socket, next) => {
+  try {
+    const rawToken =
+      socket.handshake.auth?.token ||
+      socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '');
+
+    if (!rawToken) {
+      return next(new Error('Authentication required'));
+    }
+
+    const decoded = jwt.verify(rawToken, getJwtSecret());
+    const user = await User.findById(decoded.id).select('_id role organizationId mobile email name').lean();
+    if (!user) {
+      return next(new Error('User not found'));
+    }
+
+    const session = await Session.findOne({ token: rawToken, userId: user._id, isRevoked: false }).lean();
+    if (!session) {
+      return next(new Error('Session expired or revoked'));
+    }
+
+    socket.data.user = user;
+    socket.data.decodedOrgId = decoded.organizationId || null;
+    next();
+  } catch (err) {
+    next(new Error('Invalid authentication token'));
+  }
+});
+
+const canAccessSocketRoom = async (user, decodedOrgId, requestedRoom) => {
+  if (!user || !requestedRoom) return false;
+  const roomStr = String(requestedRoom).trim();
+  if (!roomStr) return false;
+
+  if (user.role === 'superadmin') return true;
+
+  if (roomStr.startsWith('patient_')) {
+    const targetPatientId = roomStr.slice('patient_'.length);
+    if (String(user._id) === targetPatientId) return true;
+    const ownedPatient = await Patient.exists({
+      _id: targetPatientId,
+      $or: [
+        { userId: user._id },
+        ...(user.mobile ? [{ mobile: user.mobile }] : []),
+      ],
+    });
+    return Boolean(ownedPatient);
+  }
+
+  const userOrgId = user.organizationId ? String(user.organizationId) : null;
+  const activeOrgId = decodedOrgId ? String(decodedOrgId) : userOrgId;
+  if (activeOrgId && roomStr === activeOrgId) return true;
+  if (userOrgId && roomStr === userOrgId) return true;
+
+  if (['orgadmin', 'admin', 'doctor', 'receptionist'].includes(String(user.role || '').toLowerCase())) {
+    const targetOrg = await Organization.findById(roomStr).select('ownerId').lean();
+    if (!targetOrg) return false;
+    if (String(targetOrg.ownerId) === String(user._id)) return true;
+    if (userOrgId) {
+      const userOrg = await Organization.findById(userOrgId).select('ownerId').lean();
+      if (userOrg?.ownerId && targetOrg.ownerId && String(userOrg.ownerId) === String(targetOrg.ownerId)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
 io.on("connection", (socket) => {
-  console.log("A user connected:", socket.id);
-  
-  socket.on("join-tenant", (tenantId) => {
-    if (tenantId) {
-      const roomName = tenantId.toString();
-      socket.join(roomName);
-      console.log(`Socket [${socket.id}] joined clinic room: [${roomName}]`);
+  socket.on("join-tenant", async (tenantId) => {
+    try {
+      const allowed = await canAccessSocketRoom(socket.data.user, socket.data.decodedOrgId, tenantId);
+      if (allowed) {
+        socket.join(String(tenantId).trim());
+      } else {
+        socket.emit("socket-error", { message: "Unauthorized room subscription" });
+      }
+    } catch {
+      socket.emit("socket-error", { message: "Room authorization failed" });
     }
   });
 
-  socket.on("join-pharmacy", (pharmacyId) => {
-    if (pharmacyId) {
-      const roomName = `pharmacy_${pharmacyId}`;
-      socket.join(roomName);
-      console.log(`Socket [${socket.id}] joined pharmacy room: [${roomName}]`);
+  socket.on("join-pharmacy", async (pharmacyId) => {
+    try {
+      const user = socket.data.user;
+      if (!user || !pharmacyId) return;
+      const targetId = String(pharmacyId).trim();
+      const ownsPharmacy =
+        user.role === 'superadmin' ||
+        (user.role === 'pharmacy' &&
+          (String(user._id) === targetId ||
+            Boolean(await Pharmacy.exists({ _id: targetId, ownerId: user._id }))));
+      if (ownsPharmacy) {
+        socket.join(`pharmacy_${targetId}`);
+      } else {
+        socket.emit("socket-error", { message: "Unauthorized pharmacy room" });
+      }
+    } catch {
+      socket.emit("socket-error", { message: "Pharmacy authorization failed" });
     }
   });
 
-
-  socket.on("disconnect", () => {
-    console.log("User disconnected:", socket.id);
-  });
+  socket.on("disconnect", () => {});
 });
 
 /* --------------------------------------------------
@@ -157,19 +250,15 @@ S3 Configuration is handled in services/s3Service.js
 Connect Database
 -------------------------------------------------- */
 
-connectDB().then(() => {
-  seedGlobalComplaints();
-  seedClinicMedicinesAndProducts();
-  import("./utils/idGenerator.js").then(m => m.migrateAllOrganizationsToMonthlyFormat()).catch(err => {
-    console.error("Initial patient ID migration error:", err.message);
-  });
-});
+// Startup DB connection, one-time seeding, crons, and HTTP listener are orchestrated in startServer()
 
 
 
 /* --------------------------------------------------
 Global Middleware
 -------------------------------------------------- */
+
+app.use(securityHeaders);
 
 app.use(cors({
   origin: (origin, callback) => {
@@ -183,8 +272,19 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+app.use(express.json({
+  limit: "15mb",
+  verify: (req, res, buf) => {
+    if (
+      req.originalUrl &&
+      (req.originalUrl.startsWith("/api/webhook") || req.originalUrl.startsWith("/api/subscriptions/payment-webhook"))
+    ) {
+      req.rawBody = buf;
+    }
+  }
+}));
+app.use(express.urlencoded({ extended: true, limit: "15mb" }));
+app.use(sanitizeMongoOperators);
 
 app.set("io", io);
 
@@ -215,14 +315,24 @@ app.get("/", (req, res) => {
 Multer Memory Storage
 -------------------------------------------------- */
 
+const ALLOWED_UPLOAD_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "application/pdf"
+]);
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 35 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith("image/") || file.mimetype === "application/pdf") {
+    const normalized = String(file.mimetype || "").toLowerCase().split(";")[0].trim();
+    if (ALLOWED_UPLOAD_MIME_TYPES.has(normalized)) {
       cb(null, true);
     } else {
-      cb(new Error("Only image files or PDFs are allowed!"), false);
+      cb(new Error("Only JPEG, PNG, WebP, GIF images or PDFs are allowed!"), false);
     }
   },
 });
@@ -233,7 +343,17 @@ global.upload = upload;
 Static Files
 -------------------------------------------------- */
 
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"), {
+    dotfiles: "deny",
+    index: false,
+    setHeaders: (res) => {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", "inline");
+    },
+  })
+);
 
 /* --------------------------------------------------
 API Routes
@@ -243,10 +363,12 @@ app.use("/api", clinicActivityMiddleware);
 
 app.use("/api/users", userRoutes);
 app.use("/api/clinical-notes", clinicalNoteRoutes);
+app.use("/api/patient-notes", patientNoteRoutes);
 app.use("/api/patients", patientRoutes);
 app.use("/api/patients", patientProgressImageRoutes);
 app.use("/api/patients", patientProgressComparisonRoutes);
 app.use("/api/patients", clinicalNoteRoutes);
+app.use("/api/patients", patientNoteRoutes);
 app.use("/api/appointments", appointmentRoutes);
 app.use("/api/translate", translationRoutes);
 app.use("/api/doctors", doctorRoutes);
@@ -277,6 +399,7 @@ app.use("/api/messages", messageRoutes);
 app.use("/api/whatsapp", whatsappRoutes);
 app.use("/api/whatsapp-credits", whatsappCreditRoutes);
 app.use("/api/contact", contactRoutes);
+app.use("/api/blogs", blogRoutes);
 app.use("/api/medicines", medicineRoutes);
 app.use("/api/email", emailRoutes);
 app.use("/api/complaints", complaintRoutes);
@@ -289,57 +412,73 @@ app.use("/api/follow-up-reminders", followUpReminderRoutes);
 app.use("/api/progress-notes", progressNoteRoutes);
 app.use("/api/prescription-content-templates", prescriptionContentTemplateRoutes);
 app.use("/api/dentist", dentistRoutes);
-app.use("/api/dev", devRoutes);
+if (nodeEnv !== "production") {
+  app.use("/api/dev", authenticateToken, requireSuperAdmin, devRoutes);
+}
 app.use("/api/community", communityRoutes);
 app.use("/api/oviaan-ai", oviaanAiRoutes);
+app.use("/api/google-calendar", googleCalendarRoutes);
+app.use("/api/calendar-tasks", calendarTaskRoutes);
+app.use("/api/trash", trashRoutes);
 
 // Dynamic SEO routes (/sitemap.xml, /robots.txt)
 app.use("/", seoRoutes);
 
-// Seed Data
-seedGlobalComplaints();
-seedDiagnosisMaster();
-seedMedicineMaster();
-seedInvestigationMaster();
-seedClinicMedicinesAndProducts();
+let hasRunStartupTasks = false;
+async function runStartupSeedsOnce() {
+  if (hasRunStartupTasks || process.env.SKIP_STARTUP_SEED === "true") return;
+  hasRunStartupTasks = true;
+  try {
+    await seedGlobalComplaints();
+    await seedDiagnosisMaster();
+    await seedMedicineMaster();
+    await seedInvestigationMaster();
+    await seedClinicMedicinesAndProducts();
+    const { migrateAllOrganizationsToMonthlyFormat } = await import("./utils/idGenerator.js");
+    await migrateAllOrganizationsToMonthlyFormat();
+  } catch (seedErr) {
+    console.error("Startup seed/migration error:", seedErr.message);
+  }
+}
 
 /* --------------------------------------------------
 Image Upload API
 -------------------------------------------------- */
 
-app.post("/api/upload", (req, res) => {
-  console.log("Upload request received");
-  console.log("Headers:", req.headers['content-type']);
-  
+app.post("/api/upload", authenticateToken, (req, res) => {
   upload.single("image")(req, res, async (err) => {
     if (err) {
       console.error("Multer error:", err);
-      return res.status(500).json({
-        message: "Upload failed",
-        error: err.message,
+      return res.status(400).json({
+        message: err.message || "Upload failed",
       });
     }
 
     if (!req.file) {
-      console.warn("No file in request. Body:", req.body);
       return res.status(400).json({ message: "No file uploaded. Please ensure you are sending an image or PDF file." });
     }
 
     try {
-      const folderType = req.body.folderType || req.body.type || 'general';
-      const organizationId = req.tenantId || req.body.organizationId || 'global';
-      
+      const magicCheck = validateSafeImageOrPdfBuffer(req.file.buffer, req.file.mimetype);
+      if (!magicCheck.valid) {
+        return res.status(400).json({ message: magicCheck.reason || "Invalid file content" });
+      }
+
+      const rawFolder = String(req.body.folderType || req.body.type || "general");
+      const folderType = rawFolder.replace(/[^a-zA-Z0-9_-]/g, "_") || "general";
+      const organizationId =
+        req.user?.role === "superadmin"
+          ? (req.tenantId || req.body.organizationId || "global")
+          : (req.tenantId || req.user?.organizationId || "global");
+
       const s3Result = await uploadToS3({
         file: req.file,
         folderType,
         organizationId
       });
 
-      // Use signedUrl if available for private access, else public fileUrl
       const imageUrl = s3Result.signedUrl || s3Result.fileUrl;
 
-      console.log("File uploaded to S3 successfully. URL:", imageUrl);
-      
       res.json({
         message: "Image uploaded successfully",
         imageUrl: imageUrl,
@@ -353,7 +492,6 @@ app.post("/api/upload", (req, res) => {
       console.error("S3 Upload Error:", uploadError);
       return res.status(500).json({
         message: "Failed to upload file to S3",
-        error: uploadError.message
       });
     }
   });
@@ -368,7 +506,7 @@ app.use((err, req, res, next) => {
   console.error("Unhandled Error:", err);
 
   res.status(err.status || 500).json({
-    message: err.message || "Server error",
+    message: process.env.NODE_ENV === "production" ? "Server error" : (err.message || "Server error"),
     error: process.env.NODE_ENV === "development" ? err : {},
   });
 });
@@ -378,8 +516,19 @@ Serve Frontend (Production)
 -------------------------------------------------- */
 
 if (process.env.NODE_ENV === "production") {
+  const distCandidate = path.join(__dirname, "..", "Frontend", "dist");
+  const staticRoot = fs.existsSync(path.join(distCandidate, "index.html")) ? distCandidate : __dirname;
 
-  app.use(express.static(__dirname, { index: false }));
+  const BLOCKED_BACKEND_PATH_RE = /^\/(?:config|controllers|cron|middleware|models|node_modules|routes|scratch|scripts|services|socket|utils)(?:\/|$)|^\/(?:\.env.*|server\.js|createSuperAdmin\.js|package(?:-lock)?\.json|web\.config|.*\.traineddata)$/i;
+
+  app.use((req, res, next) => {
+    if (BLOCKED_BACKEND_PATH_RE.test(req.path)) {
+      return res.sendStatus(404);
+    }
+    return next();
+  });
+
+  app.use(express.static(staticRoot, { index: false, dotfiles: "deny" }));
 
   const PRIVATE_SEO_PREFIXES = [
     "/api",
@@ -393,7 +542,7 @@ if (process.env.NODE_ENV === "production") {
   ];
 
   app.get("*", async (req, res) => {
-    const indexPath = path.join(__dirname, "index.html");
+    const indexPath = path.join(staticRoot, "index.html");
     const isPrivate = PRIVATE_SEO_PREFIXES.some(prefix => req.path.startsWith(prefix));
     if (!isPrivate) {
       try {
@@ -434,17 +583,24 @@ async function initCron() {
   }
 }
 
-initCron();
-
 /* --------------------------------------------------
-Start Server
+Start Server (DB -> One-time Seeds -> Crons -> Listen)
 -------------------------------------------------- */
 
 const PORT = process.env.PORT || 5000;
 
+async function startServer() {
+  await connectDB();
+  await runStartupSeedsOnce();
+  await initCron();
+  httpServer.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
 
-httpServer.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+startServer().catch((err) => {
+  console.error("Server bootstrap failed:", err);
+  process.exit(1);
 });
 
 /* --------------------------------------------------

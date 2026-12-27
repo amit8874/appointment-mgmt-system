@@ -3,6 +3,7 @@ import { Search, PlusCircle, Clock, UserCheck, Stethoscope, LogOut, X, User, Pho
 import { useNavigate } from 'react-router-dom';
 import Pagination from '../../common/Pagination';
 import { TableSkeleton, StatCardSkeleton } from '../../Shared/DashboardSkeletons';
+import OviaanSourceBadge from '../../common/OviaanSourceBadge';
 
 // Status configuration for colors and icons
 const statusConfig = {
@@ -93,10 +94,11 @@ const PatientRow = ({ patient, onUpdateStatus, onViewRecord, onDelete, deletingI
               onViewRecord(patient);
             }
           }}
-          className="text-left font-semibold text-blue-600 hover:text-blue-800 hover:underline transition-colors"
+          className="inline-flex items-center gap-1.5 text-left font-semibold text-blue-600 hover:text-blue-800 hover:underline transition-colors"
           title="View Patient Profile"
         >
-          {name}
+          <OviaanSourceBadge record={patient} size="xs" />
+          <span>{name}</span>
         </button>
       </td>
       <td className="p-4 text-sm text-gray-500">{time}</td>
@@ -168,6 +170,8 @@ const Appointment = () => {
         reason: appt.reason || 'Consultation',
         doctor: appt.doctorName,
         status: appt.status.charAt(0).toUpperCase() + appt.status.slice(1),
+        bookingSource: appt.bookingSource || '',
+        isOviaanBooked: Boolean(appt.isOviaanBooked || appt.bookingSource === 'public_website'),
         arrival: appt.updatedAt ? new Date(appt.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null
       })));
     } catch (error) {
@@ -525,7 +529,10 @@ const Appointment = () => {
                             className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500"
                           />
                         ) : (
-                          <p className="font-medium text-gray-900">{patientDetails.fullName}</p>
+                          <p className="font-medium text-gray-900 inline-flex items-center gap-1.5">
+                            <OviaanSourceBadge record={patientDetails} size="xs" />
+                            <span>{patientDetails.fullName}</span>
+                          </p>
                         )}
                       </div>
                       <div>

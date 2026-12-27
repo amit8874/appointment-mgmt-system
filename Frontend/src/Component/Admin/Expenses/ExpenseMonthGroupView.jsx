@@ -575,7 +575,7 @@ const ExpenseMonthGroupView = ({
               <div className="flex items-center gap-2">
                 <Calendar size={16} className="text-indigo-500" />
                 <h3 className="text-sm sm:text-base font-medium text-slate-800 dark:text-slate-100">
-                  {format(selectedDate, 'EEEE, MMMM do, yyyy')}
+                  {format(selectedDate, 'EEEE, dd MMMM yyyy')}
                 </h3>
                 <span className="text-[11px] font-normal text-slate-400 dark:text-gray-400 bg-slate-100 dark:bg-gray-700 px-2 py-0.5 rounded-full">
                   {selectedDayData.allItems.length} {selectedDayData.allItems.length === 1 ? 'record' : 'records'}
@@ -660,7 +660,7 @@ const ExpenseMonthGroupView = ({
                 {daySearchQuery ? `No expense matched "${daySearchQuery}"` : 'No expenses recorded for this date'}
               </h4>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                {daySearchQuery ? 'Try searching with a different term' : `No clinic expense recorded on ${format(selectedDate, 'MMMM d, yyyy')}.`}
+                {daySearchQuery ? 'Try searching with a different term' : `No clinic expense recorded on ${format(selectedDate, 'd MMMM yyyy')}.`}
               </p>
             </div>
           ) : (

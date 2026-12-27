@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { MessageCircle, X, ChevronDown, Send, Sparkles, Loader2, Info, UserPlus, CreditCard, Calendar } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { chatbotApi, organizationApi } from '../../services/api';
-import toast from 'react-hot-toast';
 import ReactMarkdown from 'react-markdown';
 import { ChatActionOptions, DoctorChatCard } from '../Patient/components/ChatInteraction';
 

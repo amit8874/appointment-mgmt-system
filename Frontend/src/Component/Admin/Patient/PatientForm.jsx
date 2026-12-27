@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import BillingModal from '../../../components/Shared/BillingModal';
 import { centralDoctorApi } from '../../../services/api';
 import api from '../../../services/api';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const PatientForm = ({ isOpen, onClose, onSuccess, patient, onBillingComplete }) => {
   const [formData, setFormData] = useState({
@@ -243,7 +244,7 @@ const PatientForm = ({ isOpen, onClose, onSuccess, patient, onBillingComplete })
             doctorId: formData.assignedDoctorId,
             doctorName: formData.assignedDoctor,
             appointmentId: appointmentId,
-            appointmentDate: new Date().toISOString().split('T')[0],
+            appointmentDate: getLocalTodayYMD(),
             appointmentTime: new Date().toTimeString().slice(0, 5)
           });
           setBillingOpen(true);

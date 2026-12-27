@@ -1,6 +1,7 @@
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
+import { requireTeamPermission } from '../utils/teamPermissionsHelper.js';
 import {
   createEquipmentExpense,
   getEquipmentExpenses,
@@ -32,6 +33,12 @@ import {
 } from '../controllers/expenseController.js';
 
 const router = express.Router();
+
+router.use(authenticateToken, requireTenant, (req, res, next) => {
+  const methodActionMap = { GET: 'view', POST: 'create', PUT: 'edit', PATCH: 'edit', DELETE: 'delete' };
+  const action = methodActionMap[req.method] || 'view';
+  return requireTeamPermission('expenses', action)(req, res, next);
+});
 
 router.get('/dashboard/stats', authenticateToken, requireTenant, getExpenseDashboardStats);
 router.get('/unified', authenticateToken, requireTenant, getUnifiedExpenses);

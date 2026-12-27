@@ -31,7 +31,13 @@ export const sendPrescriptionMail = async (req, res) => {
             return res.status(400).json({ success: false, message: "Prescription notes are required." });
         }
 
-        const orgId = organizationId || req.tenantId || req.user?.organizationId;
+        const isSuperAdmin = req.user?.role === 'superadmin';
+        const orgId = isSuperAdmin
+            ? (organizationId || req.tenantId || req.user?.organizationId)
+            : (req.tenantId || req.user?.organizationId);
+        if (!orgId) {
+            return res.status(403).json({ success: false, message: 'Organization context is required.' });
+        }
         let pdfBuffer = null;
 
         // 1. Fetch Organization and Patient Details for context
@@ -54,7 +60,7 @@ export const sendPrescriptionMail = async (req, res) => {
                 } else if (templateId === 'default_v2') {
                     template = { _id: 'default_v2', templateName: 'Oviaan Default Template 2' };
                 } else if (templateId && mongoose.Types.ObjectId.isValid(templateId)) {
-                    template = await PrescriptionTemplate.findById(templateId);
+                    template = await PrescriptionTemplate.findOne({ _id: templateId, organizationId: orgId });
                 } else {
                     template = { _id: 'default', templateName: 'Oviaan Default Template' };
                 }

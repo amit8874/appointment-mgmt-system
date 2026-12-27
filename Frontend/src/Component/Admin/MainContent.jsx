@@ -1,48 +1,52 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
 import HorizontalAppointmentForm from './HorizontalAppointmentForm';
 import DashboardPanel from './DashboardPanel.jsx';
-import ClinicAnalytics from './Analytics/ClinicAnalytics.jsx';
-import DoctorPanel from './Doctor/DoctorPanel.jsx';
-import ReceptionistPanel from './Receptionist/ReceptionistPanel.jsx';
-import AppointmentManagement from './AppointmentMgmt/AppointmentManagment.jsx';
-import TrackAppointmentView from './AppointmentMgmt/TrackAppointmentView.jsx';
-import AppointmentTable from './AppointmentMgmt/AppointmentTable.jsx';
-import BillingDashboard from './Billing/BillingDashboard.jsx';
-import UserManagementPanel from './UserManagementPanel.jsx';
 import PatientProfileModal from './PatientProfileModal.jsx';
 import DoctorProfileModal from './DoctorProfileModal.jsx';
-import AdminDoctorSchedule from './Doctor/AdminDoctorSchedule.jsx';
-import PatientPanel from './Patient/PatientPanel.jsx';
-import NotesPage from './Notes/NotesPage.jsx';
-import MessagesView from './Messaging/MessagesView.jsx';
-import IntelligenceHub from './IntelligenceHub.jsx';
-import WhatsAppCredits from '../../Pages/WhatsAppCredits.jsx';
-import PharmacyDashboard from './Pharmacy/PharmacyDashboard.jsx';
-import Inventory from './Pharmacy/Inventory.jsx';
-import AddMedicine from './Pharmacy/AddMedicine.jsx';
-import BulkUpload from './Pharmacy/BulkUpload.jsx';
-import OpeningStock from './Pharmacy/OpeningStock.jsx';
-import PurchaseStock from './Pharmacy/PurchaseStock.jsx';
-import PharmacyBilling from './Pharmacy/PharmacyBilling.jsx';
-import ExpiryLowStock from './Pharmacy/ExpiryLowStock.jsx';
-import Suppliers from './Pharmacy/Suppliers.jsx';
-import Reports from './Pharmacy/Reports.jsx';
-import DentalEquipment from './Expenses/DentalEquipment.jsx';
-import DentalConsumerProducts from './Expenses/DentalConsumerProducts.jsx';
-import DentalLabExpenses from './Expenses/DentalLabExpenses.jsx';
-import MoreExpenses from './Expenses/MoreExpenses.jsx';
-import ExpenseDashboard from './Expenses/ExpenseDashboard.jsx';
-import ExpenseReports from './Expenses/ExpenseReports.jsx';
-import ExpenseAnalytics from './Expenses/ExpenseAnalytics.jsx';
-import ConsultationVisits from './Expenses/ConsultationVisits.jsx';
-import FollowUpReminderPanel from './FollowUpReminderPanel.jsx';
-import DentistDashboard from './DentistDashboard.jsx';
-import LabWorkDashboard from './LabWork/LabWorkDashboard.jsx';
 import DoctorHomeDashboard from '../../components/doctor/DoctorHomeDashboard.jsx';
-import TeleEmergencyPanel from '../../components/doctor/TeleEmergencyPanel.jsx';
-import DoctorCommunityPanel from '../../components/Community/DoctorCommunityPanel.jsx';
+import AddMedicine from './Pharmacy/AddMedicine.jsx';
+
+const ClinicAnalytics = lazy(() => import('./Analytics/ClinicAnalytics.jsx'));
+const DoctorPanel = lazy(() => import('./Doctor/DoctorPanel.jsx'));
+const ReceptionistPanel = lazy(() => import('./Receptionist/ReceptionistPanel.jsx'));
+const AppointmentManagement = lazy(() => import('./AppointmentMgmt/AppointmentManagment.jsx'));
+const TrackAppointmentView = lazy(() => import('./AppointmentMgmt/TrackAppointmentView.jsx'));
+const AppointmentTable = lazy(() => import('./AppointmentMgmt/AppointmentTable.jsx'));
+const BillingDashboard = lazy(() => import('./Billing/BillingDashboard.jsx'));
+const UserManagementPanel = lazy(() => import('./UserManagementPanel.jsx'));
+const AdminDoctorSchedule = lazy(() => import('./Doctor/AdminDoctorSchedule.jsx'));
+const PatientPanel = lazy(() => import('./Patient/PatientPanel.jsx'));
+const NotesPage = lazy(() => import('./Notes/NotesPage.jsx'));
+const MessagesView = lazy(() => import('./Messaging/MessagesView.jsx'));
+const IntelligenceHub = lazy(() => import('./IntelligenceHub.jsx'));
+const WhatsAppCredits = lazy(() => import('../../Pages/WhatsAppCredits.jsx'));
+const PharmacyDashboard = lazy(() => import('./Pharmacy/PharmacyDashboard.jsx'));
+const Inventory = lazy(() => import('./Pharmacy/Inventory.jsx'));
+const BulkUpload = lazy(() => import('./Pharmacy/BulkUpload.jsx'));
+const OpeningStock = lazy(() => import('./Pharmacy/OpeningStock.jsx'));
+const PurchaseStock = lazy(() => import('./Pharmacy/PurchaseStock.jsx'));
+const PharmacyBilling = lazy(() => import('./Pharmacy/PharmacyBilling.jsx'));
+const ExpiryLowStock = lazy(() => import('./Pharmacy/ExpiryLowStock.jsx'));
+const Suppliers = lazy(() => import('./Pharmacy/Suppliers.jsx'));
+const Reports = lazy(() => import('./Pharmacy/Reports.jsx'));
+const DentalEquipment = lazy(() => import('./Expenses/DentalEquipment.jsx'));
+const DentalConsumerProducts = lazy(() => import('./Expenses/DentalConsumerProducts.jsx'));
+const DentalLabExpenses = lazy(() => import('./Expenses/DentalLabExpenses.jsx'));
+const MoreExpenses = lazy(() => import('./Expenses/MoreExpenses.jsx'));
+const ExpenseDashboard = lazy(() => import('./Expenses/ExpenseDashboard.jsx'));
+const ExpenseReports = lazy(() => import('./Expenses/ExpenseReports.jsx'));
+const ExpenseAnalytics = lazy(() => import('./Expenses/ExpenseAnalytics.jsx'));
+const ConsultationVisits = lazy(() => import('./Expenses/ConsultationVisits.jsx'));
+const FollowUpReminderPanel = lazy(() => import('./FollowUpReminderPanel.jsx'));
+const DentistDashboard = lazy(() => import('./DentistDashboard.jsx'));
+const LabWorkDashboard = lazy(() => import('./LabWork/LabWorkDashboard.jsx'));
+const TeleEmergencyPanel = lazy(() => import('../../components/doctor/TeleEmergencyPanel.jsx'));
+const DoctorCommunityPanel = lazy(() => import('../../components/Community/DoctorCommunityPanel.jsx'));
+const GetStartedPanel = lazy(() => import('./GetStartedPanel.jsx'));
+const TrashPanel = lazy(() => import('./TrashPanel.jsx'));
+const AdminProfilePage = lazy(() => import('./AdminProfilePage.jsx'));
 
 const MainContent = ({
   activeTab,
@@ -111,9 +115,12 @@ const MainContent = ({
   notifications,
   notificationsLoading = false,
   onNotificationClick,
-  onMarkAllNotificationsRead
+  onMarkAllNotificationsRead,
+  onSubscriptionUpgraded,
+  onSwitchToPharmacy
 }) => {
-  const { isDentistClinic } = useAuth();
+  const { isDentistClinic, user } = useAuth();
+  const isAdminUser = ['admin', 'orgadmin', 'superadmin'].includes(String(user?.role || '').toLowerCase());
   const content = useMemo(() => {
     if (selectedPatient) {
       return (
@@ -125,6 +132,8 @@ const MainContent = ({
     }
 
     switch (activeTab) {
+      case 'Get Started':
+        return <GetStartedPanel />;
       case 'Followup and Reminder':
         return <FollowUpReminderPanel />;
       case 'Dashboard':
@@ -146,6 +155,8 @@ const MainContent = ({
                 notificationsLoading={notificationsLoading}
                 onNotificationClick={onNotificationClick}
                 onMarkAllNotificationsRead={onMarkAllNotificationsRead}
+                onSubscriptionUpgraded={onSubscriptionUpgraded}
+                onSwitchToPharmacy={onSwitchToPharmacy}
               />
             </div>
             <div className="hidden md:block">
@@ -244,7 +255,9 @@ const MainContent = ({
         return (
           <AppointmentTable
             rebookData={rebookData}
+            onClearRebookData={() => setRebookData?.(null)}
             activeTab={activeTab}
+            onOpenNewAppointment={() => setActiveTab('New Appointment')}
           />
         );
       case 'New Appointment':
@@ -253,6 +266,7 @@ const MainContent = ({
             <HorizontalAppointmentForm
               doctors={doctors}
               onSuccess={() => {
+                setRebookData?.(null);
                 setActiveTab('Appointment Mgmt');
                 if (onPatientsRefresh) onPatientsRefresh();
               }}
@@ -340,6 +354,23 @@ const MainContent = ({
       case 'Lab Work':
         if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <LabWorkDashboard />;
+      case 'Admin Profile':
+        return (
+          <AdminProfilePage
+            embedded
+            onBackToDashboard={() => setActiveTab('New Appointment')}
+          />
+        );
+      case 'Trash':
+        if (!isAdminUser) {
+          return <div className="p-8 text-center text-gray-500">Trash is only accessible to clinic administrators.</div>;
+        }
+        return (
+          <TrashPanel
+            onPatientsRefresh={onPatientsRefresh}
+            refreshDoctors={refreshDoctors}
+          />
+        );
       default:
         return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
     }
@@ -378,6 +409,9 @@ const MainContent = ({
     rebookData,
     preSelectedMedicine,
     isDentistClinic,
+    isAdminUser,
+    onPatientsRefresh,
+    refreshDoctors,
     todayRevenue,
     totalAppointments,
     unreadNotificationsCount,
@@ -399,7 +433,9 @@ const MainContent = ({
           transition={{ duration: 0.3 }}
           className="w-full h-full"
         >
-          {content}
+          <Suspense fallback={<div className="flex items-center justify-center p-10 text-slate-400 text-sm">Loading section...</div>}>
+            {content}
+          </Suspense>
         </motion.div>
       </AnimatePresence>
       <DoctorProfileModal

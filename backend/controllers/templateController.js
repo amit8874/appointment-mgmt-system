@@ -1,6 +1,25 @@
 import InvoiceTemplate from '../models/InvoiceTemplate.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
 import { getSignedDownloadUrl } from '../services/s3Service.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { pickAllowedFields, sanitizeRichHtml } from '../utils/securityHelpers.js';
+
+const ALLOWED_TEMPLATE_FIELDS = [
+  'name',
+  'description',
+  'headerType',
+  'headerImage',
+  'bodyType',
+  'bodyImage',
+  'footerType',
+  'footerImage',
+  'layoutType',
+  'category',
+  'htmlLayout',
+  'cssStyles',
+  'isDefault',
+  'metadata',
+];
 
 // Helper to freshen S3 URLs
 const freshenS3Urls = async (template) => {
@@ -68,18 +87,21 @@ export const createTemplate = async (req, res) => {
     const bodyImage = await uploadFileToS3('bodyImage');
     const footerImage = await uploadFileToS3('footerImage');
 
-    // Handle stringified objects if multipart form data is used
-    let data = { ...req.body };
+    // Handle stringified objects if multipart form data is used (strict allowlist prevents tenant tampering)
+    let data = pickAllowedFields(req.body, ALLOWED_TEMPLATE_FIELDS);
     if (typeof data.metadata === 'string') {
       try {
         data.metadata = JSON.parse(data.metadata);
       } catch (e) {
         console.warn('Failed to parse metadata string');
+        delete data.metadata;
       }
     }
 
     if (!data.htmlLayout) {
       data.htmlLayout = 'CORE_LAYOUT_REFERENCE';
+    } else if (data.htmlLayout !== 'CORE_LAYOUT_REFERENCE') {
+      data.htmlLayout = sanitizeRichHtml(data.htmlLayout);
     }
 
     if (typeof data.isDefault === 'string') {
@@ -89,9 +111,9 @@ export const createTemplate = async (req, res) => {
     const newTemplate = new InvoiceTemplate({
       ...data,
       organizationId,
-      headerImage,
-      bodyImage,
-      footerImage
+      ...(headerImage ? { headerImage } : {}),
+      ...(bodyImage ? { bodyImage } : {}),
+      ...(footerImage ? { footerImage } : {})
     });
 
     await newTemplate.save();
@@ -128,13 +150,18 @@ export const updateTemplate = async (req, res) => {
     const bodyImage = await uploadFileToS3('bodyImage');
     const footerImage = await uploadFileToS3('footerImage');
 
-    let updateData = { ...req.body };
+    let updateData = pickAllowedFields(req.body, ALLOWED_TEMPLATE_FIELDS);
     if (typeof updateData.metadata === 'string') {
       try {
         updateData.metadata = JSON.parse(updateData.metadata);
       } catch (e) {
         console.warn('Failed to parse metadata string');
+        delete updateData.metadata;
       }
+    }
+
+    if (typeof updateData.htmlLayout === 'string' && updateData.htmlLayout !== 'CORE_LAYOUT_REFERENCE') {
+      updateData.htmlLayout = sanitizeRichHtml(updateData.htmlLayout);
     }
 
     if (headerImage) updateData.headerImage = headerImage;
@@ -147,8 +174,8 @@ export const updateTemplate = async (req, res) => {
 
     const template = await InvoiceTemplate.findOneAndUpdate(
       { _id: req.params.id, organizationId },
-      updateData,
-      { new: true }
+      { $set: updateData },
+      { new: true, runValidators: true }
     );
 
     if (!template) return res.status(404).json({ message: 'Template not found' });
@@ -186,6 +213,17 @@ export const deleteTemplate = async (req, res) => {
       organizationId: req.tenantId 
     });
     if (!template) return res.status(404).json({ message: 'Template not found' });
+    await moveToTrash({
+      req,
+      organizationId: template.organizationId || req.tenantId,
+      category: 'Templates & Settings',
+      itemType: 'Invoice Template',
+      title: template.name || 'Invoice Template',
+      subtitle: template.category || template.type || '',
+      location: 'Invoice Templates',
+      modelName: 'InvoiceTemplate',
+      doc: template,
+    });
     res.json({ message: 'Template deleted' });
   } catch (error) {
     res.status(500).json({ message: error.message });

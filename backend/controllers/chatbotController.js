@@ -1,9 +1,10 @@
-import dotenv from "dotenv";
 import Doctor from "../models/Doctor.js";
 import Organization from "../models/Organization.js";
 import { createGroqChatCompletion } from "../utils/groqHelper.js";
+import { escapeRegex } from "../utils/securityHelpers.js";
 
-dotenv.config();
+const CHATBOT_PUBLIC_DOCTOR_FIELDS =
+  "name specialization department qualification experience fee workingHours availability addressInfo serviceLocation clinicName photo";
 
 // Utility for fuzzy matching doctor names
 const findSimilarDoctors = (inputName, doctors) => {
@@ -54,16 +55,17 @@ export const searchDoctorsForChat = async (req, res) => {
     let query = { status: { $in: ['Active', 'Verified'] } };
     
     if (city) {
+      const cityRegex = new RegExp(escapeRegex(String(city).trim()), 'i');
       query.$or = [
-        { "addressInfo.city": new RegExp(city, 'i') },
-        { "serviceLocation.address.city": new RegExp(city, 'i') }
+        { "addressInfo.city": cityRegex },
+        { "serviceLocation.address.city": cityRegex }
       ];
     }
     
-    if (specialty) query.specialization = new RegExp(specialty, 'i');
-    if (name) query.name = new RegExp(name, 'i');
+    if (specialty) query.specialization = new RegExp(escapeRegex(String(specialty).trim()), 'i');
+    if (name) query.name = new RegExp(escapeRegex(String(name).trim()), 'i');
 
-    const doctors = await Doctor.find(query).limit(5);
+    const doctors = await Doctor.find(query).select(CHATBOT_PUBLIC_DOCTOR_FIELDS).limit(5).lean();
     res.json({ doctors });
   } catch (err) {
     res.status(500).json({ message: "Error searching doctors" });
@@ -135,7 +137,7 @@ export const chatWithMaya = async (req, res) => {
     const systemPrompt = `You are Maya, AI Ambassador for Oviaan EMR. 
 1. WHAT IS OVIAAN? AI-powered PMS for clinics/doctors. 
 2. KEY FEATURES: Digital Rx, Billing, Analytics, Pharmacy sync. 
-3. PRICING: Base Clinic Software — Basic ₹599/mo (₹5,999/yr), Standard ₹799/mo (₹7,999/yr), Premium ₹1,099/mo (₹10,999/yr) + 14-day free trial. Optional Oviaan Voice AI Add-ons: AI Basic ₹199/mo (45 voice mins), AI Standard ₹499/mo (150 voice mins), AI Premium ₹999/mo (450 voice mins), plus voice top-up packs from ₹299.
+3. PRICING: Base Clinic Software — Basic ₹599/mo (₹5,299/yr), Standard ₹799/mo (₹7,999/yr), Premium ₹1,099/mo (₹10,999/yr) + 14-day free trial. Optional Oviaan Voice AI Add-ons: AI Basic ₹199/mo (45 voice mins), AI Standard ₹499/mo (150 voice mins), AI Premium ₹999/mo (450 voice mins), plus voice top-up packs from ₹299.
 4. GUIDELINES: Professional, empathetic. NEVER invent doctors/contact info. 
 5. CITIES: ${uniqueCities.slice(0, 15).join(', ')}.
 [CONTEXT] ${contextInfo.slice(0, 500)}`;

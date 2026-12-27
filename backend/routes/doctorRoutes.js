@@ -1,6 +1,7 @@
 import express from 'express';
-import { authenticateToken, requireAdmin, requireAdminOrReceptionist, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
+import { authenticateToken, requireAdmin, requireAdminOrDoctor, requireAdminOrReceptionist, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
+import { createRateLimiter } from '../utils/securityHelpers.js';
 import {
   getGlobalPublicDoctors,
   getPublicDoctors,
@@ -26,13 +27,16 @@ import {
   matchDirectoryDoctor
 } from '../controllers/doctorController.js';
 
-
-
-
 const router = express.Router();
 
+const publicDirectoryLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyPrefix: 'public-doctors',
+});
+
 // GET /api/doctors/public/search - Search all doctors across organizations (Public)
-router.get('/public/search', getGlobalPublicDoctors);
+router.get('/public/search', publicDirectoryLimiter, getGlobalPublicDoctors);
 
 // GET /api/doctors/directory/match - Match directory profile for onboarding recommendation (Public)
 router.get('/directory/match', matchDirectoryDoctor);
@@ -69,23 +73,23 @@ router.get('/:id/slots', getDoctorSlots);
 router.use(authenticateToken);
 router.use(requireTenant);
 
-// GET /api/doctors - Get all doctors
-router.get('/', getAllDoctors);
+// GET /api/doctors - Get all doctors (authenticated clinic staff)
+router.get('/', requireAdminOrReceptionistOrDoctor, getAllDoctors);
 
-// GET /api/doctors/count - Get doctor count
-router.get('/count', getDoctorCount);
+// GET /api/doctors/count - Get doctor count (authenticated clinic staff)
+router.get('/count', requireAdminOrReceptionistOrDoctor, getDoctorCount);
 
 // POST /api/doctors - Add a new doctor
 router.post('/', requireAdminOrReceptionist, createDoctor);
 
 // GET /api/doctors/profile/me - Get current doctor profile
-router.get('/profile/me', getDoctorProfileMe);
+router.get('/profile/me', requireAdminOrDoctor, getDoctorProfileMe);
 
 // PUT /api/doctors/profile/me - Update current doctor profile
-router.put('/profile/me', updateDoctorProfileMe);
+router.put('/profile/me', requireAdminOrDoctor, updateDoctorProfileMe);
 
 // GET /api/doctors/:id - Get a single doctor by _id or doctorId
-router.get("/:id", getDoctor);
+router.get("/:id", requireAdminOrReceptionistOrDoctor, getDoctor);
 
 // PUT /api/doctors/:id - Update a doctor
 router.put('/:id', requireAdminOrReceptionistOrDoctor, updateDoctor);

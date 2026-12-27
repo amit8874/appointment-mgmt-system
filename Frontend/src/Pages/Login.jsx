@@ -33,12 +33,38 @@ const Login = () => {
 
   useEffect(() => {
     const savedIdentifier = localStorage.getItem("rememberedIdentifier");
-    const savedPassword = localStorage.getItem("rememberedPassword");
-    if (savedIdentifier && savedPassword) {
+    // Remove legacy plaintext password storage if present from prior sessions
+    localStorage.removeItem("rememberedPassword");
+    if (savedIdentifier) {
       setIdentifier(savedIdentifier);
-      setPassword(savedPassword);
       setRememberMe(true);
     }
+
+    // Attempt safe OS/browser Password Manager autofill without storing plaintext passwords in localStorage
+    let cancelled = false;
+    if (
+      typeof window !== "undefined" &&
+      window.PasswordCredential &&
+      navigator.credentials?.get
+    ) {
+      navigator.credentials
+        .get({ password: true, mediation: "optional" })
+        .then((cred) => {
+          if (cancelled || !cred || cred.type !== "password") return;
+          if (cred.id) setIdentifier((prev) => prev || cred.id);
+          if (cred.password) {
+            setPassword((prev) => prev || cred.password);
+            setRememberMe(true);
+          }
+        })
+        .catch(() => {
+          // Ignore if browser password manager mediation is unavailable/declined
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -94,13 +120,15 @@ const Login = () => {
         response = await api.post('/auth/verify-otp', {
           phone: identifier.replace(/\D/g, ''),
           otp,
-          role: role
+          role: role,
+          rememberMe
         });
       } else {
         response = await api.post('/auth/login', {
           identifier: identifier.trim(),
           password,
-          role: role
+          role: role,
+          rememberMe
         });
       }
 
@@ -109,25 +137,38 @@ const Login = () => {
         
         if (rememberMe) {
           localStorage.setItem("rememberedIdentifier", identifier.trim());
-          if (!isOtpMode) {
-            localStorage.setItem("rememberedPassword", password);
+          if (
+            !isOtpMode &&
+            typeof window !== "undefined" &&
+            window.PasswordCredential &&
+            navigator.credentials?.store
+          ) {
+            try {
+              const cred = new window.PasswordCredential({
+                id: identifier.trim(),
+                password,
+                name: userData?.name || identifier.trim(),
+              });
+              // Keep SPA intact so browser "Save password?" prompt remains visible after navigation
+              navigator.credentials.store(cred).catch(() => {});
+            } catch {
+              // Ignore if browser denies credential storage prompt
+            }
           }
         } else {
           localStorage.removeItem("rememberedIdentifier");
-          localStorage.removeItem("rememberedPassword");
         }
+        localStorage.removeItem("rememberedPassword");
 
-        login({ ...userData, token });
-        
-        const finalRole = userData.role.toLowerCase();
+        login({ ...userData, token }, { rememberMe });
+
+        const finalRole = String(userData?.role || "").toLowerCase();
         const dashboardPath = (finalRole === "admin" || finalRole === "orgadmin" || finalRole === "superadmin") ? "/admin-dashboard" :
           (finalRole === "receptionist" || finalRole === "doctor") ? "/receptionist" :
           (finalRole === "pharmacy") ? "/pharmacy/dashboard" :
             "/patient-dashboard";
-        
-        // Use window.location.href for an "instant" and "guaranteed" redirect
-        // to avoid any SPA state sync issues during the login transition
-        window.location.href = dashboardPath;
+
+        navigate(dashboardPath, { replace: true });
       }
     } catch (error) {
       setErrorMessage(error.response?.data?.message || 'Login failed. Please check your credentials.');
@@ -237,16 +278,26 @@ const Login = () => {
             ))}
           </div>
 
-          <form onSubmit={isOtpMode && !otpSent ? handleSendOtp : handleLogin}>
+          <form
+            method="post"
+            action="/login"
+            autoComplete="on"
+            onSubmit={isOtpMode && !otpSent ? handleSendOtp : handleLogin}
+          >
             {/* Identifier Input */}
             <div className="input-group">
-              <label className="input-label">{isOtpMode ? "Phone Number" : "Email or Phone"}</label>
+              <label htmlFor="login-identifier" className="input-label">
+                {isOtpMode ? "Phone Number" : "Email or Phone"}
+              </label>
               <div className="input-wrapper">
                 <div className="input-icon">
                   {isOtpMode || !identifier.includes('@') ? <Phone size={20} /> : <Mail size={20} />}
                 </div>
                 <input
+                  id="login-identifier"
+                  name={isOtpMode ? "tel" : "username"}
                   type={isOtpMode ? "tel" : "text"}
+                  autoComplete={isOtpMode ? "tel" : "username"}
                   placeholder={isOtpMode ? "10-digit number" : "Your email or phone"}
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
@@ -261,7 +312,7 @@ const Login = () => {
             {!isOtpMode ? (
               <div className="input-group">
                 <div className="flex justify-between items-center mb-2">
-                  <label className="input-label m-0">Password</label>
+                  <label htmlFor="login-password" className="input-label m-0">Password</label>
                   <button 
                     type="button" 
                     onClick={toggleLoginMode}
@@ -275,7 +326,10 @@ const Login = () => {
                     <Lock size={20} />
                   </div>
                   <input
+                    id="login-password"
+                    name="password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -284,6 +338,7 @@ const Login = () => {
                   />
                   <button
                     type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword(!showPassword)}
                     className="password-toggle"
                   >
@@ -347,7 +402,10 @@ const Login = () => {
             )}
 
             <div className="form-footer">
-              <label className="remember-me">
+              <label
+                className="remember-me"
+                title="Stay signed in for 30 days on this device and let your browser password manager remember your credentials securely"
+              >
                 <input 
                   type="checkbox" 
                   checked={rememberMe}
@@ -357,7 +415,12 @@ const Login = () => {
                 <span>Remember me</span>
               </label>
               {!isOtpMode && (
-                <Link to="/forgot-password" title="Coming soon" className="forgot-password cursor-not-allowed opacity-50">Forgot Password?</Link>
+                <Link
+                  to={`/forgot-password?role=${encodeURIComponent(role)}`}
+                  className="forgot-password"
+                >
+                  Forgot Password?
+                </Link>
               )}
             </div>
 

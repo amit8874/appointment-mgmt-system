@@ -2,7 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import AddDoctorForm from '../../../Component/Admin/Doctor/AddDoctorForm';
 import { centralDoctorApi } from '../../../services/api';
-import { toast, ToastContainer } from 'react-toastify';
+import { toast } from 'react-toastify';
 
 const AddDoctor = () => {
     const navigate = useNavigate();
@@ -29,7 +29,6 @@ const AddDoctor = () => {
                 onClose={() => navigate(-1)} 
                 onSave={handleSave} 
             />
-            <ToastContainer />
         </div>
     );
 };

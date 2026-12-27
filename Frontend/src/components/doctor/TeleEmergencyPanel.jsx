@@ -206,7 +206,7 @@ const TeleEmergencyPanel = ({ onBack }) => {
                         <span>{item.number}</span>
                         <span>&bull;</span>
                         <Clock size={11} />
-                        <span>{format(new Date(item.timestamp), 'MMM d, h:mm a')}</span>
+                        <span>{format(new Date(item.timestamp), 'dd/MM/yyyy, h:mm a')}</span>
                       </div>
                     </div>
                   </div>

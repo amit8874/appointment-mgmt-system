@@ -4,9 +4,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
 import { resolveS3UrlIfNeeded } from './s3Service.js';
+import { escapeHtml, isSafePublicUrl, validateSafeImageOrPdfBuffer } from '../utils/securityHelpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const BACKEND_ROOT = path.resolve(__dirname, '..');
 
 /**
  * Generates a high-fidelity PDF invoice using Puppeteer.
@@ -17,51 +19,83 @@ const __dirname = path.dirname(__filename);
  * @returns {Promise<string>} - Absolute path to the generated PDF
  */
 
-// Helper to get image as base64 for Puppeteer
+// Helper to get image as base64 for Puppeteer (hardened against SSRF, LFI, and SVG XSS)
 const getBase64Image = async (filePath) => {
-  if (!filePath) return null;
+  if (!filePath || typeof filePath !== 'string') return null;
   try {
-    if (filePath.startsWith('http')) {
-      const resolvedPath = await resolveS3UrlIfNeeded(filePath);
+    const trimmedPath = filePath.trim();
+    if (!trimmedPath) return null;
+
+    if (trimmedPath.startsWith('data:image/')) {
+      return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmedPath)
+        ? trimmedPath
+        : null;
+    }
+
+    if (trimmedPath.startsWith('http://') || trimmedPath.startsWith('https://')) {
+      if (!isSafePublicUrl(trimmedPath)) {
+        console.warn('[PDF Service] Blocked unsafe remote image URL');
+        return null;
+      }
+      const resolvedPath = await resolveS3UrlIfNeeded(trimmedPath);
+      if (!isSafePublicUrl(resolvedPath)) {
+        console.warn('[PDF Service] Blocked unsafe resolved image URL');
+        return null;
+      }
       const axios = (await import('axios')).default;
-      const response = await axios.get(resolvedPath, { 
+      const response = await axios.get(resolvedPath, {
         responseType: 'arraybuffer',
-        timeout: 5000 // 5 second timeout for image fetching
+        timeout: 5000,
+        maxRedirects: 2,
+        maxContentLength: 10 * 1024 * 1024,
       });
       const buffer = Buffer.from(response.data, 'binary');
-      
-      let mimeType = response.headers['content-type'] || response.headers['Content-Type'];
-      if (!mimeType || !mimeType.startsWith('image/')) {
-        const cleanUrl = resolvedPath.split('?')[0].toLowerCase();
-        if (cleanUrl.endsWith('.jpg') || cleanUrl.endsWith('.jpeg')) mimeType = 'image/jpeg';
-        else if (cleanUrl.endsWith('.png')) mimeType = 'image/png';
-        else if (cleanUrl.endsWith('.webp')) mimeType = 'image/webp';
-        else if (cleanUrl.endsWith('.svg')) mimeType = 'image/svg+xml';
-        else mimeType = 'image/png';
+      const declaredMime = response.headers['content-type'] || response.headers['Content-Type'] || '';
+      const check = validateSafeImageOrPdfBuffer(buffer, declaredMime);
+      if (!check.valid || check.detectedMime === 'application/pdf') {
+        return null;
       }
-      if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
-
-      return `data:${mimeType};base64,${buffer.toString('base64')}`;
+      return `data:${check.detectedMime};base64,${buffer.toString('base64')}`;
     }
 
-    // Fix for Windows: ensure we don't treat '/uploads/...' as root of the E: drive
-    let absolutePath;
-    if (path.isAbsolute(filePath) && /^[a-zA-Z]:/.test(filePath)) {
-      // It's a full Windows absolute path (e.g., E:\...)
-      absolutePath = filePath;
+    const allowedRoots = [
+      path.resolve(BACKEND_ROOT, 'uploads'),
+      path.resolve(BACKEND_ROOT, 'public'),
+      path.resolve(BACKEND_ROOT, 'assets'),
+      path.resolve(process.cwd(), 'uploads'),
+      path.resolve(process.cwd(), 'public'),
+      path.resolve(process.cwd(), 'assets'),
+    ];
+
+    let candidatePath = null;
+    if (path.isAbsolute(trimmedPath) && /^[a-zA-Z]:/.test(trimmedPath)) {
+      candidatePath = path.resolve(trimmedPath);
     } else {
-      // It's a relative path or absolute from project root (e.g., /uploads/...)
-      const cleanPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
-      absolutePath = path.join(process.cwd(), cleanPath);
+      const cleanRel = trimmedPath.replace(/^[/\\]+/, '');
+      if (cleanRel.split(/[/\\]+/).includes('..')) {
+        return null;
+      }
+      const cwdCandidate = path.resolve(process.cwd(), cleanRel);
+      const rootCandidate = path.resolve(BACKEND_ROOT, cleanRel);
+      candidatePath = fs.existsSync(cwdCandidate) ? cwdCandidate : rootCandidate;
     }
-    
-    if (fs.existsSync(absolutePath)) {
-      const fileBuffer = fs.readFileSync(absolutePath);
-      let ext = path.extname(absolutePath).slice(1).toLowerCase() || 'png';
-      if (ext === 'jpg') ext = 'jpeg';
-      let mimeType = `image/${ext}`;
-      if (ext === 'svg') mimeType = 'image/svg+xml';
-      return `data:${mimeType};base64,${fileBuffer.toString('base64')}`;
+
+    const isWithinAllowedDir = allowedRoots.some((rootDir) => {
+      const rel = path.relative(rootDir, candidatePath);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+    if (!isWithinAllowedDir) {
+      console.warn('[PDF Service] Blocked local path outside allowed asset directories:', trimmedPath);
+      return null;
+    }
+
+    if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+      const fileBuffer = fs.readFileSync(candidatePath);
+      const check = validateSafeImageOrPdfBuffer(fileBuffer);
+      if (!check.valid || check.detectedMime === 'application/pdf') {
+        return null;
+      }
+      return `data:${check.detectedMime};base64,${fileBuffer.toString('base64')}`;
     }
   } catch (err) {
     console.error("Base64 conversion error in pdfService:", err.message);
@@ -118,99 +152,101 @@ const numberToWords = (num) => {
 };
 
 let cachedBrowser = null;
+let browserLaunchPromise = null;
 
 const getBrowser = async () => {
   if (cachedBrowser && cachedBrowser.connected) {
     return cachedBrowser;
   }
-  cachedBrowser = await puppeteer.launch({
-    headless: 'new',
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
-  });
-  return cachedBrowser;
+  if (!browserLaunchPromise) {
+    browserLaunchPromise = puppeteer
+      .launch({
+        headless: 'new',
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+      })
+      .then((browser) => {
+        cachedBrowser = browser;
+        browser.once('disconnected', () => {
+          if (cachedBrowser === browser) cachedBrowser = null;
+          browserLaunchPromise = null;
+        });
+        return browser;
+      })
+      .catch((err) => {
+        cachedBrowser = null;
+        browserLaunchPromise = null;
+        throw err;
+      });
+  }
+  return browserLaunchPromise;
+};
+
+const renderHtmlToPdfBuffer = async (html, pdfOptions, { waitMs = 400, minBytes = 0 } = {}) => {
+  let page = null;
+  try {
+    const browser = await getBrowser();
+    page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      const url = req.url();
+      if (url.startsWith('data:') || url === 'about:blank') {
+        req.continue();
+      } else {
+        req.abort();
+      }
+    });
+    await page.setViewport({ width: 794, height: 1123 });
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const rawPdf = await page.pdf(pdfOptions);
+    const pdfBuffer = Buffer.isBuffer(rawPdf) ? rawPdf : Buffer.from(rawPdf);
+    if (minBytes > 0 && pdfBuffer.length < minBytes) {
+      throw new Error(`Generated PDF is too small (${pdfBuffer.length} bytes). Rendering might have failed.`);
+    }
+    return pdfBuffer;
+  } finally {
+    if (page) await page.close().catch(() => {});
+  }
 };
 
 export const generateInvoicePDF = async (bill, org, template = null) => {
-  let browser = null;
-  let page = null;
   try {
-    const fileName = `Invoice-${bill.billId}.pdf`;
-
-    // 1. Generate HTML Content
     const html = await getInvoiceHtml(bill, org, template);
-
-    // 2. Get Browser and Page
-    console.log(`[PDF] Getting browser instance for ${bill.billId}...`);
-    browser = await getBrowser();
-    page = await browser.newPage();
-    
-    // Set viewport to A4 dimensions at 96 DPI
-    await page.setViewport({ width: 794, height: 1123 });
-
-    // 3. Set HTML content
-    // Since images are base64, we don't need to wait for network
-    await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    
-    // Minimal wait for styles/fonts
-    await new Promise(r => setTimeout(r, 500));
-
-    // 4. Generate PDF Buffer
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '15mm',
-        right: '15mm',
-        bottom: '15mm',
-        left: '15mm'
-      }
-    });
-
-    // 5. Validate Buffer Size
-    if (pdfBuffer.length < 1024) { // 1KB
-      throw new Error(`Generated PDF is too small (${pdfBuffer.length} bytes). Rendering might have failed.`);
-    }
-
+    console.log(`[PDF] Rendering invoice PDF for ${bill.billId}...`);
+    const pdfBuffer = await renderHtmlToPdfBuffer(
+      html,
+      {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' }
+      },
+      { waitMs: 500, minBytes: 1024 }
+    );
     console.log(`[PDF] Successfully generated PDF buffer: (${pdfBuffer.length} bytes)`);
-
     return pdfBuffer;
   } catch (err) {
     console.error(`[PDF GENERATION ERROR]:`, err);
     throw err;
-  } finally {
-    if (page) await page.close();
   }
 };
 
 export const generateQuotationPDF = async (quotation, org, doctorDetails = null) => {
-  let browser = null;
-  let page = null;
   try {
     const html = await getQuotationHtml(quotation, org, doctorDetails);
-    browser = await getBrowser();
-    page = await browser.newPage();
-    await page.setViewport({ width: 794, height: 1123 });
-    await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    await new Promise(r => setTimeout(r, 400));
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '15mm',
-        right: '15mm',
-        bottom: '15mm',
-        left: '15mm'
-      }
-    });
-    if (pdfBuffer.length < 1024) {
-      throw new Error(`Generated Quotation PDF is too small (${pdfBuffer.length} bytes)`);
-    }
-    return pdfBuffer;
+    return await renderHtmlToPdfBuffer(
+      html,
+      {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' }
+      },
+      { waitMs: 400, minBytes: 1024 }
+    );
   } catch (err) {
     console.error(`[QUOTATION PDF GENERATION ERROR]:`, err);
     throw err;
-  } finally {
-    if (page) await page.close();
   }
 };
 
@@ -285,13 +321,23 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
   if (items.length > 0) {
     itemsRowsHtml = items.map((item, index) => {
       const teethList = (item.teeth && item.teeth.length > 0) ? item.teeth.join(', ') : item.toothDisplay;
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const unitCost = item.unitCost !== undefined && item.unitCost !== null
+        ? Number(item.unitCost)
+        : Math.round(((Number(item.totalCost) || 0) / qty) * 100) / 100;
       return `
         <tr>
           <td style="text-align: center; border-bottom: 1px dotted #cbd5e0; padding: 12px 8px; vertical-align: top;">${index + 1}.</td>
           <td style="border-bottom: 1px dotted #cbd5e0; padding: 12px 10px; text-align: left; vertical-align: top;">
-            <div style="font-weight: 700; font-size: 13px; color: #1e293b;">${item.procedure}</div>
-            ${teethList ? `<div style="font-size: 11px; color: #64748b; margin-top: 3px; font-weight: 600;">Teeth Reference: ${teethList}</div>` : ''}
-            ${item.notes ? `<div style="font-size: 10px; color: #94a3b8; margin-top: 2px; font-style: italic;">${item.notes}</div>` : ''}
+            <div style="font-weight: 700; font-size: 13px; color: #1e293b;">${escapeHtml(item.procedure)}</div>
+            ${teethList ? `<div style="font-size: 11px; color: #64748b; margin-top: 3px; font-weight: 600;">Teeth Reference: ${escapeHtml(teethList)}</div>` : ''}
+            ${item.notes ? `<div style="font-size: 10px; color: #94a3b8; margin-top: 2px; font-style: italic;">${escapeHtml(item.notes)}</div>` : ''}
+          </td>
+          <td style="text-align: center; border-bottom: 1px dotted #cbd5e0; padding: 12px 8px; font-weight: 700; font-size: 12px; color: #334155; vertical-align: top;">
+            ${qty}
+          </td>
+          <td style="text-align: right; border-bottom: 1px dotted #cbd5e0; padding: 12px 10px; font-weight: 600; font-size: 12px; color: #475569; vertical-align: top;">
+            ${formatCurrency(unitCost)}
           </td>
           <td style="text-align: right; border-bottom: 1px dotted #cbd5e0; padding: 12px 10px; font-weight: 800; font-size: 13px; color: #0f172a; vertical-align: top;">
             ${formatCurrency(item.totalCost)} INR
@@ -302,7 +348,7 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
   } else {
     itemsRowsHtml = `
       <tr>
-        <td colspan="3" style="text-align: center; padding: 20px; color: #94a3b8; font-style: italic;">
+        <td colspan="5" style="text-align: center; padding: 20px; color: #94a3b8; font-style: italic;">
           No procedures specified.
         </td>
       </tr>
@@ -544,19 +590,19 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
                 <div style="display: flex; align-items: center;">
                   ${logoBase64 ? `<img src="${logoBase64}" class="clinic-logo" />` : ''}
                   <div>
-                    <h1 class="clinic-title">${clinicName}</h1>
-                    ${clinicSubtitle ? `<p class="clinic-subtitle">${clinicSubtitle}</p>` : ''}
-                    ${clinicAddress ? `<p class="clinic-detail">${clinicAddress}</p>` : ''}
-                    ${clinicWebsite ? `<p class="clinic-detail">Website: ${clinicWebsite}</p>` : ''}
-                    ${clinicPhone ? `<p class="clinic-detail">Phone: ${clinicPhone}</p>` : ''}
+                    <h1 class="clinic-title">${escapeHtml(clinicName)}</h1>
+                    ${clinicSubtitle ? `<p class="clinic-subtitle">${escapeHtml(clinicSubtitle)}</p>` : ''}
+                    ${clinicAddress ? `<p class="clinic-detail">${escapeHtml(clinicAddress)}</p>` : ''}
+                    ${clinicWebsite ? `<p class="clinic-detail">Website: ${escapeHtml(clinicWebsite)}</p>` : ''}
+                    ${clinicPhone ? `<p class="clinic-detail">Phone: ${escapeHtml(clinicPhone)}</p>` : ''}
                   </div>
                 </div>
               </td>
               <td style="width: 42%; text-align: right;">
-                <h2 class="doctor-title">Dr. ${attendingDoctorName}</h2>
-                ${attendingDoctorSpecialization ? `<p class="doctor-specialization">${attendingDoctorSpecialization}</p>` : ''}
-                ${attendingDoctorQualLines.length > 0 ? attendingDoctorQualLines.map(l => `<p class="doctor-qualification">${l}</p>`).join('') : ''}
-                ${attendingDoctorRegNo ? `<p class="doctor-reg">${attendingDoctorRegNo}</p>` : ''}
+                <h2 class="doctor-title">Dr. ${escapeHtml(attendingDoctorName)}</h2>
+                ${attendingDoctorSpecialization ? `<p class="doctor-specialization">${escapeHtml(attendingDoctorSpecialization)}</p>` : ''}
+                ${attendingDoctorQualLines.length > 0 ? attendingDoctorQualLines.map(l => `<p class="doctor-qualification">${escapeHtml(l)}</p>`).join('') : ''}
+                ${attendingDoctorRegNo ? `<p class="doctor-reg">${escapeHtml(attendingDoctorRegNo)}</p>` : ''}
               </td>
             </tr>
           </table>
@@ -568,23 +614,23 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
               <td style="width: 55%; text-align: left;">
                 <div class="patient-name" style="margin-bottom: 3px;">
                   <span class="patient-label">Patient Name : </span>
-                  <b>${patientName}</b>
+                  <b>${escapeHtml(patientName)}</b>
                 </div>
                 <div class="patient-label" style="margin-bottom: 3px;">
-                  Age / Gender : <span class="patient-value font-bold">${patientAge} / ${patientGender}</span>
+                  Age / Gender : <span class="patient-value font-bold">${escapeHtml(patientAge)} / ${escapeHtml(patientGender)}</span>
                 </div>
                 <div class="patient-label">
-                  Mobile No : <span class="patient-value font-bold">${patientMobile}</span>
+                  Mobile No : <span class="patient-value font-bold">${escapeHtml(patientMobile)}</span>
                 </div>
               </td>
               <td style="width: 45%; text-align: right;">
                 <div class="patient-value" style="margin-bottom: 3px;">
-                  Estimate Date : <span class="meta-bold">${quotationDate}</span>
+                  Estimate Date : <span class="meta-bold">${escapeHtml(quotationDate)}</span>
                 </div>
                 <div class="patient-value" style="margin-bottom: 3px;">
-                  Valid Until : <span class="meta-bold" style="color: #b45309;">${validUntilDate}</span>
+                  Valid Until : <span class="meta-bold" style="color: #b45309;">${escapeHtml(validUntilDate)}</span>
                 </div>
-                ${patientLocation ? `<div class="patient-value" style="font-size: 11px;">Address : ${patientLocation}</div>` : ''}
+                ${patientLocation ? `<div class="patient-value" style="font-size: 11px;">Address : ${escapeHtml(patientLocation)}</div>` : ''}
               </td>
             </tr>
           </table>
@@ -593,12 +639,12 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
 
           <div class="meta-row">
             <div>
-              <div class="meta-doctor-by">Attending Consultant: Dr. ${attendingDoctorName.toUpperCase()}</div>
+              <div class="meta-doctor-by">Attending Consultant: Dr. ${escapeHtml(attendingDoctorName.toUpperCase())}</div>
               <h2 class="meta-title">TREATMENT ESTIMATE / QUOTATION</h2>
             </div>
             <div class="meta-details">
-              <div>Estimate Number: <span class="meta-bold">${quotationNumber}</span></div>
-              <div>Issue Date: <span class="meta-bold">${quotationDate}</span></div>
+              <div>Estimate Number: <span class="meta-bold">${escapeHtml(quotationNumber)}</span></div>
+              <div>Issue Date: <span class="meta-bold">${escapeHtml(quotationDate)}</span></div>
               <div>Validity: <span class="meta-bold">30 Days</span></div>
             </div>
           </div>
@@ -606,9 +652,11 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
           <table class="items-table">
             <thead>
               <tr>
-                <th style="width: 8%; text-align: center;">#</th>
-                <th style="width: 62%;">Proposed Treatments & Procedures</th>
-                <th style="width: 30%; text-align: right;">Estimated Cost INR</th>
+                <th style="width: 7%; text-align: center;">#</th>
+                <th style="width: 45%;">Proposed Treatments & Procedures</th>
+                <th style="width: 10%; text-align: center;">Units</th>
+                <th style="width: 18%; text-align: right;">Unit Price</th>
+                <th style="width: 20%; text-align: right;">Total (INR)</th>
               </tr>
             </thead>
             <tbody>
@@ -620,7 +668,7 @@ async function getQuotationHtml(quotation, org, doctorDetails = null) {
             <div class="financials-left">
               <div class="notes-box">
                 <div class="notes-title">Clinical Notes & Validity:</div>
-                <div>${quotation.notes || 'This estimate is provided based on the initial clinical examination and is valid for 30 days. Final procedure steps may adjust depending on diagnostic radiographs or surgical findings during execution.'}</div>
+                <div>${escapeHtml(quotation.notes || 'This estimate is provided based on the initial clinical examination and is valid for 30 days. Final procedure steps may adjust depending on diagnostic radiographs or surgical findings during execution.')}</div>
                 <div style="margin-top: 8px; font-weight: bold; font-size: 10px; color: #64748b;">
                   * Note: This is an estimated cost quotation and not a final tax invoice or payment receipt.
                 </div>
@@ -693,9 +741,9 @@ const generateInstallmentsSection = (bill) => {
   
   const rows = bill.installments.map(inst => `
     <tr style="border-bottom: 1px solid #e2e8f0;">
-      <td style="padding: 8px; text-align: left;">${formatDate(inst.date)}</td>
-      <td style="padding: 8px; text-align: left;">${bill.patientName || 'Walk-in Patient'}</td>
-      <td style="padding: 8px; text-align: left;">${inst.paymentMethod || 'N/A'}</td>
+      <td style="padding: 8px; text-align: left;">${escapeHtml(formatDate(inst.date))}</td>
+      <td style="padding: 8px; text-align: left;">${escapeHtml(bill.patientName || 'Walk-in Patient')}</td>
+      <td style="padding: 8px; text-align: left;">${escapeHtml(inst.paymentMethod || 'N/A')}</td>
       <td style="padding: 8px; text-align: right; font-weight: bold;">${formatVal(inst.amount)}</td>
     </tr>
   `).join('');
@@ -886,30 +934,30 @@ async function getOviaanDefaultPharmacyHtml(bill, org, template) {
               ${logoBase64 ? `<img src="${logoBase64}" class="logo-img" />` : '<span style="font-weight:bold;">Logo</span>'}
             </div>
             <div class="clinic-details">
-              <div class="clinic-name">${clinicName}</div>
-              <div class="clinic-info">${clinicAddress}</div>
-              <div class="clinic-info">${clinicEmail} and</div>
-              <div class="clinic-info">${clinicPhone}</div>
+              <div class="clinic-name">${escapeHtml(clinicName)}</div>
+              <div class="clinic-info">${escapeHtml(clinicAddress)}</div>
+              <div class="clinic-info">${escapeHtml(clinicEmail)} and</div>
+              <div class="clinic-info">${escapeHtml(clinicPhone)}</div>
             </div>
             <div style="width:100px;"></div>
           </div>
         `}
-        ${showGst ? `<div class="gst-section">GST NO : ${gstNumber}</div>` : ''}
+        ${showGst ? `<div class="gst-section">GST NO : ${escapeHtml(gstNumber || 'N/A')}</div>` : ''}
         <div class="title-container"><div class="invoice-title">INVOICE / RECEIPT</div></div>
         <div class="details">
           <div class="details-left">
-            <div class="row"><span class="label">Patient Name :</span><span class="value">${patientName}</span></div>
-            <div class="row"><span class="label">Patient ID :</span><span class="value">${patientId}</span></div>
-            <div class="row"><span class="label">Mobile No :</span><span class="value">${finalMobile}</span></div>
-            <div class="row"><span class="label">Patient Age :</span><span class="value">${age ? `${age} Years` : 'N/A'}</span></div>
-            <div class="row"><span class="label">Gender :</span><span class="value">${gender}</span></div>
-            <div class="row"><span class="label">Dr.Name :</span><span class="value">${doctorName}</span></div>
-            ${patientAddress && patientAddress !== 'N/A' ? `<div class="row"><span class="label">Address :</span><span class="value">${patientAddress}</span></div>` : ''}
+            <div class="row"><span class="label">Patient Name :</span><span class="value">${escapeHtml(patientName)}</span></div>
+            <div class="row"><span class="label">Patient ID :</span><span class="value">${escapeHtml(patientId)}</span></div>
+            <div class="row"><span class="label">Mobile No :</span><span class="value">${escapeHtml(finalMobile)}</span></div>
+            <div class="row"><span class="label">Patient Age :</span><span class="value">${age ? `${escapeHtml(age)} Years` : 'N/A'}</span></div>
+            <div class="row"><span class="label">Gender :</span><span class="value">${escapeHtml(gender)}</span></div>
+            <div class="row"><span class="label">Dr.Name :</span><span class="value">${escapeHtml(doctorName)}</span></div>
+            ${patientAddress && patientAddress !== 'N/A' ? `<div class="row"><span class="label">Address :</span><span class="value">${escapeHtml(patientAddress)}</span></div>` : ''}
           </div>
           <div class="details-right">
-            <div class="row"><span class="label">Bill Date :</span><span class="value">${billDate}</span></div>
-            <div class="row"><span class="label">Receipt No :</span><span class="value">${receiptNumber}</span></div>
-            <div class="row"><span class="label">Bill No :</span><span class="value">${billNo}</span></div>
+            <div class="row"><span class="label">Bill Date :</span><span class="value">${escapeHtml(billDate)}</span></div>
+            <div class="row"><span class="label">Receipt No :</span><span class="value">${escapeHtml(receiptNumber)}</span></div>
+            <div class="row"><span class="label">Bill No :</span><span class="value">${escapeHtml(billNo)}</span></div>
           </div>
         </div>
         <table>
@@ -943,10 +991,10 @@ async function getOviaanDefaultPharmacyHtml(bill, org, template) {
                 <tr>
                   <td style="text-align: center;">${index + 1}</td>
                   <td style="text-align: left;">
-                    <div style="font-weight:bold;">${name}</div>
+                    <div style="font-weight:bold;">${escapeHtml(name)}</div>
                   </td>
-                  <td style="text-align: center;">${batch}</td>
-                  <td style="text-align: center;">${expiry}</td>
+                  <td style="text-align: center;">${escapeHtml(batch)}</td>
+                  <td style="text-align: center;">${escapeHtml(expiry)}</td>
                   <td style="text-align: right;">${mrp}</td>
                   <td style="text-align: right;">${rate}</td>
                   <td style="text-align: center;">${qty}</td>
@@ -960,14 +1008,14 @@ async function getOviaanDefaultPharmacyHtml(bill, org, template) {
         </table>
         ${generateInstallmentsSection(bill)}
         <div class="payment-row">
-          <span>Pay Mode : ${paymentMode.toUpperCase()}</span>
+          <span>Pay Mode : ${escapeHtml(paymentMode.toUpperCase())}</span>
           <span>GST SUMMARY: Included in Total</span>
           <span style="width:200px; text-align:right;">GRAND TOTAL : ₹${formatCurrency(finalTotal)}</span>
         </div>
         <div class="bottom-section">
           <div class="bottom-left">
             <p style="font-weight:bold; margin:0;">Amount in Words:</p>
-            <p style="margin:2px 0; text-transform:capitalize;">${amountInWords} Only</p>
+            <p style="margin:2px 0; text-transform:capitalize;">${escapeHtml(amountInWords)} Only</p>
           </div>
           <div class="bottom-right">
           <div class="amount-row"><span class="amount-label">Gross Total :</span><span class="amount-value">${formatCurrency(initialGross)}</span></div>
@@ -1038,7 +1086,7 @@ async function getInvoiceHtml(bill, org, template) {
 
   // Clinic Details
   let logoBase64 = org.branding?.logo ? await getBase64Image(org.branding.logo) : (org.logo ? await getBase64Image(org.logo) : null);
-  const rawClinicName = org.branding?.clinicName || org.clinicName || org.name || 'Manomay Dental Care';
+  const rawClinicName = org.branding?.clinicName || org.clinicName || org.name || 'Dental Care Clinic';
   const parsedClinic = (() => {
     const match = rawClinicName.match(/\(([^)]+)\)/);
     if (match) {
@@ -1052,30 +1100,23 @@ async function getInvoiceHtml(bill, org, template) {
   const clinicName = parsedClinic.name;
   const clinicSubtitle = parsedClinic.subtitle;
   const cleanClinicName = String(clinicName).toLowerCase().replace(/[^a-z0-9]/g, '');
-  const clinicWebsite = org.website || org.branding?.website || `www.${cleanClinicName}.in`;
-  const clinicPhone = org.phone || org.branding?.phone || '+919354303128';
+  const clinicWebsite = org.website || org.branding?.website || (cleanClinicName ? `www.${cleanClinicName}.in` : '');
+  const clinicPhone = org.phone || org.branding?.phone || '';
   const clinicAddress = formatAddress(org.address || org.location || org.clinicAddress || org.branding?.address);
 
   // Doctor Details
-  const isManomay = String(clinicName).toLowerCase().includes('manomay');
-  const attendingDoctorName = doctorDetails?.name || bill.doctorName || (isManomay ? 'Parimal Anand' : 'Attending Doctor');
+  const attendingDoctorName = doctorDetails?.name || bill.doctorName || 'Attending Doctor';
   const rawDoctorSpec = doctorDetails?.specialization || doctorDetails?.specialty || doctorDetails?.department || bill.doctorSpecialization || bill.specialty || '';
   let formattedSpec = rawDoctorSpec.trim();
   if (formattedSpec.toLowerCase() === 'dental' || formattedSpec.toLowerCase() === 'dentist') {
     formattedSpec = 'Dental Surgeon';
   }
-  const attendingDoctorSpecialization = formattedSpec 
-    ? `( ${formattedSpec} )` 
-    : (isManomay ? '( Periodontist, Oral Implantologist & Laser Specialist )' : '');
-  const attendingDoctorQualification = doctorDetails?.qualification 
-    ? doctorDetails.qualification 
-    : (isManomay ? 'B.D.S(Manipal), M.D.S(M.A.M.C. New Delhi)' : '');
+  const attendingDoctorSpecialization = formattedSpec ? `( ${formattedSpec} )` : '';
+  const attendingDoctorQualification = doctorDetails?.qualification || '';
   const attendingDoctorQualLines = String(attendingDoctorQualification || '').split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
   const attendingDoctorRegNo = doctorDetails?.registrationNumber 
     ? `Reg. No.${doctorDetails.registrationNumber}` 
-    : (doctorDetails?.licenseNumber 
-        ? `Reg. No.${doctorDetails.licenseNumber}` 
-        : (isManomay ? 'Reg. No.A-14880' : ''));
+    : (doctorDetails?.licenseNumber ? `Reg. No.${doctorDetails.licenseNumber}` : '');
 
   // Doctor Stamp & Signature resolution
   let stampBase64 = null;
@@ -1169,13 +1210,13 @@ async function getInvoiceHtml(bill, org, template) {
   let itemsRowsHtml = '';
   if (items.length > 0) {
     itemsRowsHtml = items.map((item, index) => {
-      let desc = item.description || item.procedureName || item.medicineName || 'Treatment';
+      let desc = escapeHtml(item.description || item.procedureName || item.medicineName || 'Treatment');
       if (item.toothNumber) {
-        desc += ` (Tooth: ${item.toothNumber})`;
+        desc += ` (Tooth: ${escapeHtml(item.toothNumber)})`;
       }
       const itemPayMode = item.paymentMode || item.paymentMethod;
       if (itemPayMode && itemPayMode !== 'N/A') {
-        desc += ` <span style="font-size: 10px; font-weight: 700; color: #4338ca; background: #e0e7ff; padding: 2px 6px; border-radius: 4px; display: inline-block; margin-left: 6px;">[${itemPayMode}]</span>`;
+        desc += ` <span style="font-size: 10px; font-weight: 700; color: #4338ca; background: #e0e7ff; padding: 2px 6px; border-radius: 4px; display: inline-block; margin-left: 6px;">[${escapeHtml(itemPayMode)}]</span>`;
       }
       const unitCost = item.unitPrice || item.price || item.cost || 0;
       const qty = item.qty || item.quantity || 1;
@@ -1186,7 +1227,7 @@ async function getInvoiceHtml(bill, org, template) {
           <td style="text-align: center; border-bottom: 1px dotted #cbd5e0; padding: 10px 5px;">${index + 1}.</td>
           <td style="border-bottom: 1px dotted #cbd5e0; padding: 10px 5px;">
             <div style="font-weight: bold; color: #2d3748;">${desc}</div>
-            <div class="item-date">Date &nbsp; &nbsp; ${formatDate(item.date || bill.date || bill.createdAt)}</div>
+            <div class="item-date">Date &nbsp; &nbsp; ${escapeHtml(formatDate(item.date || bill.date || bill.createdAt))}</div>
           </td>
           <td style="text-align: right; border-bottom: 1px dotted #cbd5e0; padding: 10px 5px;">${formatCurrency(unitCost)}</td>
           <td style="text-align: center; border-bottom: 1px dotted #cbd5e0; padding: 10px 5px;">${qty}</td>
@@ -1223,10 +1264,10 @@ async function getInvoiceHtml(bill, org, template) {
       const treatmentDesc = inst.procedureName || inst.notes || '';
       return `
         <tr>
-          <td>${formatDate(inst.date)}</td>
-          <td style="font-weight: 600;">${receiptNo}</td>
-          <td><span style="font-weight: 700;">${inst.paymentMethod || 'Cash'}</span></td>
-          <td style="font-size: 11px; color: #475569;">${treatmentDesc || '&mdash;'}</td>
+          <td>${escapeHtml(formatDate(inst.date))}</td>
+          <td style="font-weight: 600;">${escapeHtml(receiptNo)}</td>
+          <td><span style="font-weight: 700;">${escapeHtml(inst.paymentMethod || 'Cash')}</span></td>
+          <td style="font-size: 11px; color: #475569;">${treatmentDesc ? escapeHtml(treatmentDesc) : '&mdash;'}</td>
           <td style="text-align: right; font-weight: bold;">${formatCurrency(inst.amount)}</td>
         </tr>
       `;
@@ -1237,10 +1278,10 @@ async function getInvoiceHtml(bill, org, template) {
       const mode = it.paymentMode || it.paymentMethod || bill.paymentMethod || 'Cash';
       return `
         <tr>
-          <td>${formatDate(bill.date || bill.createdAt)}</td>
-          <td style="font-weight: 600;">${receiptNo}</td>
-          <td><span style="font-weight: 700;">${mode}</span></td>
-          <td style="font-size: 11px; color: #475569;">${it.description || it.procedureName || 'Procedure'}</td>
+          <td>${escapeHtml(formatDate(bill.date || bill.createdAt))}</td>
+          <td style="font-weight: 600;">${escapeHtml(receiptNo)}</td>
+          <td><span style="font-weight: 700;">${escapeHtml(mode)}</span></td>
+          <td style="font-size: 11px; color: #475569;">${escapeHtml(it.description || it.procedureName || 'Procedure')}</td>
           <td style="text-align: right; font-weight: bold;">${formatCurrency(it.subtotal || it.price || 0)}</td>
         </tr>
       `;
@@ -1248,9 +1289,9 @@ async function getInvoiceHtml(bill, org, template) {
   } else {
     paymentRowsHtml = `
       <tr>
-        <td>${formatDate(bill.date || bill.createdAt)}</td>
-        <td style="font-weight: 600;">${baseReceiptNo}</td>
-        <td><span style="font-weight: 700;">${bill.paymentMethod === 'Multiple' ? 'Cash' : (bill.paymentMethod || 'Cash')}</span></td>
+        <td>${escapeHtml(formatDate(bill.date || bill.createdAt))}</td>
+        <td style="font-weight: 600;">${escapeHtml(baseReceiptNo)}</td>
+        <td><span style="font-weight: 700;">${escapeHtml(bill.paymentMethod === 'Multiple' ? 'Cash' : (bill.paymentMethod || 'Cash'))}</span></td>
         <td style="font-size: 11px; color: #475569;">General Consultation</td>
         <td style="text-align: right; font-weight: bold;">${formatCurrency(bill.paidAmount || bill.amount)}</td>
       </tr>
@@ -1590,19 +1631,19 @@ async function getInvoiceHtml(bill, org, template) {
                 <div style="display: flex; align-items: center;">
                   ${logoBase64 ? `<img src="${logoBase64}" class="clinic-logo" />` : ''}
                   <div>
-                    <h1 class="clinic-title">${clinicName}</h1>
-                    ${clinicSubtitle ? `<p class="clinic-subtitle">${clinicSubtitle}</p>` : ''}
-                    ${clinicAddress ? `<p class="clinic-detail">${clinicAddress}</p>` : ''}
-                    ${clinicWebsite ? `<p class="clinic-detail">Website: ${clinicWebsite}</p>` : ''}
-                    ${clinicPhone ? `<p class="clinic-detail">Phone: ${clinicPhone}</p>` : ''}
+                    <h1 class="clinic-title">${escapeHtml(clinicName)}</h1>
+                    ${clinicSubtitle ? `<p class="clinic-subtitle">${escapeHtml(clinicSubtitle)}</p>` : ''}
+                    ${clinicAddress ? `<p class="clinic-detail">${escapeHtml(clinicAddress)}</p>` : ''}
+                    ${clinicWebsite ? `<p class="clinic-detail">Website: ${escapeHtml(clinicWebsite)}</p>` : ''}
+                    ${clinicPhone ? `<p class="clinic-detail">Phone: ${escapeHtml(clinicPhone)}</p>` : ''}
                   </div>
                 </div>
               </td>
               <td class="doctor-col">
-                <h2 class="doctor-title">Dr. ${attendingDoctorName}</h2>
-                ${attendingDoctorSpecialization ? `<p class="doctor-specialization">${attendingDoctorSpecialization}</p>` : ''}
-                ${attendingDoctorQualLines.length > 0 ? attendingDoctorQualLines.map(l => `<p class="doctor-qualification">${l}</p>`).join('') : ''}
-                ${attendingDoctorRegNo ? `<p class="doctor-reg">${attendingDoctorRegNo}</p>` : ''}
+                <h2 class="doctor-title">Dr. ${escapeHtml(attendingDoctorName)}</h2>
+                ${attendingDoctorSpecialization ? `<p class="doctor-specialization">${escapeHtml(attendingDoctorSpecialization)}</p>` : ''}
+                ${attendingDoctorQualLines.length > 0 ? attendingDoctorQualLines.map(l => `<p class="doctor-qualification">${escapeHtml(l)}</p>`).join('') : ''}
+                ${attendingDoctorRegNo ? `<p class="doctor-reg">${escapeHtml(attendingDoctorRegNo)}</p>` : ''}
               </td>
             </tr>
           </table>
@@ -1612,30 +1653,30 @@ async function getInvoiceHtml(bill, org, template) {
               <td class="patient-col-left">
                 <div class="patient-row-item">
                   <span class="patient-label">Patient Name:</span>
-                  <span class="patient-value">${patientName}</span>
+                  <span class="patient-value">${escapeHtml(patientName)}</span>
                 </div>
                 <div class="patient-row-item">
                   <span class="patient-label">Patient ID:</span>
-                  <span class="patient-value">${patientId}</span>
+                  <span class="patient-value">${escapeHtml(patientId)}</span>
                 </div>
                 <div class="patient-row-item">
                   <span class="patient-label">Mobile No:</span>
-                  <span class="patient-value">${finalMobile}</span>
+                  <span class="patient-value">${escapeHtml(finalMobile)}</span>
                 </div>
               </td>
               <td class="patient-col-right">
                 <div class="patient-row-item">
                   <span class="patient-label">Age / Gender:</span>
-                  <span class="patient-value">${finalAge} / ${finalGender}</span>
+                  <span class="patient-value">${escapeHtml(finalAge)} / ${escapeHtml(finalGender)}</span>
                 </div>
                 <div class="patient-row-item">
                   <span class="patient-label">Date:</span>
-                  <span class="patient-value">${invoiceDate}</span>
+                  <span class="patient-value">${escapeHtml(invoiceDate)}</span>
                 </div>
                 ${patientLocation ? `
                 <div class="patient-row-item">
                   <span class="patient-label">Address:</span>
-                  <span class="patient-value" style="font-size: 11px;">${patientLocation}</span>
+                  <span class="patient-value" style="font-size: 11px;">${escapeHtml(patientLocation)}</span>
                 </div>` : ''}
               </td>
             </tr>
@@ -1645,14 +1686,14 @@ async function getInvoiceHtml(bill, org, template) {
             <tr>
               <td class="meta-box-left">
                 <div class="meta-doctor-by">Attending Doctor</div>
-                <div style="font-size: 13px; font-weight: 900; color: #000;">Dr. ${attendingDoctorName.toUpperCase()}</div>
+                <div style="font-size: 13px; font-weight: 900; color: #000;">Dr. ${escapeHtml(attendingDoctorName.toUpperCase())}</div>
                 <div class="meta-title">INVOICE / RECEIPT</div>
               </td>
               <td class="meta-box-right">
                 <div class="meta-details">
-                  <div>Invoice Number: <span class="meta-bold">${invoiceNumber}</span></div>
-                  <div>Receipt Number: <span class="meta-bold">${receiptNumber}</span></div>
-                  <div>Billing Date: <span class="meta-bold">${invoiceDate}</span></div>
+                  <div>Invoice Number: <span class="meta-bold">${escapeHtml(invoiceNumber)}</span></div>
+                  <div>Receipt Number: <span class="meta-bold">${escapeHtml(receiptNumber)}</span></div>
+                  <div>Billing Date: <span class="meta-bold">${escapeHtml(invoiceDate)}</span></div>
                 </div>
               </td>
             </tr>
@@ -1748,9 +1789,15 @@ async function getInvoiceHtml(bill, org, template) {
 
 
 function getInvoiceCSS(metadata) {
-  const primary = metadata.primaryColor || '#3b82f6';
-  const secondary = metadata.secondaryColor || '#1e293b';
-  const font = metadata.fontFamily || 'sans-serif';
+  const safeColor = (val, fallback) =>
+    /^(#[0-9a-fA-F]{3,8}|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)|[a-zA-Z]{2,20})$/.test(String(val || '').trim())
+      ? String(val).trim()
+      : fallback;
+  const primary = safeColor(metadata?.primaryColor, '#3b82f6');
+  const secondary = safeColor(metadata?.secondaryColor, '#1e293b');
+  const font = /^[a-zA-Z0-9\s,'"-]{1,60}$/.test(String(metadata?.fontFamily || '').trim())
+    ? String(metadata.fontFamily).trim()
+    : 'sans-serif';
 
   return `
     :root {
@@ -1902,7 +1949,7 @@ function generateItemsTable(items = [], type = 'standard', discount = 0) {
 
     return `
       <tr style="border-bottom: 1px solid #f1f5f9;">
-        <td style="padding: ${padding};">${description}</td>
+        <td style="padding: ${padding};">${escapeHtml(description)}</td>
         <td style="padding: ${padding}; text-align: center;">${qty}</td>
         <td style="padding: ${padding}; text-align: right;">${formatCurrency(price)}</td>
         <td style="padding: ${padding}; text-align: right; font-weight: bold;">${formatCurrency(subtotal)}</td>
@@ -1917,7 +1964,7 @@ function generateItemsTable(items = [], type = 'standard', discount = 0) {
     
     html += `
       <tr style="color: #e11d48; font-weight: 500; font-style: italic; ${bgColor}">
-        <td style="padding: ${padding};" colspan="3">${label}</td>
+        <td style="padding: ${padding};" colspan="3">${escapeHtml(label)}</td>
         <td style="padding: ${padding}; text-align: right;">-${formatCurrency(discount)}</td>
       </tr>
     `;
@@ -2029,33 +2076,18 @@ export const generateBillingStatementPDF = async (bills, patient, org, template 
       </html>
     `;
 
-    browser = await getBrowser();
-    page = await browser.newPage();
-    await page.setViewport({ width: 794, height: 1123 });
-    await page.setContent(combinedHtml, { waitUntil: 'domcontentloaded' });
-    await new Promise(r => setTimeout(r, 600));
-
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '15mm',
-        right: '15mm',
-        bottom: '15mm',
-        left: '15mm'
-      }
-    });
-
-    if (pdfBuffer.length < 1024) {
-      throw new Error(`Generated PDF is too small (${pdfBuffer.length} bytes). Rendering might have failed.`);
-    }
-
-    return pdfBuffer;
+    return await renderHtmlToPdfBuffer(
+      combinedHtml,
+      {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' }
+      },
+      { waitMs: 600, minBytes: 1024 }
+    );
   } catch (err) {
     console.error(`[STATEMENT PDF ERROR]:`, err);
     throw err;
-  } finally {
-    if (page) await page.close();
   }
 };
 
@@ -2068,12 +2100,12 @@ function getStatementHtml(bills, patient, org) {
     <div class="bill-section mb-8 pb-4 border-b border-gray-100">
       <div class="flex justify-between items-center mb-4">
         <div>
-          <p class="text-sm font-bold text-slate-800">Invoice #${bill.invoiceNumber || bill.billId}</p>
-          <p class="text-xs text-slate-500">${new Date(bill.date || bill.createdAt).toLocaleDateString()}</p>
+          <p class="text-sm font-bold text-slate-800">Invoice #${escapeHtml(bill.invoiceNumber || bill.billId)}</p>
+          <p class="text-xs text-slate-500">${escapeHtml(new Date(bill.date || bill.createdAt).toLocaleDateString('en-GB'))}</p>
         </div>
         <div class="text-right">
           <span class="text-xs px-2 py-1 rounded-full font-bold uppercase ${bill.status === 'Paid' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">
-            ${bill.status}
+            ${escapeHtml(bill.status)}
           </span>
         </div>
       </div>
@@ -2119,20 +2151,20 @@ function getStatementHtml(bills, patient, org) {
       <div class="invoice-wrapper p-12">
         <div class="flex justify-between items-start mb-12 border-b-4 pb-8" style="border-color: #3b82f6;">
           <div>
-            <h1 class="text-4xl font-black uppercase tracking-tighter" style="color: #3b82f6;">${org.clinicName || org.name || 'Clinic Name'}</h1>
-            <p class="text-sm opacity-70">${formatAddress(org.address || org.location)}</p>
-            <p class="text-sm opacity-70">Ph: ${org.phone || ''} | ${org.email || ''}</p>
+            <h1 class="text-4xl font-black uppercase tracking-tighter" style="color: #3b82f6;">${escapeHtml(org.clinicName || org.name || 'Clinic Name')}</h1>
+            <p class="text-sm opacity-70">${escapeHtml(formatAddress(org.address || org.location))}</p>
+            <p class="text-sm opacity-70">Ph: ${escapeHtml(org.phone || '')} | ${escapeHtml(org.email || '')}</p>
           </div>
           <div class="text-right">
             <h2 class="text-4xl font-black opacity-10 mb-2">STATEMENT</h2>
-            <p class="text-sm font-bold">Date: ${new Date().toLocaleDateString()}</p>
+            <p class="text-sm font-bold">Date: ${escapeHtml(new Date().toLocaleDateString('en-GB'))}</p>
           </div>
         </div>
 
         <div class="mb-12 bg-gray-50 p-6 rounded-xl border border-gray-100">
           <p class="text-xs uppercase font-black opacity-40 mb-1 tracking-widest">Patient Details</p>
-          <p class="text-xl font-bold">${patient.fullName || `${patient.firstName} ${patient.lastName}`}</p>
-          <p class="text-sm opacity-60">Patient ID: ${patient.patientId}</p>
+          <p class="text-xl font-bold">${escapeHtml(patient.fullName || `${patient.firstName || ''} ${patient.lastName || ''}`.trim())}</p>
+          <p class="text-sm opacity-60">Patient ID: ${escapeHtml(patient.patientId)}</p>
         </div>
 
         <div class="statement-summary mb-12 grid grid-cols-5 gap-4">
@@ -2174,35 +2206,20 @@ function getStatementHtml(bills, patient, org) {
  * Generates a high-fidelity PDF prescription.
  */
 export const generatePrescriptionPDF = async (prescriptionData, patientData, org, template = null, doctorDetails = {}) => {
-  let browser = null;
-  let page = null;
   try {
     const html = await getPrescriptionHtml(prescriptionData, patientData, org, template, doctorDetails);
-    
-    browser = await getBrowser();
-    page = await browser.newPage();
-    await page.setViewport({ width: 794, height: 1123 });
-    await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    await new Promise(r => setTimeout(r, 500));
-
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '0mm',
-        right: '0mm',
-        bottom: '0mm',
-        left: '0mm'
-      }
-    });
-
-    return pdfBuffer;
+    return await renderHtmlToPdfBuffer(
+      html,
+      {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' }
+      },
+      { waitMs: 500 }
+    );
   } catch (err) {
     console.error(`[PRESCRIPTION PDF ERROR]:`, err);
     throw err;
-  } finally {
-    // DO NOT close browser, just close page to keep browser cached
-    if (page) await page.close();
   }
 };
 
@@ -2235,7 +2252,9 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
   if (docIdToSearch) {
     try {
       const Doctor = mongoose.models.Doctor || (await import('../models/Doctor.js')).default;
+      const resolvedOrgId = org?._id || org?.id || prescriptionData?.organizationId;
       docObj = await Doctor.findOne({
+        ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
         $or: [
           { doctorId: docIdToSearch },
           { _id: mongoose.Types.ObjectId.isValid(docIdToSearch) ? docIdToSearch : null }
@@ -2391,7 +2410,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
     if (isBlank) return '&nbsp;';
     if (val === '' || val === null || val === undefined) return '&nbsp;';
     const num = Number(val);
-    if (isNaN(num)) return String(val);
+    if (isNaN(num)) return escapeHtml(String(val));
     return `₹${num.toLocaleString('en-IN')}`;
   };
 
@@ -2723,10 +2742,10 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
           justify-content: space-between;
           overflow: hidden;
           ${isA4 ? `
-            padding-top: ${margins.top || 55}mm;
-            padding-bottom: ${margins.bottom || 25}mm;
-            padding-left: ${margins.left || 15}mm;
-            padding-right: ${margins.right || 15}mm;
+            padding-top: ${Number(margins.top) || 55}mm;
+            padding-bottom: ${Number(margins.bottom) || 25}mm;
+            padding-left: ${Number(margins.left) || 15}mm;
+            padding-right: ${Number(margins.right) || 15}mm;
           ` : `
             padding: 24px 32px;
           `}
@@ -2756,18 +2775,18 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
             <!-- A4 Overlaid Content -->
             <div style="font-size: 12px; color: #1e293b; padding-bottom: 8px; border-bottom: 1px solid #cbd5e1; margin-bottom: 12px;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span><b>Name:</b> ${patientDisplayFullName}</span>
-                <span><b>Patient ID:</b> ${displayPatientId}</span>
-                <span><b>Mobile:</b> ${patientMobile}</span>
-                <span><b>Age/Sex:</b> ${patientDisplayAgeGender}</span>
-                <span><b>Date:</b> ${consultationDateStr}</span>
+                <span><b>Name:</b> ${escapeHtml(patientDisplayFullName)}</span>
+                <span><b>Patient ID:</b> ${escapeHtml(displayPatientId)}</span>
+                <span><b>Mobile:</b> ${escapeHtml(patientMobile)}</span>
+                <span><b>Age/Sex:</b> ${escapeHtml(patientDisplayAgeGender)}</span>
+                <span><b>Date:</b> ${escapeHtml(consultationDateStr)}</span>
               </div>
             </div>
 
             <div style="flex: 1;">
               ${complaintsList.length > 0 ? `
                 <div style="margin-bottom: 8px; font-size: 12px;">
-                  <b>Chief Complaints:</b> ${complaintsList.join(', ')}
+                  <b>Chief Complaints:</b> ${escapeHtml(complaintsList.join(', '))}
                 </div>
               ` : ''}
 
@@ -2788,14 +2807,14 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                       <tr style="border-bottom: 1px solid #334155;">
                         <td style="padding: 6px; border-right: 1px solid #334155; text-align: center; font-weight: bold;">${idx + 1}</td>
                         <td style="padding: 6px 10px; border-right: 1px solid #334155;">
-                          <div style="font-weight: bold; color: #0f172a;">${m.name}</div>
-                          ${(m.composition || m.genericName) ? `<div style="font-size: 10px; color: #64748b; font-style: italic;">${m.composition || m.genericName}</div>` : ''}
-                          ${m.instructions ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${m.instructions}</div>` : ''}
+                          <div style="font-weight: bold; color: #0f172a;">${escapeHtml(m.name)}</div>
+                          ${(m.composition || m.genericName) ? `<div style="font-size: 10px; color: #64748b; font-style: italic;">${escapeHtml(m.composition || m.genericName)}</div>` : ''}
+                          ${m.instructions ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${escapeHtml(m.instructions)}</div>` : ''}
                         </td>
-                        <td style="padding: 6px 8px; border-right: 1px solid #334155; text-align: center;">${m.dose || m.form || '-'}</td>
-                        <td style="padding: 6px 8px; border-right: 1px solid #334155;">${m.when || '-'}</td>
-                        <td style="padding: 6px 8px; border-right: 1px solid #334155; text-align: center; font-weight: bold;">${m.frequency ? formatFrequencyDashes(m.frequency) : '-'}</td>
-                        <td style="padding: 6px 8px; text-align: center; font-weight: bold;">${m.duration ? formatDuration(m.duration) : '-'}</td>
+                        <td style="padding: 6px 8px; border-right: 1px solid #334155; text-align: center;">${escapeHtml(m.dose || m.form || '-')}</td>
+                        <td style="padding: 6px 8px; border-right: 1px solid #334155;">${escapeHtml(m.when || '-')}</td>
+                        <td style="padding: 6px 8px; border-right: 1px solid #334155; text-align: center; font-weight: bold;">${escapeHtml(m.frequency ? formatFrequencyDashes(m.frequency) : '-')}</td>
+                        <td style="padding: 6px 8px; text-align: center; font-weight: bold;">${escapeHtml(m.duration ? formatDuration(m.duration) : '-')}</td>
                       </tr>
                     `).join('')}
                   </tbody>
@@ -2804,7 +2823,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
 
               ${adviceText ? `
                 <div style="font-size: 12px; margin-bottom: 8px;">
-                  <b>Advice:</b> ${adviceText}
+                  <b>Advice:</b> ${escapeHtml(adviceText)}
                 </div>
               ` : ''}
             </div>
@@ -2819,16 +2838,16 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                     <img src="${logoBase64}" alt="Clinic Logo" style="width: 96px; height: 96px; max-width: 100px; max-height: 100px; object-fit: contain; border-radius: 50%; border: 1px solid #e2e8f0; padding: 2px; background-color: #ffffff; flex-shrink: 0;" />
                   ` : `
                     <div style="width: 96px; height: 96px; border-radius: 50%; border: 4px solid rgba(99, 102, 241, 0.4); display: flex; align-items: center; justify-content: center; background: #eef2ff; flex-shrink: 0;">
-                      <span style="font-weight: 900; color: #312e81; font-size: 28px;">${clinicName ? clinicName.charAt(0) : 'C'}</span>
+                      <span style="font-weight: 900; color: #312e81; font-size: 28px;">${escapeHtml(clinicName ? clinicName.charAt(0) : 'C')}</span>
                     </div>
                   `}
                   <div style="display: flex; flex-direction: column; text-align: left;">
-                    <h2 style="font-size: 18px; font-weight: 900; color: #1e1b4b; margin: 0; line-height: 1.2;">${clinicName || 'Clinic'}</h2>
+                    <h2 style="font-size: 18px; font-weight: 900; color: #1e1b4b; margin: 0; line-height: 1.2;">${escapeHtml(clinicName || 'Clinic')}</h2>
                     <div style="font-size: 11px; color: #475569; margin-top: 4px; line-height: 1.4; font-weight: 500;">
-                      ${clinicAddress ? `<div>${clinicAddress}</div>` : ''}
-                      ${clinicWebsite ? `<div>Website: <span style="font-weight: bold; color: #1e293b;">${clinicWebsite}</span></div>` : ''}
-                      ${clinicEmail ? `<div>${clinicEmail}</div>` : ''}
-                      ${clinicContact ? `<div style="font-weight: bold; color: #dc2626;">Contact NO.: ${clinicContact}</div>` : ''}
+                      ${clinicAddress ? `<div>${escapeHtml(clinicAddress)}</div>` : ''}
+                      ${clinicWebsite ? `<div>Website: <span style="font-weight: bold; color: #1e293b;">${escapeHtml(clinicWebsite)}</span></div>` : ''}
+                      ${clinicEmail ? `<div>${escapeHtml(clinicEmail)}</div>` : ''}
+                      ${clinicContact ? `<div style="font-weight: bold; color: #dc2626;">Contact NO.: ${escapeHtml(clinicContact)}</div>` : ''}
                     </div>
                   </div>
                 </div>
@@ -2836,25 +2855,25 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 <!-- Right Column: Doctor Details -->
                 <div style="display: flex; flex-direction: column; text-align: right; align-items: flex-end; flex: 1; max-width: 45%;">
                   ${doctorFormattedName ? `
-                    <h1 style="font-size: 18px; font-weight: 900; color: #1e1b4b; margin: 0; line-height: 1.2;">${doctorFormattedName}</h1>
+                    <h1 style="font-size: 18px; font-weight: 900; color: #1e1b4b; margin: 0; line-height: 1.2;">${escapeHtml(doctorFormattedName)}</h1>
                   ` : ''}
                     ${doctorQualLines.length > 0 ? `
                       <div style="font-size: 12px; font-weight: bold; color: #dc2626; margin-top: 2px; line-height: 1.25;">
-                        ${doctorQualLines.map(line => `<div>${line}</div>`).join('')}
+                        ${doctorQualLines.map(line => `<div>${escapeHtml(line)}</div>`).join('')}
                       </div>
                     ` : ''}
                     ${doctorSpecLines.length > 0 ? `
                       <div style="font-size: 11px; font-weight: 600; color: #334155; margin-top: 2px; line-height: 1.25;">
-                        ${doctorSpecLines.map(spec => `<div>${spec}</div>`).join('')}
+                        ${doctorSpecLines.map(spec => `<div>${escapeHtml(spec)}</div>`).join('')}
                       </div>
                     ` : ''}
                   ${doctorSubCreds.length > 0 ? `
                     <div style="font-size: 10px; color: #475569; margin-top: 4px; line-height: 1.3; font-weight: 500;">
-                      ${doctorSubCreds.map(c => `<div>${c}</div>`).join('')}
+                      ${doctorSubCreds.map(c => `<div>${escapeHtml(c)}</div>`).join('')}
                     </div>
                   ` : ''}
                   ${doctorRegionalTitle ? `
-                    <div style="font-weight: bold; color: #dc2626; font-size: 11px; margin-top: 2px;">${doctorRegionalTitle}</div>
+                    <div style="font-weight: bold; color: #dc2626; font-size: 11px; margin-top: 2px;">${escapeHtml(doctorRegionalTitle)}</div>
                   ` : ''}
                 </div>
               </div>
@@ -2862,14 +2881,14 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
               <!-- Visiting Consultant Line (ONLY if present) -->
               ${visitingConsultantText ? `
                 <div style="padding: 4px 0; text-align: center; font-size: 10px; font-weight: 700; color: #475569;">
-                  ${visitingConsultantText}
+                  ${escapeHtml(visitingConsultantText)}
                 </div>
               ` : ''}
 
               <!-- Specialty Banner Bar (ONLY if present) -->
               ${bannerText ? `
                 <div style="background-color: #a83244; color: #ffffff; padding: 4px 16px; border-radius: 6px; text-align: center; font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px;">
-                  ${bannerText}
+                  ${escapeHtml(bannerText)}
                 </div>
               ` : ''}
 
@@ -2877,13 +2896,13 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
               <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 12px; color: #1e293b; background-color: #ffffff;">
                 <table style="width: 100%; border-collapse: collapse;">
                   <tr style="border-bottom: 1px solid #f1f5f9;">
-                    <td style="padding: 3px 0; width: 33%;"><span style="font-weight: 700; color: #334155;">Patient ID: </span><span style="font-weight: 600; color: #0f172a;">${displayPatientId || '--'}</span></td>
-                    <td style="padding: 3px 0; width: 33%;"><span style="font-weight: 700; color: #334155;">Name: </span><span style="font-weight: 600; color: #0f172a;">${patientDisplayFullName}</span></td>
-                    <td style="padding: 3px 0; width: 34%;"><span style="font-weight: 700; color: #334155;">Age/Gender: </span><span style="font-weight: 600; color: #0f172a;">${patientDisplayAgeGender}</span></td>
+                    <td style="padding: 3px 0; width: 33%;"><span style="font-weight: 700; color: #334155;">Patient ID: </span><span style="font-weight: 600; color: #0f172a;">${escapeHtml(displayPatientId || '--')}</span></td>
+                    <td style="padding: 3px 0; width: 33%;"><span style="font-weight: 700; color: #334155;">Name: </span><span style="font-weight: 600; color: #0f172a;">${escapeHtml(patientDisplayFullName)}</span></td>
+                    <td style="padding: 3px 0; width: 34%;"><span style="font-weight: 700; color: #334155;">Age/Gender: </span><span style="font-weight: 600; color: #0f172a;">${escapeHtml(patientDisplayAgeGender)}</span></td>
                   </tr>
                   <tr>
-                    <td style="padding: 4px 0 2px 0;"><span style="font-weight: 700; color: #334155;">Mobile No.: </span><span style="font-weight: 600; color: #0f172a;">${patientMobile || '--'}</span></td>
-                    <td style="padding: 4px 0 2px 0;"><span style="font-weight: 700; color: #334155;">Consultation Dt: </span><span style="font-weight: 600; color: #0f172a;">${consultationDateStr}</span></td>
+                    <td style="padding: 4px 0 2px 0;"><span style="font-weight: 700; color: #334155;">Mobile No.: </span><span style="font-weight: 600; color: #0f172a;">${escapeHtml(patientMobile || '--')}</span></td>
+                    <td style="padding: 4px 0 2px 0;"><span style="font-weight: 700; color: #334155;">Consultation Dt: </span><span style="font-weight: 600; color: #0f172a;">${escapeHtml(consultationDateStr)}</span></td>
                     <td style="padding: 4px 0 2px 0;"></td>
                   </tr>
                 </table>
@@ -2892,7 +2911,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
               <!-- Context / Title (if present and NOT dental since dental is in the red banner) -->
               ${contextTitle && !isDental ? `
                 <div style="font-size: 11px; font-weight: bold; color: #64748b; margin-bottom: 8px;">
-                  Context: <span style="color: #0f172a;">${contextTitle}</span>
+                  Context: <span style="color: #0f172a;">${escapeHtml(contextTitle)}</span>
                 </div>
               ` : ''}
 
@@ -2902,7 +2921,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${complaintsList.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Chief Complaints:</span>
-                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${complaintsList.join(', ')}</span>
+                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(complaintsList.join(', '))}</span>
                   </div>
                 ` : ''}
 
@@ -2910,13 +2929,13 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${finalMedicalHistoryText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Medical History:</span>
-                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${finalMedicalHistoryText}</span>
+                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(finalMedicalHistoryText)}</span>
                   </div>
                 ` : ''}
                 ${kcoMedicationText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">K/C/O - Medication:</span>
-                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${kcoMedicationText}</span>
+                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${escapeHtml(kcoMedicationText)}</span>
                   </div>
                 ` : ''}
 
@@ -2924,7 +2943,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${finalDentalHistoryText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Dental History:</span>
-                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${finalDentalHistoryText}</span>
+                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(finalDentalHistoryText)}</span>
                   </div>
                 ` : ''}
 
@@ -2932,13 +2951,13 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${activeOralExamItems.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Oral Examination:</span>
-                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${activeOralExamItems.join(', ')}</span>
+                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(activeOralExamItems.join(', '))}</span>
                   </div>
                 ` : ''}
                 ${examinationList.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">General Examination:</span>
-                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${examinationList.join(', ')}</span>
+                    <span style="font-weight: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(examinationList.join(', '))}</span>
                   </div>
                 ` : ''}
 
@@ -2946,7 +2965,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${diagnosisList.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Diagnosis:</span>
-                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${diagnosisList.join(', ')}</span>
+                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${escapeHtml(diagnosisList.join(', '))}</span>
                   </div>
                 ` : ''}
 
@@ -2954,7 +2973,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${teethChartItems.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Teeth Chart:</span>
-                    <span style="font-weight: bold; color: #0f172a; margin-left: 4px;">${teethChartItems.join(', ')}</span>
+                    <span style="font-weight: bold; color: #0f172a; margin-left: 4px;">${escapeHtml(teethChartItems.join(', '))}</span>
                   </div>
                 ` : ''}
 
@@ -2962,7 +2981,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${treatmentPlannedText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Treatment Plan:</span>
-                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${treatmentPlannedText}</span>
+                    <span style="font-weight: 600; color: #1e293b; margin-left: 4px;">${escapeHtml(treatmentPlannedText)}</span>
                   </div>
                 ` : ''}
 
@@ -2970,7 +2989,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${treatmentPerformedToday ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Treatment Done Today:</span>
-                    <span style="font-weight: 600; color: #065f46; margin-left: 4px;">${treatmentPerformedToday}</span>
+                    <span style="font-weight: 600; color: #065f46; margin-left: 4px;">${escapeHtml(treatmentPerformedToday)}</span>
                   </div>
                 ` : ''}
               </div>
@@ -2999,21 +3018,21 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                       <tr style="border-bottom: 1px solid #334155;">
                         <td style="padding: 8px 6px; border-right: 1px solid #334155; text-align: center; font-weight: bold; color: #334155; vertical-align: top;">${idx + 1}</td>
                         <td style="padding: 8px 10px; border-right: 1px solid #334155; vertical-align: top;">
-                          <div style="font-weight: bold; color: #0f172a; font-size: 12px;">${m.name}</div>
-                          ${(m.composition || m.genericName) ? `<div style="font-size: 10px; color: #475569; font-style: italic; margin-top: 2px;">${m.composition || m.genericName}</div>` : ''}
-                          ${m.instructions ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${m.instructions}</div>` : ''}
+                          <div style="font-weight: bold; color: #0f172a; font-size: 12px;">${escapeHtml(m.name)}</div>
+                          ${(m.composition || m.genericName) ? `<div style="font-size: 10px; color: #475569; font-style: italic; margin-top: 2px;">${escapeHtml(m.composition || m.genericName)}</div>` : ''}
+                          ${m.instructions ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">${escapeHtml(m.instructions)}</div>` : ''}
                         </td>
-                        <td style="padding: 8px 8px; border-right: 1px solid #334155; text-align: center; font-weight: 600; vertical-align: top;">${m.dose || m.form || '-'}</td>
-                        <td style="padding: 8px 8px; border-right: 1px solid #334155; vertical-align: top;">${m.when || '-'}</td>
-                        <td style="padding: 8px 8px; border-right: 1px solid #334155; text-align: center; font-weight: bold; color: #0f172a; white-space: nowrap; vertical-align: top;">${m.frequency ? formatFrequencyDashes(m.frequency) : '-'}</td>
-                        <td style="padding: 8px 8px; text-align: center; font-weight: bold; color: #0f172a; white-space: nowrap; vertical-align: top;">${m.duration ? formatDuration(m.duration) : '-'}</td>
+                        <td style="padding: 8px 8px; border-right: 1px solid #334155; text-align: center; font-weight: 600; vertical-align: top;">${escapeHtml(m.dose || m.form || '-')}</td>
+                        <td style="padding: 8px 8px; border-right: 1px solid #334155; vertical-align: top;">${escapeHtml(m.when || '-')}</td>
+                        <td style="padding: 8px 8px; border-right: 1px solid #334155; text-align: center; font-weight: bold; color: #0f172a; white-space: nowrap; vertical-align: top;">${escapeHtml(m.frequency ? formatFrequencyDashes(m.frequency) : '-')}</td>
+                        <td style="padding: 8px 8px; text-align: center; font-weight: bold; color: #0f172a; white-space: nowrap; vertical-align: top;">${escapeHtml(m.duration ? formatDuration(m.duration) : '-')}</td>
                       </tr>
                     `).join('')}
                   </tbody>
                 </table>
               ` : `
                 <div style="padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; text-align: center; font-size: 12px; color: #64748b; font-style: italic; margin-bottom: 12px;">
-                  ${prescriptionData?.notes || 'No medications listed.'}
+                  ${escapeHtml(prescriptionData?.notes || 'No medications listed.')}
                 </div>
               `}
 
@@ -3022,28 +3041,28 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 ${adviceText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Advice:</span>
-                    <span style="font-medium: 500; color: #1e293b; font-style: italic; margin-left: 4px;">"${adviceText}"</span>
+                    <span style="font-medium: 500; color: #1e293b; font-style: italic; margin-left: 4px;">"${escapeHtml(adviceText)}"</span>
                   </div>
                 ` : ''}
 
                 ${nextVisitText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Next Visit:</span>
-                    <span style="font-weight: bold; color: #1e1b4b; margin-left: 4px;">${nextVisitText}</span>
+                    <span style="font-weight: bold; color: #1e1b4b; margin-left: 4px;">${escapeHtml(nextVisitText)}</span>
                   </div>
                 ` : ''}
 
                 ${nextVisitNotesText ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Notes:</span>
-                    <span style="font-weight: 500; color: #334155; margin-left: 4px;">${nextVisitNotesText}</span>
+                    <span style="font-weight: 500; color: #334155; margin-left: 4px;">${escapeHtml(nextVisitNotesText)}</span>
                   </div>
                 ` : ''}
 
                 ${investigationList.length > 0 ? `
                   <div style="margin-bottom: 3px;">
                     <span style="font-weight: bold; color: #0f172a; text-decoration: underline;">Investigation:</span>
-                    <span style="font-medium: 500; color: #1e293b; margin-left: 4px;">${investigationList.join(', ')}</span>
+                    <span style="font-medium: 500; color: #1e293b; margin-left: 4px;">${escapeHtml(investigationList.join(', '))}</span>
                   </div>
                 ` : ''}
               </div>
@@ -3065,7 +3084,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
 
                         ${(hasXray || isBlank) ? `
                           <tr style="border-bottom: 1px solid #1e293b;">
-                            <td style="padding: 3.5px 8px; border-right: 1px solid #1e293b; font-weight: 600; color: #0f172a;">${xrayLabel}</td>
+                            <td style="padding: 3.5px 8px; border-right: 1px solid #1e293b; font-weight: 600; color: #0f172a;">${escapeHtml(xrayLabel)}</td>
                             <td style="padding: 3.5px 8px; font-weight: bold; color: #0f172a; text-align: right;">${formatFeeValuePdf(feeDetails?.xrayFees, isBlank)}</td>
                           </tr>
                         ` : ''}
@@ -3074,7 +3093,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                           <tr style="border-bottom: 1px solid #1e293b;">
                             <td style="padding: 3.5px 8px; border-right: 1px solid #1e293b; font-weight: 600; color: #0f172a;">
                               <div>Procedures Fees</div>
-                              ${feeDetails?.procedureName ? `<div style="font-size: 9px; font-weight: 500; color: #475569; margin-top: 1px;">(${feeDetails.procedureName})</div>` : ''}
+                              ${feeDetails?.procedureName ? `<div style="font-size: 9px; font-weight: 500; color: #475569; margin-top: 1px;">(${escapeHtml(feeDetails.procedureName)})</div>` : ''}
                             </td>
                             <td style="padding: 3.5px 8px; font-weight: bold; color: #0f172a; text-align: right;">${formatFeeValuePdf(feeDetails?.procedureFees, isBlank)}</td>
                           </tr>
@@ -3082,7 +3101,7 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
 
                         ${(hasDiscount && !isBlank) ? `
                           <tr style="border-bottom: 1px solid #1e293b; background-color: #f0fdf4;">
-                            <td style="padding: 3.5px 8px; border-right: 1px solid #1e293b; font-weight: 600; color: #166534;">${discountLabel}</td>
+                            <td style="padding: 3.5px 8px; border-right: 1px solid #1e293b; font-weight: 600; color: #166534;">${escapeHtml(discountLabel)}</td>
                             <td style="padding: 3.5px 8px; font-weight: bold; color: #166534; text-align: right;">- ${formatFeeValuePdf(discountAmount, false)}</td>
                           </tr>
                         ` : ''}
@@ -3120,12 +3139,12 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                   
                   ${doctorFormattedName ? `
                     <div style="font-size: 12px; font-weight: bold; color: #0f172a;">
-                      ${doctorFormattedName}
+                      ${escapeHtml(doctorFormattedName)}
                     </div>
                   ` : ''}
                   ${doctorRegNo ? `
                     <div style="font-size: 10px; color: #475569; font-weight: 500;">
-                      ${isDental ? 'Dental' : 'Medical'} Registration Number : ${doctorRegNo}
+                      ${isDental ? 'Dental' : 'Medical'} Registration Number : ${escapeHtml(doctorRegNo)}
                     </div>
                   ` : ''}
 
@@ -3149,11 +3168,11 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
                 <div style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 16px;">
                   ${footerText ? `
                     <div style="display: inline-block; border: 1px solid #fecaca; background-color: #fef2f2; border-radius: 4px; padding: 4px 12px; max-width: 440px;">
-                      <div style="font-size: 10px; font-weight: 700; color: #dc2626; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.35; white-space: pre-line;">${footerText}</div>
+                      <div style="font-size: 10px; font-weight: 700; color: #dc2626; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.35; white-space: pre-line;">${escapeHtml(footerText)}</div>
                     </div>
                   ` : ''}
                   ${footerSubText ? `
-                    <div style="font-size: 10px; font-weight: 500; color: #000000; line-height: 1.35; white-space: pre-line; margin-top: 4px; max-width: 440px;">${footerSubText}</div>
+                    <div style="font-size: 10px; font-weight: 500; color: #000000; line-height: 1.35; white-space: pre-line; margin-top: 4px; max-width: 440px;">${escapeHtml(footerSubText)}</div>
                   ` : ''}
                 </div>
 
@@ -3171,33 +3190,20 @@ async function getPrescriptionHtml(prescriptionData, patientData, org, template,
 }
 
 export const generateDailyCaseRegisterPDF = async (bills, options, org) => {
-  let browser = null;
-  let page = null;
   try {
     const html = getDailyCaseRegisterHtml(bills, options, org);
-    browser = await getBrowser();
-    page = await browser.newPage();
-    await page.setViewport({ width: 794, height: 1123 }); // A4 dimensions
-    await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    await new Promise(r => setTimeout(r, 500));
-
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '15mm',
-        right: '15mm',
-        bottom: '15mm',
-        left: '15mm'
-      }
-    });
-
-    return pdfBuffer;
+    return await renderHtmlToPdfBuffer(
+      html,
+      {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' }
+      },
+      { waitMs: 500 }
+    );
   } catch (err) {
     console.error(`[DAILY CASE REGISTER PDF ERROR]:`, err);
     throw err;
-  } finally {
-    if (page) await page.close();
   }
 };
 
@@ -3229,12 +3235,12 @@ function getDailyCaseRegisterHtml(bills, options, org) {
 
     return `
       <tr>
-        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${dateFormatted}</td>
+        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${escapeHtml(dateFormatted)}</td>
         <td style="border: 1px solid #000; padding: 6px; text-align: center; font-size: 11px;">${slNo}</td>
-        <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${name}</td>
-        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${services}</td>
+        <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${escapeHtml(name)}</td>
+        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${escapeHtml(services)}</td>
         <td style="border: 1px solid #000; padding: 6px; text-align: right; font-weight: bold; font-size: 11px;">₹${fees}</td>
-        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${dateOfReceipt}</td>
+        <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${escapeHtml(dateOfReceipt)}</td>
       </tr>
     `;
   }).join('');
@@ -3281,9 +3287,9 @@ function getDailyCaseRegisterHtml(bills, options, org) {
         </div>
         
         <div class="clinic-info-bar">
-          <div>Clinic: ${clinicName}</div>
-          <div>${doctorStr}</div>
-          <div>${reportDateStr}</div>
+          <div>Clinic: ${escapeHtml(clinicName)}</div>
+          <div>${escapeHtml(doctorStr)}</div>
+          <div>${escapeHtml(reportDateStr)}</div>
         </div>
         
         <table>
@@ -3316,21 +3322,9 @@ function getDailyCaseRegisterHtml(bills, options, org) {
 }
 
 export const generateExpenseReportPDF = async (expenses = [], typeLabel = 'Clinic Expenses', org = {}, options = {}) => {
-  let browser = null;
-  let page = null;
   try {
     const safeExpenses = Array.isArray(expenses) ? expenses : [];
     const safeOrg = org || {};
-
-    const escapeHtml = (val) => {
-      if (val === null || val === undefined) return '';
-      return String(val)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    };
 
     const formatCurrency = (val) => new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -3713,24 +3707,21 @@ export const generateExpenseReportPDF = async (expenses = [], typeLabel = 'Clini
       </html>
     `;
 
-    browser = await getBrowser();
-    page = await browser.newPage();
-    await page.setViewport({ width: 794, height: 1123 });
-    await page.setContent(html, { waitUntil: 'domcontentloaded' });
-    const pdfData = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<div></div>',
-      footerTemplate: '<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;"><span>Expense Report</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>',
-      margin: { top: '10mm', right: '10mm', bottom: '14mm', left: '10mm' }
-    });
-    return Buffer.isBuffer(pdfData) ? pdfData : Buffer.from(pdfData);
+    return await renderHtmlToPdfBuffer(
+      html,
+      {
+        format: 'A4',
+        printBackground: true,
+        displayHeaderFooter: true,
+        headerTemplate: '<div></div>',
+        footerTemplate: '<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;"><span>Expense Report</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>',
+        margin: { top: '10mm', right: '10mm', bottom: '14mm', left: '10mm' }
+      },
+      { waitMs: 0 }
+    );
   } catch (err) {
     console.error("PDF generation failed in generateExpenseReportPDF:", err);
     throw err;
-  } finally {
-    if (page) await page.close();
   }
 };
 

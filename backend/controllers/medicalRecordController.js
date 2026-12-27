@@ -1,31 +1,58 @@
 import MedicalRecord from '../models/MedicalRecord.js';
 import Patient from '../models/PaitentEditProfile.js';
 import mongoose from 'mongoose';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { normalizeMobileLast10 } from '../utils/phoneUtils.js';
+
+const CLINIC_STAFF_ROLES = new Set(['superadmin', 'orgadmin', 'admin', 'doctor', 'receptionist']);
+
+const resolvePatientOwnership = async (patientIdParam, user, orgId) => {
+  const userRole = String(user?.role || '').toLowerCase();
+  const orgFilter = orgId && userRole !== 'superadmin' ? { organizationId: orgId } : {};
+
+  let patientDoc = null;
+  if (mongoose.Types.ObjectId.isValid(patientIdParam)) {
+    patientDoc = await Patient.findOne({ _id: patientIdParam, ...orgFilter }).lean();
+  }
+  if (!patientDoc) {
+    patientDoc = await Patient.findOne({ patientId: patientIdParam, ...orgFilter }).lean();
+  }
+
+  if (userRole === 'patient') {
+    const userMobile = normalizeMobileLast10(user?.mobile || '');
+    const patientMobile = normalizeMobileLast10(patientDoc?.mobile || '');
+    const ownsRecord =
+      String(user?._id) === String(patientIdParam) ||
+      (patientDoc &&
+        ((patientDoc.userId && String(patientDoc.userId) === String(user?._id)) ||
+          (userMobile && patientMobile && userMobile === patientMobile)));
+    if (!ownsRecord) {
+      return { authorized: false, patientDoc: null };
+    }
+  }
+
+  return { authorized: true, patientDoc };
+};
 
 // Get medical records for a specific patient
 export const getPatientRecords = async (req, res) => {
   try {
     const { patientId } = req.params;
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!CLINIC_STAFF_ROLES.has(role) && role !== 'patient') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
 
     const organizationId = req.tenantId || req.user?.organizationId;
-    const isIndependentPatient = !organizationId && req.user?.role === 'patient';
+    const isIndependentPatient = !organizationId && role === 'patient';
 
-    if (!organizationId && req.user?.role !== 'superadmin' && !isIndependentPatient) {
+    if (!organizationId && role !== 'superadmin' && !isIndependentPatient) {
       return res.status(400).json({ message: 'Organization context is required' });
     }
 
-    let patientDoc = null;
-    if (mongoose.Types.ObjectId.isValid(patientId)) {
-      patientDoc = await Patient.findOne({
-        _id: patientId,
-        ...(organizationId ? { organizationId } : {})
-      }).lean();
-    }
-    if (!patientDoc) {
-      patientDoc = await Patient.findOne({
-        patientId: patientId,
-        ...(organizationId ? { organizationId } : {})
-      }).lean();
+    const { authorized, patientDoc } = await resolvePatientOwnership(patientId, req.user, organizationId);
+    if (!authorized) {
+      return res.status(403).json({ message: 'Not authorized to view these medical records' });
     }
 
     const matchIds = [patientId];
@@ -75,12 +102,17 @@ export const getPatientRecords = async (req, res) => {
   }
 };
 
-// Create a new medical record (e.g. from patient upload)
+// Create a new medical record (e.g. from patient upload or staff entry)
 export const createRecord = async (req, res) => {
   try {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!CLINIC_STAFF_ROLES.has(role) && role !== 'patient') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
     const { 
       patientId, 
-      organizationId, 
+      organizationId: bodyOrgId, 
       doctorId,
       type, 
       title, 
@@ -96,11 +128,21 @@ export const createRecord = async (req, res) => {
       return res.status(400).json({ message: 'patientId, type, and title are required' });
     }
 
-    let resolvedPatientId = patientId;
-    if (!mongoose.Types.ObjectId.isValid(patientId)) {
+    const authoritativeOrgId =
+      role === 'superadmin'
+        ? (req.tenantId || bodyOrgId)
+        : (req.tenantId || req.user?.organizationId || null);
+
+    const { authorized, patientDoc } = await resolvePatientOwnership(patientId, req.user, authoritativeOrgId);
+    if (!authorized) {
+      return res.status(403).json({ message: 'Not authorized to create records for another patient' });
+    }
+
+    let resolvedPatientId = patientDoc?._id || patientId;
+    if (!patientDoc && !mongoose.Types.ObjectId.isValid(patientId)) {
       const pDoc = await Patient.findOne({
         patientId,
-        ...(req.tenantId ? { organizationId: req.tenantId } : {})
+        ...(authoritativeOrgId ? { organizationId: authoritativeOrgId } : {})
       }).select('_id').lean();
       if (pDoc && pDoc._id) {
         resolvedPatientId = pDoc._id;
@@ -109,7 +151,7 @@ export const createRecord = async (req, res) => {
 
     const newRecord = new MedicalRecord({
       patientId: resolvedPatientId,
-      organizationId: organizationId?._id || organizationId,
+      organizationId: authoritativeOrgId,
       doctorId: doctorId?._id || doctorId,
       type,
       title,
@@ -137,19 +179,38 @@ export const createRecord = async (req, res) => {
 export const updateRecord = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!CLINIC_STAFF_ROLES.has(role) && role !== 'patient') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
     const organizationId = req.tenantId || req.user?.organizationId;
     const filter = {
       _id: id,
-      ...(organizationId && req.user?.role !== 'superadmin' ? { organizationId } : {})
+      ...(organizationId && role !== 'superadmin' ? { organizationId } : {})
     };
 
-    const updatedRecord = await MedicalRecord.findOneAndUpdate(filter, updateData, { new: true });
-    
-    if (!updatedRecord) {
+    const existing = await MedicalRecord.findOne(filter);
+    if (!existing) {
       return res.status(404).json({ message: 'Record not found' });
     }
 
+    if (role === 'patient') {
+      const { authorized } = await resolvePatientOwnership(String(existing.patientId), req.user, organizationId);
+      if (!authorized) {
+        return res.status(403).json({ message: 'Not authorized to update this medical record' });
+      }
+    }
+
+    const ALLOWED_FIELDS = ['title', 'description', 'type', 'date', 'attachmentUrl', 'status', 'doctorName', 'notes', 'prescription'];
+    const safeUpdate = {};
+    for (const key of ALLOWED_FIELDS) {
+      if (req.body?.[key] !== undefined) {
+        safeUpdate[key] = req.body[key];
+      }
+    }
+
+    const updatedRecord = await MedicalRecord.findOneAndUpdate(filter, { $set: safeUpdate }, { new: true });
     res.status(200).json(updatedRecord);
   } catch (error) {
     console.error('Error updating medical record:', error);
@@ -161,16 +222,46 @@ export const updateRecord = async (req, res) => {
 export const deleteRecord = async (req, res) => {
   try {
     const { id } = req.params;
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!CLINIC_STAFF_ROLES.has(role) && role !== 'patient') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
     const organizationId = req.tenantId || req.user?.organizationId;
     const filter = {
       _id: id,
-      ...(organizationId && req.user?.role !== 'superadmin' ? { organizationId } : {})
+      ...(organizationId && role !== 'superadmin' ? { organizationId } : {})
     };
-    const deletedRecord = await MedicalRecord.findOneAndDelete(filter);
 
+    const existing = await MedicalRecord.findOne(filter);
+    if (!existing) {
+      return res.status(404).json({ message: 'Record not found' });
+    }
+
+    if (role === 'patient') {
+      const { authorized } = await resolvePatientOwnership(String(existing.patientId), req.user, organizationId);
+      if (!authorized) {
+        return res.status(403).json({ message: 'Not authorized to delete this medical record' });
+      }
+    }
+
+    const deletedRecord = await MedicalRecord.findOneAndDelete(filter);
     if (!deletedRecord) {
       return res.status(404).json({ message: 'Record not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: deletedRecord.organizationId || organizationId,
+      category: 'Notes & Documents',
+      itemType: 'Medical Record',
+      title: deletedRecord.title || deletedRecord.diagnosis || 'Medical Record',
+      subtitle: formatShortDate(deletedRecord.visitDate || deletedRecord.createdAt),
+      patientId: deletedRecord.patientId || null,
+      location: 'Medical Records',
+      modelName: 'MedicalRecord',
+      doc: deletedRecord,
+    });
 
     res.status(200).json({ message: 'Record deleted successfully' });
   } catch (error) {

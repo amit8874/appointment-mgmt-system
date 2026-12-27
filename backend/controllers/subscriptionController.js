@@ -10,9 +10,11 @@ import ConfirmedAppointment from '../models/ConfirmedAppointment.js';
 import CancelledAppointment from '../models/CancelledAppointment.js';
 import Patient from '../models/PaitentEditProfile.js';
 import MedicalRecord from '../models/MedicalRecord.js';
+import crypto from 'crypto';
 import { createOrder, verifyPayment as rzpVerifyPayment } from '../utils/razorpay.js';
+import { safeTimingCompare } from '../utils/securityHelpers.js';
 import { sendWhatsAppMessage } from '../services/whatsappService.js';
-import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
+import { applyPlanWhatsappCredits, addCredits, WHATSAPP_CREDIT_PACKS } from '../services/whatsappCreditService.js';
 import {
   OVIAAN_AI_PLANS,
   OVIAAN_AI_TOPUPS,
@@ -39,13 +41,14 @@ const PLAN_CONFIG = {
   },
   basic: {
     name: 'Basic Plan',
-    price: { monthly: 599, yearly: 5999 },
+    price: { monthly: 599, yearly: 5299 },
+    originalPrice: { monthly: 599, yearly: 7299 },
     features: {
       doctors: 1,
       receptionists: 1,
       appointmentsPerMonth: 500,
       patients: 1000,
-      storageGB: 5,
+      storageGB: -1, // Unlimited
       messaging: false,
       aiFeatures: 'Oviaan AI Ready (Add-on from ₹199/mo)',
     }
@@ -53,12 +56,13 @@ const PLAN_CONFIG = {
   pro: {
     name: 'Standard Plan',
     price: { monthly: 799, yearly: 7999 },
+    originalPrice: { monthly: 799, yearly: 10999 },
     features: {
       doctors: 3,
       receptionists: 3,
       appointmentsPerMonth: 2000,
       patients: 5000,
-      storageGB: 20,
+      storageGB: -1, // Unlimited
       messaging: true,
       aiFeatures: 'Oviaan AI Ready (Add-on from ₹199/mo)',
       advancedAnalytics: true,
@@ -67,12 +71,13 @@ const PLAN_CONFIG = {
   enterprise: {
     name: 'Premium Plan',
     price: { monthly: 1099, yearly: 10999 },
+    originalPrice: { monthly: 1099, yearly: 15099 },
     features: {
       doctors: -1, // Unlimited
       receptionists: -1,
       appointmentsPerMonth: -1,
       patients: -1,
-      storageGB: 100,
+      storageGB: -1, // Unlimited
       messaging: true,
       aiFeatures: 'Full Oviaan AI Suite Add-on Eligible',
       advancedAnalytics: true,
@@ -235,15 +240,20 @@ export const upgradeSubscription = async (req, res) => {
       billingCycle,
     });
 
-    // Log the payment creation
+    // Log the payment creation with server-bound plan & cycle metadata
     await Payment.create({
       organizationId: req.tenantId,
       subscriptionId: subscription._id,
       planName: PLAN_CONFIG[plan].name,
       amount,
       razorpayOrderId: razorpayOrder.id,
+      paymentType: 'subscription',
       status: 'created',
-      notes: { billingCycle }
+      notes: {
+        paymentType: 'subscription',
+        plan,
+        billingCycle,
+      }
     });
 
     // Update subscription with pending order ID
@@ -315,11 +325,11 @@ const notifyAdminOfUpgrade = async (organizationId, planDetails) => {
       `• Plan: ${planDetails.name}\n` +
       `• Cycle: ${planDetails.billingCycle.toUpperCase()}\n` +
       `• Amount: ₹${planDetails.amount}\n` +
-      `• Expiry: ${new Date(planDetails.endDate).toLocaleDateString('en-US')}\n\n` +
+      `• Expiry: ${new Date(planDetails.endDate).toLocaleDateString('en-GB')}\n\n` +
       `✅ *What's Included:*\n` +
       `• Doctors: ${planDetails.limits.doctors === -1 ? 'Unlimited' : planDetails.limits.doctors}\n` +
       `• Appointments: ${planDetails.limits.appointmentsPerMonth === -1 ? 'Unlimited' : planDetails.limits.appointmentsPerMonth}/mo\n` +
-      `• Storage: ${planDetails.limits.storageGB}GB\n\n` +
+      `• Storage: ${planDetails.limits.storageGB === -1 ? 'Unlimited' : `${planDetails.limits.storageGB}GB`}\n\n` +
       `Your dashboard is now updated with these features. Thank you for choosing Oviaan Professional!\n\n` +
       `_Team Oviaan_`;
 
@@ -328,6 +338,100 @@ const notifyAdminOfUpgrade = async (organizationId, planDetails) => {
   } catch (err) {
     console.error('[WhatsApp Notification] Failed to send upgrade message:', err.message);
   }
+};
+
+// Shared subscription fulfillment helper used by both verifyPayment and paymentWebhook
+const activateSubscriptionForPayment = async ({
+  organizationId,
+  plan,
+  billingCycle,
+  orderId,
+  paymentId,
+  paidAmountInr,
+  createdBy = null,
+  viaWebhook = false,
+}) => {
+  const planData = PLAN_CONFIG[plan];
+  if (!planData) {
+    throw new Error(`Invalid plan during fulfillment: ${plan}`);
+  }
+  const cycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
+  const subscription = await Subscription.findOne({ organizationId });
+  if (!subscription) {
+    throw new Error('Subscription not found during fulfillment');
+  }
+
+  subscription.plan = plan;
+  subscription.planName = planData.name;
+  subscription.billingCycle = cycle;
+  subscription.amount = typeof paidAmountInr === 'number' && paidAmountInr > 0
+    ? paidAmountInr
+    : planData.price[cycle];
+  subscription.status = 'active';
+  subscription.startDate = new Date();
+  subscription.paymentId = paymentId;
+  subscription.orderId = orderId;
+
+  const expiry = new Date();
+  expiry.setDate(expiry.getDate() + (cycle === 'yearly' ? 365 : 30));
+  subscription.endDate = expiry;
+  subscription.nextBillingDate = expiry;
+  subscription.limits = Subscription.getPlanLimits(plan);
+
+  const alreadyLogged = (subscription.paymentHistory || []).some(
+    (entry) => entry.orderId === orderId && entry.paymentId === paymentId
+  );
+  if (!alreadyLogged) {
+    subscription.paymentHistory.push({
+      amount: subscription.amount,
+      currency: 'INR',
+      date: new Date(),
+      paymentId,
+      orderId,
+      status: 'success',
+    });
+  }
+
+  await subscription.save();
+
+  const orgDoc = await Organization.findById(organizationId);
+  if (orgDoc) {
+    orgDoc.status = 'active';
+    orgDoc.planType = 'PAID';
+    orgDoc.isTrialActive = false;
+    if (
+      orgDoc.oviaanAi &&
+      orgDoc.oviaanAi.plan === 'trial' &&
+      !orgDoc.oviaanAi.provisionedByAdmin &&
+      (Number(orgDoc.oviaanAi.purchasedTopupSeconds) || 0) <= 0
+    ) {
+      orgDoc.oviaanAi.plan = 'none';
+      orgDoc.oviaanAi.status = 'inactive';
+      orgDoc.oviaanAi.totalSecondsAvailable = 0;
+      orgDoc.oviaanAi.monthlyIncludedSeconds = 0;
+    }
+    await orgDoc.save();
+  }
+
+  notifyAdminOfUpgrade(organizationId, {
+    name: planData.name,
+    billingCycle: cycle,
+    amount: subscription.amount,
+    endDate: subscription.endDate,
+    limits: subscription.limits,
+  });
+
+  await applyPlanWhatsappCredits({
+    orgId: organizationId,
+    planName: planData.name,
+    resetCycle: true,
+    ...(createdBy ? { createdBy } : {}),
+    description: viaWebhook
+      ? `WhatsApp credits applied after upgrading to ${planData.name} (via Webhook)`
+      : `WhatsApp credits applied after upgrading to ${planData.name}`,
+  }).catch(err => console.error('[WhatsApp Credit Service] Auto-apply failed during upgrade:', err.message));
+
+  return subscription;
 };
 
 // Verify Razorpay payment
@@ -341,110 +445,105 @@ export const verifyPayment = async (req, res) => {
 
     // 1. Securely verify signature
     const isValid = rzpVerifyPayment(orderId, paymentId, signature);
-
     if (!isValid) {
-      // Log failed attempt
       await Payment.findOneAndUpdate(
-        { razorpayOrderId: orderId },
-        { status: 'failed', notes: { error: 'Invalid signature', paymentId } }
+        { razorpayOrderId: orderId, organizationId: req.tenantId, status: 'created' },
+        { $set: { status: 'failed', 'notes.error': 'Invalid signature', 'notes.paymentId': paymentId } }
       );
       return res.status(400).json({ message: 'Payment verification failed: Invalid signature' });
     }
 
-    // 2. Find and update subscription
-    const subscription = await Subscription.findOne({ organizationId: req.tenantId });
-    if (!subscription) {
-      return res.status(404).json({ message: 'Subscription not found during verification' });
-    }
-
-    const planData = PLAN_CONFIG[plan];
-    if (!planData) {
-      return res.status(400).json({ message: 'Invalid plan during verification' });
-    }
-
-    // 3. Update subscription details
-    subscription.plan = plan;
-    subscription.planName = planData.name;
-    subscription.billingCycle = billingCycle;
-    subscription.amount = planData.price[billingCycle];
-    subscription.status = 'active';
-    subscription.startDate = new Date();
-    subscription.paymentId = paymentId;
-    subscription.orderId = orderId;
-    
-    // Set expiry (30 days for monthly, 365 for yearly)
-    const expiry = new Date();
-    if (billingCycle === 'monthly') {
-      expiry.setDate(expiry.getDate() + 30);
-    } else {
-      expiry.setDate(expiry.getDate() + 365);
-    }
-    subscription.endDate = expiry;
-    subscription.nextBillingDate = expiry;
-
-    // Apply plan limits
-    subscription.limits = Subscription.getPlanLimits(plan);
-
-    // Add to internal history
-    subscription.paymentHistory.push({
-      amount: subscription.amount,
-      currency: 'INR',
-      date: new Date(),
-      paymentId,
-      orderId,
-      status: 'success',
+    // 2. Fetch payment order scoped to this organization (never trust client plan/cycle over order metadata)
+    const existingPayment = await Payment.findOne({
+      razorpayOrderId: orderId,
+      organizationId: req.tenantId,
     });
+    if (!existingPayment) {
+      return res.status(404).json({ message: 'Payment order not found for this organization' });
+    }
 
-    await subscription.save();
+    const orderPaymentType = existingPayment.paymentType || existingPayment.notes?.paymentType || 'subscription';
+    if (orderPaymentType !== 'subscription') {
+      return res.status(400).json({ message: 'Payment order is not a subscription order' });
+    }
 
-    // 4. Update core Payment log
-    await Payment.findOneAndUpdate(
-      { razorpayOrderId: orderId },
-      { 
-        status: 'paid', 
-        razorpayPaymentId: paymentId, 
-        razorpaySignature: signature,
-        updatedAt: new Date()
+    const boundPlan = existingPayment.notes?.plan || Object.keys(PLAN_CONFIG).find(
+      (k) => PLAN_CONFIG[k].name === existingPayment.planName
+    );
+    const boundCycle = existingPayment.notes?.billingCycle || 'monthly';
+
+    if (!boundPlan || !PLAN_CONFIG[boundPlan]) {
+      return res.status(400).json({ message: 'Invalid plan bound to payment order' });
+    }
+    if (plan && plan !== boundPlan) {
+      return res.status(400).json({ message: 'Plan mismatch with original payment order' });
+    }
+    if (billingCycle && billingCycle !== boundCycle) {
+      return res.status(400).json({ message: 'Billing cycle mismatch with original payment order' });
+    }
+
+    // 3. Handle webhook race idempotently without re-extending expiry or re-granting credits
+    if (existingPayment.status === 'paid') {
+      if (existingPayment.razorpayPaymentId && existingPayment.razorpayPaymentId !== paymentId) {
+        return res.status(409).json({ message: 'Payment order already verified with another payment ID' });
       }
+      const subscription = await Subscription.findOne({ organizationId: req.tenantId });
+      return res.json({
+        success: true,
+        alreadyProcessed: true,
+        message: 'Subscription already activated for this payment',
+        subscription,
+      });
+    }
+
+    // 4. Atomically claim payment before modifying subscription state
+    const claimedPayment = await Payment.findOneAndUpdate(
+      { _id: existingPayment._id, organizationId: req.tenantId, status: 'created' },
+      {
+        $set: {
+          status: 'paid',
+          razorpayPaymentId: paymentId,
+          razorpaySignature: signature,
+          paidAt: new Date(),
+          updatedAt: new Date(),
+        },
+      },
+      { new: true }
     );
 
-    // 5. Update organization status (keep paid Software Plan independent of unpurchased AI trial)
-    const orgDoc = await Organization.findById(req.tenantId);
-    if (orgDoc) {
-      orgDoc.status = 'active';
-      orgDoc.planType = 'PAID';
-      orgDoc.isTrialActive = false;
-      if (
-        orgDoc.oviaanAi &&
-        orgDoc.oviaanAi.plan === 'trial' &&
-        !orgDoc.oviaanAi.provisionedByAdmin &&
-        (Number(orgDoc.oviaanAi.purchasedTopupSeconds) || 0) <= 0
-      ) {
-        orgDoc.oviaanAi.plan = 'none';
-        orgDoc.oviaanAi.status = 'inactive';
-        orgDoc.oviaanAi.totalSecondsAvailable = 0;
-        orgDoc.oviaanAi.monthlyIncludedSeconds = 0;
+    if (!claimedPayment) {
+      const latest = await Payment.findById(existingPayment._id).lean();
+      if (latest?.status === 'paid' && latest.razorpayPaymentId === paymentId) {
+        const subscription = await Subscription.findOne({ organizationId: req.tenantId });
+        return res.json({
+          success: true,
+          alreadyProcessed: true,
+          message: 'Subscription already activated for this payment',
+          subscription,
+        });
       }
-      await orgDoc.save();
+      return res.status(409).json({ message: 'Payment order has already been processed' });
     }
 
-    // Send WhatsApp Notification
-    notifyAdminOfUpgrade(req.tenantId, {
-      name: planData.name,
-      billingCycle,
-      amount: planData.price[billingCycle],
-      endDate: subscription.endDate,
-      limits: subscription.limits
-    });
-
-    // Apply WhatsApp Credits based on new plan
-    await applyPlanWhatsappCredits({
-      orgId: req.tenantId,
-      planName: planData.name,
-      resetCycle: true,
-      createdBy: req.user?._id,
-      description: `WhatsApp credits applied after upgrading to ${planData.name}`
-    }).catch(err => console.error('[WhatsApp Credit Service] Auto-apply failed during upgrade:', err.message));
+    let subscription;
+    try {
+      subscription = await activateSubscriptionForPayment({
+        organizationId: req.tenantId,
+        plan: boundPlan,
+        billingCycle: boundCycle,
+        orderId,
+        paymentId,
+        paidAmountInr: claimedPayment.amount,
+        createdBy: req.user?._id,
+        viaWebhook: false,
+      });
+    } catch (activationError) {
+      await Payment.findOneAndUpdate(
+        { _id: claimedPayment._id, status: 'paid' },
+        { $set: { status: 'created' } }
+      ).catch(() => {});
+      throw activationError;
+    }
 
     res.json({
       success: true,
@@ -457,90 +556,133 @@ export const verifyPayment = async (req, res) => {
   }
 };
 
-// Handle payment webhook from Razorpay (for robustness)
+// Handle payment webhook from Razorpay (fail-closed raw-body HMAC verification + idempotent atomic claim)
 export const paymentWebhook = async (req, res) => {
   try {
-    const crypto = await import('crypto');
     const razorpaySignature = req.headers['x-razorpay-signature'];
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim();
 
-    if (webhookSecret && razorpaySignature) {
-      const text = JSON.stringify(req.body);
-      const generatedSignature = crypto.default
-        .createHmac('sha256', webhookSecret)
-        .update(text)
-        .digest('hex');
-
-      if (generatedSignature !== razorpaySignature) {
-        return res.status(400).json({ message: 'Invalid webhook signature' });
-      }
+    if (!webhookSecret) {
+      console.error('[Razorpay Webhook] RAZORPAY_WEBHOOK_SECRET is not configured');
+      return res.status(503).json({ message: 'Webhook signature verification is not configured' });
     }
 
-    const { event, payload } = req.body;
+    if (!razorpaySignature || !req.rawBody) {
+      return res.status(401).json({ message: 'Missing webhook signature or raw request payload' });
+    }
+
+    const generatedSignature = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(req.rawBody)
+      .digest('hex');
+
+    if (!safeTimingCompare(generatedSignature, String(razorpaySignature))) {
+      return res.status(401).json({ message: 'Invalid webhook signature' });
+    }
+
+    const { event, payload } = req.body || {};
 
     if (event === 'payment.captured') {
-      const { order_id, id: payment_id, amount, notes } = payload.payment.entity;
+      const entity = payload?.payment?.entity;
+      if (!entity?.order_id || !entity?.id) {
+        return res.status(400).json({ message: 'Malformed payment entity in webhook payload' });
+      }
+      const { order_id, id: payment_id, amount } = entity;
 
-      // Webhook fallback logic if frontend verification fails
-      const payment = await Payment.findOne({ razorpayOrderId: order_id });
-      if (payment && payment.status !== 'paid') {
-        const subscription = await Subscription.findById(payment.subscriptionId);
-        if (subscription) {
-          subscription.status = 'active';
-          subscription.paymentId = payment_id;
-          subscription.paymentHistory.push({
-            amount: amount / 100,
-            currency: 'INR',
-            date: new Date(),
+      const existingPayment = await Payment.findOne({ razorpayOrderId: order_id });
+      if (!existingPayment) {
+        return res.json({ received: true, ignored: true });
+      }
+
+      const expectedPaise = Math.round(Number(existingPayment.amount || 0) * 100);
+      if (expectedPaise > 0 && Number(amount) < expectedPaise) {
+        console.error(`[Razorpay Webhook] Amount mismatch for order ${order_id}: expected ${expectedPaise}, got ${amount}`);
+        return res.status(400).json({ message: 'Captured amount is less than order amount' });
+      }
+
+      const claimedPayment = await Payment.findOneAndUpdate(
+        { _id: existingPayment._id, status: { $ne: 'paid' } },
+        {
+          $set: {
+            status: 'paid',
+            razorpayPaymentId: payment_id,
+            paidAt: new Date(),
+            updatedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
+
+      if (!claimedPayment) {
+        return res.json({ received: true, duplicate: true });
+      }
+
+      const paymentType = claimedPayment.paymentType || claimedPayment.notes?.paymentType || (
+        claimedPayment.notes?.aiItemType === 'topup'
+          ? 'ai_topup'
+          : claimedPayment.notes?.aiItemType === 'addon'
+            ? 'ai_addon'
+            : 'subscription'
+      );
+
+      try {
+        if (paymentType === 'whatsapp_credits') {
+          const pack = WHATSAPP_CREDIT_PACKS.find((p) => p.id === claimedPayment.notes?.packId);
+          if (!pack) {
+            throw new Error(`Invalid WhatsApp credit pack in webhook order: ${order_id}`);
+          }
+          await addCredits({
+            orgId: claimedPayment.organizationId,
+            credits: pack.credits,
+            amount: pack.price,
+            packName: pack.name,
+            paymentId: payment_id,
+            description: `Recharge: ${pack.name} (${pack.credits} credits) (via Webhook)`,
+            metadata: {
+              razorpay_order_id: order_id,
+              razorpay_payment_id: payment_id,
+              packId: pack.id,
+              source: 'razorpay_webhook',
+            },
+          });
+        } else if (paymentType === 'ai_topup') {
+          await addOviaanTopupMinutes({
+            organizationId: claimedPayment.organizationId,
+            topupPackId: claimedPayment.notes?.topupPackId,
             paymentId: payment_id,
             orderId: order_id,
-            status: 'success',
           });
-          await subscription.save();
-          
-          payment.status = 'paid';
-          payment.razorpayPaymentId = payment_id;
-          await payment.save();
-
-          const orgDoc = await Organization.findById(subscription.organizationId);
-          if (orgDoc) {
-            orgDoc.status = 'active';
-            orgDoc.planType = 'PAID';
-            orgDoc.isTrialActive = false;
-            if (
-              orgDoc.oviaanAi &&
-              orgDoc.oviaanAi.plan === 'trial' &&
-              !orgDoc.oviaanAi.provisionedByAdmin &&
-              (Number(orgDoc.oviaanAi.purchasedTopupSeconds) || 0) <= 0
-            ) {
-              orgDoc.oviaanAi.plan = 'none';
-              orgDoc.oviaanAi.status = 'inactive';
-              orgDoc.oviaanAi.totalSecondsAvailable = 0;
-              orgDoc.oviaanAi.monthlyIncludedSeconds = 0;
-            }
-            await orgDoc.save();
-          }
-
-          // Send WhatsApp Notification (Webhook fallback)
-          const planData = PLAN_CONFIG[subscription.plan];
-          if (planData) {
-            notifyAdminOfUpgrade(subscription.organizationId, {
-              name: planData.name,
-              billingCycle: subscription.billingCycle,
-              amount: subscription.amount,
-              endDate: subscription.endDate,
-              limits: subscription.limits
+        } else if (paymentType === 'ai_addon') {
+          await activateOviaanAiPlan({
+            organizationId: claimedPayment.organizationId,
+            aiPlan: claimedPayment.notes?.aiPlan,
+            billingCycle: claimedPayment.notes?.billingCycle || 'monthly',
+            paymentId: payment_id,
+            orderId: order_id,
+          });
+        } else {
+          const boundPlan = claimedPayment.notes?.plan || Object.keys(PLAN_CONFIG).find(
+            (k) => PLAN_CONFIG[k].name === claimedPayment.planName
+          );
+          const boundCycle = claimedPayment.notes?.billingCycle || 'monthly';
+          if (boundPlan && PLAN_CONFIG[boundPlan]) {
+            await activateSubscriptionForPayment({
+              organizationId: claimedPayment.organizationId,
+              plan: boundPlan,
+              billingCycle: boundCycle,
+              orderId: order_id,
+              paymentId: payment_id,
+              paidAmountInr: Number(amount) / 100,
+              viaWebhook: true,
             });
           }
-
-          // Apply WhatsApp Credits (Webhook fallback)
-          await applyPlanWhatsappCredits({
-            orgId: subscription.organizationId,
-            planName: planData.name,
-            resetCycle: true,
-            description: `WhatsApp credits applied after upgrading to ${planData.name} (via Webhook)`
-          }).catch(err => console.error('[WhatsApp Credit Service] Auto-apply failed during webhook:', err.message));
         }
+      } catch (fulfillError) {
+        await Payment.findOneAndUpdate(
+          { _id: claimedPayment._id, status: 'paid' },
+          { $set: { status: 'created' } }
+        ).catch(() => {});
+        throw fulfillError;
       }
     }
 
@@ -609,7 +751,12 @@ export const createAiOrder = async (req, res) => {
 
     let amount = 0;
     let label = '';
-    let notes = { organizationId: req.tenantId.toString(), aiItemType: itemType };
+    const resolvedPaymentType = itemType === 'topup' ? 'ai_topup' : 'ai_addon';
+    let notes = {
+      organizationId: req.tenantId.toString(),
+      paymentType: resolvedPaymentType,
+      aiItemType: itemType,
+    };
 
     if (itemType === 'topup') {
       const pack = OVIAAN_AI_TOPUPS[topupPackId];
@@ -640,6 +787,7 @@ export const createAiOrder = async (req, res) => {
       planName: label,
       amount,
       razorpayOrderId: razorpayOrder.id,
+      paymentType: resolvedPaymentType,
       status: 'created',
       notes,
     });
@@ -670,7 +818,7 @@ export const createAiOrder = async (req, res) => {
 // Verify Razorpay payment & activate Oviaan AI Add-On or Top-Up Pack
 export const verifyAiPayment = async (req, res) => {
   try {
-    const { orderId, paymentId, signature, itemType = 'addon', aiPlan, billingCycle = 'monthly', topupPackId } = req.body;
+    const { orderId, paymentId, signature, itemType, aiPlan, billingCycle, topupPackId } = req.body;
     if (!orderId || !paymentId || !signature) {
       return res.status(400).json({ success: false, message: 'Missing Razorpay verification fields.' });
     }
@@ -678,34 +826,111 @@ export const verifyAiPayment = async (req, res) => {
     const isValid = rzpVerifyPayment(orderId, paymentId, signature);
     if (!isValid) {
       await Payment.findOneAndUpdate(
-        { razorpayOrderId: orderId },
-        { status: 'failed', notes: { error: 'Invalid signature', paymentId } }
+        { razorpayOrderId: orderId, organizationId: req.tenantId, status: 'created' },
+        { $set: { status: 'failed', 'notes.error': 'Invalid signature', 'notes.paymentId': paymentId } }
       );
       return res.status(400).json({ success: false, message: 'Payment signature verification failed.' });
     }
 
-    let aiStatus;
-    if (itemType === 'topup') {
-      aiStatus = await addOviaanTopupMinutes({
-        organizationId: req.tenantId,
-        topupPackId,
-        paymentId,
-        orderId,
-      });
-    } else {
-      aiStatus = await activateOviaanAiPlan({
-        organizationId: req.tenantId,
-        aiPlan,
-        billingCycle,
-        paymentId,
-        orderId,
+    const existingPayment = await Payment.findOne({
+      razorpayOrderId: orderId,
+      organizationId: req.tenantId,
+    });
+    if (!existingPayment) {
+      return res.status(404).json({ success: false, message: 'AI payment order not found for this clinic.' });
+    }
+
+    const paymentType = existingPayment.paymentType || existingPayment.notes?.paymentType || (
+      existingPayment.notes?.aiItemType === 'topup' ? 'ai_topup' : existingPayment.notes?.aiItemType === 'addon' ? 'ai_addon' : null
+    );
+    if (paymentType !== 'ai_addon' && paymentType !== 'ai_topup') {
+      return res.status(400).json({ success: false, message: 'Payment order is not an Oviaan AI order.' });
+    }
+
+    const boundItemType = paymentType === 'ai_topup' ? 'topup' : 'addon';
+    const boundAiPlan = existingPayment.notes?.aiPlan;
+    const boundCycle = existingPayment.notes?.billingCycle || 'monthly';
+    const boundTopupPackId = existingPayment.notes?.topupPackId;
+
+    if (itemType && itemType !== boundItemType) {
+      return res.status(400).json({ success: false, message: 'AI item type mismatch with original order.' });
+    }
+    if (boundItemType === 'topup' && topupPackId && boundTopupPackId && topupPackId !== boundTopupPackId) {
+      return res.status(400).json({ success: false, message: 'Top-up pack mismatch with original order.' });
+    }
+    if (boundItemType === 'addon' && aiPlan && boundAiPlan && aiPlan !== boundAiPlan) {
+      return res.status(400).json({ success: false, message: 'AI plan mismatch with original order.' });
+    }
+    if (boundItemType === 'addon' && billingCycle && billingCycle !== boundCycle) {
+      return res.status(400).json({ success: false, message: 'AI billing cycle mismatch with original order.' });
+    }
+
+    if (existingPayment.status === 'paid') {
+      if (existingPayment.razorpayPaymentId && existingPayment.razorpayPaymentId !== paymentId) {
+        return res.status(409).json({ success: false, message: 'AI payment order already verified with another payment ID.' });
+      }
+      const aiStatus = await getOviaanAiStatusForOrg(req.tenantId, req.user?.role);
+      return res.json({
+        success: true,
+        alreadyProcessed: true,
+        message: `${aiStatus.planName} already activated for this payment.`,
+        aiStatus,
       });
     }
 
-    await Payment.findOneAndUpdate(
-      { razorpayOrderId: orderId },
-      { status: 'paid', razorpayPaymentId: paymentId, paidAt: new Date() }
+    const claimedPayment = await Payment.findOneAndUpdate(
+      { _id: existingPayment._id, organizationId: req.tenantId, status: 'created' },
+      {
+        $set: {
+          status: 'paid',
+          razorpayPaymentId: paymentId,
+          razorpaySignature: signature,
+          paidAt: new Date(),
+          updatedAt: new Date(),
+        },
+      },
+      { new: true }
     );
+
+    if (!claimedPayment) {
+      const latest = await Payment.findById(existingPayment._id).lean();
+      if (latest?.status === 'paid' && latest.razorpayPaymentId === paymentId) {
+        const aiStatus = await getOviaanAiStatusForOrg(req.tenantId, req.user?.role);
+        return res.json({
+          success: true,
+          alreadyProcessed: true,
+          message: `${aiStatus.planName} already activated for this payment.`,
+          aiStatus,
+        });
+      }
+      return res.status(409).json({ success: false, message: 'AI payment order has already been processed.' });
+    }
+
+    let aiStatus;
+    try {
+      if (boundItemType === 'topup') {
+        aiStatus = await addOviaanTopupMinutes({
+          organizationId: req.tenantId,
+          topupPackId: boundTopupPackId,
+          paymentId,
+          orderId,
+        });
+      } else {
+        aiStatus = await activateOviaanAiPlan({
+          organizationId: req.tenantId,
+          aiPlan: boundAiPlan,
+          billingCycle: boundCycle,
+          paymentId,
+          orderId,
+        });
+      }
+    } catch (aiError) {
+      await Payment.findOneAndUpdate(
+        { _id: claimedPayment._id, status: 'paid' },
+        { $set: { status: 'created' } }
+      ).catch(() => {});
+      throw aiError;
+    }
 
     const io = req.app?.get('io');
     if (io && req.tenantId) {

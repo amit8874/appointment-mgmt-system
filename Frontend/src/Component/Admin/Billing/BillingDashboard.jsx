@@ -7,8 +7,10 @@ import { billingApi, appointmentApi, centralDoctorApi, authApi, pharmacyApi, med
 import { useAuth } from '../../../context/AuthContext';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
 import Pagination from '../../../components/common/Pagination';
+import DateInput from '../../../components/common/DateInput';
 import { normalizePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
+import { formatDateDDMMYYYY, formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 // --- Status Badge Component ---
 const StatusBadge = ({ status }) => {
@@ -346,10 +348,11 @@ const ACCENT_COLOR_CLASS = `bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-70
 
 // Currency Formatter - UPDATED TO INR (Indian Rupees)
 const formatCurrency = (amount) => {
-  return new Intl.NumberFormat('en-US', {
+  const numeric = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+  return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
-  }).format(amount);
+  }).format(numeric);
 };
 
 // Function to transform API data to component format
@@ -363,7 +366,7 @@ const transformApiData = (apiBill) => {
       patientId: String(apiBill.patientId || ''),
       doctor: String(apiBill.doctorName || ''),
       doctorId: String(apiBill.doctorId || ''),
-      date: apiBill.date ? new Date(apiBill.date).toLocaleDateString('en-US') : new Date().toLocaleDateString('en-US'),
+      date: apiBill.date ? formatDateDDMMYYYY(apiBill.date) : formatDateDDMMYYYY(new Date()),
       dateRaw: apiBill.date,
       amount: normalized.grandTotal,
       status: apiBill.status,
@@ -379,14 +382,14 @@ const transformApiData = (apiBill) => {
         ...getInitialBillState(),
         patient: String(apiBill.patientName || ''),
         doctor: String(apiBill.doctorName || ''),
-        appointmentDate: apiBill.date ? new Date(apiBill.date).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
+        appointmentDate: apiBill.date ? (formatDateToYMD(apiBill.date) || getLocalTodayYMD()) : getLocalTodayYMD(),
         consultationFee: 0,
         tests: 0,
         medicines: normalized.grossAmount, // Pharmacy bills are essentially all "medicines"
         additionalCharges: 0,
         discount: normalized.discountAmount,
         discounts: normalized.discountAmount,
-        taxRate: normalized.taxAmount > 0 ? (normalized.taxAmount / normalized.taxableAmount) * 100 : 0,
+        taxRate: (normalized.taxableAmount > 0 && normalized.taxAmount > 0) ? (normalized.taxAmount / normalized.taxableAmount) * 100 : 0,
         taxAmount: normalized.taxAmount,
         totalAmount: normalized.grandTotal,
         paymentMode: apiBill.paymentMethod || 'N/A',
@@ -408,7 +411,7 @@ const transformApiData = (apiBill) => {
     patientId: String(apiBill.patientId || ''),
     doctor: String(apiBill.doctorName || ''),
     doctorId: String(apiBill.doctorId || ''),
-    date: apiBill.date ? new Date(apiBill.date).toLocaleDateString('en-US') : new Date().toLocaleDateString('en-US'),
+    date: apiBill.date ? formatDateDDMMYYYY(apiBill.date) : formatDateDDMMYYYY(new Date()),
     dateRaw: apiBill.date,
     amount: apiBill.amount,
     status: apiBill.status,
@@ -424,7 +427,7 @@ const transformApiData = (apiBill) => {
     details: {
       patient: String(apiBill.patientName || ''),
       doctor: String(apiBill.doctorName || ''),
-      appointmentDate: apiBill.date ? new Date(apiBill.date).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
+      appointmentDate: apiBill.date ? (formatDateToYMD(apiBill.date) || getLocalTodayYMD()) : getLocalTodayYMD(),
       consultationFee: (() => {
         const item = apiBill.items?.find(i => i.description?.toLowerCase().includes('consultation'));
         // Ultimate fallback: if it's a consultation item but has no cost/price fields, 
@@ -463,7 +466,7 @@ const getInitialBillState = () => ({
   doctorName: '',
   doctorId: '',
   appointmentId: '',
-  appointmentDate: new Date().toISOString().substring(0, 10),
+  appointmentDate: getLocalTodayYMD(),
   consultationFee: 0,
   tests: 0,
   medicines: 0,
@@ -606,24 +609,36 @@ const InputField = ({ label, name, type = 'text', value, onChange, placeholder =
           <span className="text-gray-500 sm:text-sm font-semibold">{unit}</span>
         </div>
       )}
-      <input
-        type={type}
-        name={name}
-        id={name}
-        value={value === 0 && type === 'number' ? '' : value}
-        onChange={onChange}
-        onFocus={(e) => {
-          if (type === 'number' && (e.target.value === '0' || value === 0)) {
-            // This allows the user to start typing immediately without deleting the 0
-            e.target.select();
-          }
-        }}
-        placeholder={placeholder || (type === 'number' ? '0' : '')}
-        min={type === 'number' ? 0 : undefined}
-        // Check for '₹' unit to adjust padding
-        className={`block w-full rounded-lg border-gray-300 shadow-inner p-2 sm:text-sm focus:ring-${PRIMARY_COLOR}-500 focus:border-${PRIMARY_COLOR}-500 transition duration-150 ${unit === '₹' ? 'pl-9' : ''} bg-white font-bold text-slate-700`}
-        {...props}
-      />
+      {type === 'date' ? (
+        <DateInput
+          name={name}
+          id={name}
+          value={value}
+          onChange={onChange}
+          placeholder={placeholder || 'DD/MM/YYYY'}
+          className={`block w-full rounded-lg border-gray-300 shadow-inner p-2 sm:text-sm focus:ring-${PRIMARY_COLOR}-500 focus:border-${PRIMARY_COLOR}-500 transition duration-150 bg-white font-bold text-slate-700`}
+          {...props}
+        />
+      ) : (
+        <input
+          type={type}
+          name={name}
+          id={name}
+          value={value === 0 && type === 'number' ? '' : value}
+          onChange={onChange}
+          onFocus={(e) => {
+            if (type === 'number' && (e.target.value === '0' || value === 0)) {
+              // This allows the user to start typing immediately without deleting the 0
+              e.target.select();
+            }
+          }}
+          placeholder={placeholder || (type === 'number' ? '0' : '')}
+          min={type === 'number' ? 0 : undefined}
+          // Check for '₹' unit to adjust padding
+          className={`block w-full rounded-lg border-gray-300 shadow-inner p-2 sm:text-sm focus:ring-${PRIMARY_COLOR}-500 focus:border-${PRIMARY_COLOR}-500 transition duration-150 ${unit === '₹' ? 'pl-9' : ''} bg-white font-bold text-slate-700`}
+          {...props}
+        />
+      )}
       {unit === '%' && type === 'number' && (
         <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
           <span className="text-gray-500 sm:text-sm font-semibold">%</span>
@@ -636,6 +651,7 @@ const InputField = ({ label, name, type = 'text', value, onChange, placeholder =
 
 // --- Billing Form Component (Used in generate mode) ---
 const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [], doctors = [], billType = 'General' }) => {
+  const { user } = useAuth();
   const [billData, setBillData] = useState({
     ...getInitialBillState(),
     billType
@@ -733,27 +749,18 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
       appointmentId: String(appt._id || appt.id || ''),
       appointmentDate: (() => {
         if (!appt.date) return prev.appointmentDate;
-        try {
-          const d = new Date(appt.date);
-          if (isNaN(d.getTime())) {
-            // Try to parse DD/MM/YYYY or DD-MM-YYYY
-            if (typeof appt.date === 'string') {
-              const parts = appt.date.split(/[-/]/);
-              if (parts.length === 3) {
-                const fallbackDate = new Date(`${parts[2]}-${parts[1]}-${parts[0]}`);
-                if (!isNaN(fallbackDate.getTime())) {
-                  return fallbackDate.toISOString().substring(0, 10);
-                }
-              }
-            }
-            return prev.appointmentDate;
+        const formatted = formatDateToYMD(appt.date);
+        if (formatted) return formatted;
+        if (typeof appt.date === 'string') {
+          const parts = appt.date.split(/[-/]/);
+          if (parts.length === 3) {
+            const fallbackFormatted = formatDateToYMD(`${parts[2]}-${parts[1]}-${parts[0]}`);
+            if (fallbackFormatted) return fallbackFormatted;
           }
-          return d.toISOString().substring(0, 10);
-        } catch (e) {
-          return prev.appointmentDate;
         }
+        return prev.appointmentDate;
       })(),
-      consultationFee: doctor?.consultantFee || doctor?.fee || 0
+      consultationFee: doctor?.consultantFee || doctor?.fee || user?.organization?.consultationFee || user?.organizationId?.consultationFee || 0
     }));
   };
 
@@ -1090,7 +1097,7 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
                             <User className="h-3 w-3" /> Dr. {appt.doctorName}
                           </span>
                           <span className="flex items-center gap-1">
-                            <CalendarPlus className="h-3 w-3" /> {new Date(appt.date).toLocaleDateString()}
+                            <CalendarPlus className="h-3 w-3" /> {formatDateDDMMYYYY(appt.date)}
                           </span>
                           {appt.patientPhone && (
                             <span className="flex items-center gap-1">

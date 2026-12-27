@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import medecineimage from '../../assets/img/medecine.png';
 import api, { pharmacyApi } from '../../services/api';
+import DateInput from '../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
+import { toast } from 'react-toastify';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   FileText, 
@@ -20,7 +23,7 @@ const MedicineOrdering = () => {
   const [activeCategory, setActiveCategory] = useState('General');
   const [selectedMedicines, setSelectedMedicines] = useState([]);
   const [deliveryAddress, setDeliveryAddress] = useState('My Home Address');
-  const [deliveryDate, setDeliveryDate] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState(() => getLocalTodayYMD());
   const [deliveryTime, setDeliveryTime] = useState('2:00 PM');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [prescriptions, setPrescriptions] = useState([]);
@@ -133,11 +136,11 @@ const MedicineOrdering = () => {
 
       await api.post('/service-requests', requestData);
 
-      alert(`Medicine order confirmed! ${selectedMedicines.length} items (Total: ₹${total}) will be delivered on ${deliveryDate} at ${deliveryTime}.`);
+      toast.success(`Medicine order confirmed! ${selectedMedicines.length} items (Total: ₹${total}) will be delivered on ${deliveryDate} at ${deliveryTime}.`);
       navigate('/patient-dashboard');
     } catch (error) {
       console.error('Error ordering medicine:', error);
-      alert('Error ordering medicine. Please try again.');
+      toast.error('Error ordering medicine. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -147,10 +150,10 @@ const MedicineOrdering = () => {
     try {
         setConfirmingId(id);
         await pharmacyApi.confirmPrescriptionOrder(id);
-        alert("Order confirmed and paid! Your medicine will be delivered soon.");
+        toast.success("Order confirmed and paid! Your medicine will be delivered soon.");
         fetchPrescriptions();
     } catch (err) {
-        alert(err.response?.data?.message || "Payment failed");
+        toast.error(err.response?.data?.message || "Payment failed");
     } finally {
         setConfirmingId(null);
     }
@@ -455,11 +458,10 @@ const MedicineOrdering = () => {
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Delivery Date
                 </label>
-                <input
-                  type="date"
+                <DateInput
                   value={deliveryDate}
                   onChange={(e) => setDeliveryDate(e.target.value)}
-                  min={new Date().toISOString().split('T')[0]}
+                  min={getLocalTodayYMD()}
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>

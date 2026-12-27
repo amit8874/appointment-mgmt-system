@@ -7,15 +7,14 @@ import {
     Stethoscope, Building2, CreditCard, ChevronLeft, AlertCircle,
     UserCircle, Fingerprint, Search, Loader2, Map, CheckCircle2, Sparkles
 } from 'lucide-react';
-import { centralDoctorApi, commonApi, centralSpecializationApi, centralCouncilApi, centralPracticeApi } from '../../../services/api';
+import { centralDoctorApi, commonApi, centralSpecializationApi, centralCouncilApi, centralPracticeApi, getServerUrl } from '../../../services/api';
 import { AnimatePresence, motion } from 'framer-motion';
 import LimitReachedModal from '../../../components/common/LimitReachedModal';
 
 const getImageUrl = (path) => {
     if (!path) return null;
     if (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://')) return path;
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     return `${serverUrl}${cleanPath}`;
 };
@@ -528,7 +527,7 @@ const AddDoctorForm = ({ isOpen, onClose, onSave, doctor, isForced = false }) =>
                                                                     <span className="text-[8px] font-black text-indigo-600 uppercase">Uploading...</span>
                                                                 </div>
                                                             ) : formData.photo ? (
-                                                                <img src={formData.photo} alt="Doc" className="w-full h-full object-cover" />
+                                                                <img src={getImageUrl(formData.photo)} alt="Doc" className="w-full h-full object-cover" />
                                                             ) : (
                                                                 <div className="text-center p-2 pointer-events-none">
                                                                     <ImageIcon size={18} className="text-slate-300 mx-auto mb-1" />

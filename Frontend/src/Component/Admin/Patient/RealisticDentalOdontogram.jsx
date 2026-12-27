@@ -51,11 +51,11 @@ export const RealisticDentalOdontogram = ({
 
   // Theme styling tokens
   const isDark = theme === 'dark';
-  const textClass = isDark ? 'text-slate-200' : 'text-slate-700';
-  const subTextClass = isDark ? 'text-slate-400' : 'text-slate-500';
-  const borderClass = isDark ? 'border-slate-800' : 'border-slate-200';
+  const textClass = isDark ? 'text-slate-200' : 'text-black';
+  const subTextClass = isDark ? 'text-slate-400' : 'text-black';
+  const borderClass = isDark ? 'border-slate-800' : 'border-slate-300';
   const bgCardClass = isDark ? 'bg-[#0E131F]/90' : 'bg-white';
-  const checkboxBorder = isDark ? 'border-slate-600' : 'border-slate-400';
+  const checkboxBorder = isDark ? 'border-slate-600' : 'border-black';
 
   // Status badges for treatments (DentalChart)
   const getStatusBadge = (toothId) => {

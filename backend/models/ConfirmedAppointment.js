@@ -97,10 +97,24 @@ const confirmedAppointmentSchema = new mongoose.Schema({
     type: String,
     trim: true,
   },
+  visitNotes: {
+    type: String,
+    trim: true,
+    default: '',
+  },
   status: {
     type: String,
     enum: ['pending', 'confirmed', 'in-progress', 'missed', 'arrived', 'waiting', 'with-doctor', 'completed', 'checkout'],
     default: 'confirmed',
+  },
+  calendarStatusKey: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isStarred: {
+    type: Boolean,
+    default: false,
   },
   visitType: {
     type: String,
@@ -125,6 +139,27 @@ const confirmedAppointmentSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  bookingSource: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isOviaanBooked: {
+    type: Boolean,
+    default: false,
+  },
+  isForSelf: {
+    type: Boolean,
+    default: true,
+  },
+  googleEventId: {
+    type: String,
+    default: null,
+  },
+  googleCalendarId: {
+    type: String,
+    default: null,
+  },
   createdAt: {
     type: Date,
     default: Date.now,
@@ -134,6 +169,10 @@ const confirmedAppointmentSchema = new mongoose.Schema({
     default: Date.now,
   },
   whatsappReminderSent: {
+    type: Boolean,
+    default: false,
+  },
+  morningReminderSent: {
     type: Boolean,
     default: false,
   },

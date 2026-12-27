@@ -1,6 +1,7 @@
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
+import { requireTeamPermission } from '../utils/teamPermissionsHelper.js';
 import {
   createFollowUpReminder,
   getFollowUpReminders,
@@ -22,20 +23,20 @@ router.use(authenticateToken);
 router.use(requireTenant);
 
 router.route('/')
-  .post(createFollowUpReminder)
-  .get(getFollowUpReminders);
+  .post(requireTeamPermission('followup', 'create'), createFollowUpReminder)
+  .get(requireTeamPermission('followup', 'view'), getFollowUpReminders);
 
-router.get('/today', getTodayFollowUpReminders);
-router.get('/due', getDueFollowUpReminders);
+router.get('/today', requireTeamPermission('followup', 'view'), getTodayFollowUpReminders);
+router.get('/due', requireTeamPermission('followup', 'view'), getDueFollowUpReminders);
 
 router.route('/:id')
-  .put(updateFollowUpReminder)
-  .delete(deleteFollowUpReminder);
+  .put(requireTeamPermission('followup', 'edit'), updateFollowUpReminder)
+  .delete(requireTeamPermission('followup', 'delete'), deleteFollowUpReminder);
 
-router.patch('/:id/popup-shown', markReminderPopupShown);
-router.patch('/:id/complete', completeFollowUpReminder);
-router.patch('/:id/snooze', snoozeFollowUpReminder);
-router.patch('/:id/reschedule', rescheduleFollowUpReminder);
-router.patch('/:id/cancel', cancelFollowUpReminder);
+router.patch('/:id/popup-shown', requireTeamPermission('followup', 'edit'), markReminderPopupShown);
+router.patch('/:id/complete', requireTeamPermission('followup', 'edit'), completeFollowUpReminder);
+router.patch('/:id/snooze', requireTeamPermission('followup', 'edit'), snoozeFollowUpReminder);
+router.patch('/:id/reschedule', requireTeamPermission('followup', 'edit'), rescheduleFollowUpReminder);
+router.patch('/:id/cancel', requireTeamPermission('followup', 'edit'), cancelFollowUpReminder);
 
 export default router;

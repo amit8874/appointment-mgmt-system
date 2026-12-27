@@ -1,11 +1,12 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { translateText, translatePrescription } from '../controllers/translationController.js';
 
 const router = express.Router();
 
-// Translation is a utility service requiring auth
+// Translation is a clinical staff utility service requiring auth
 router.use(authenticateToken);
+router.use(requireAdminOrReceptionistOrDoctor);
 
 /**
  * @route POST /api/translate

@@ -12,7 +12,9 @@ import {
   downloadExpensePdfResponse
 } from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
+import DateInput from '../../../components/common/DateInput';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
+import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalConsumerProducts = () => {
   // Lists and loading states
@@ -51,7 +53,7 @@ const DentalConsumerProducts = () => {
     unitPrice: 0,
     gstAmount: 0,
     totalAmount: 0,
-    purchaseDate: new Date().toISOString().split('T')[0],
+    purchaseDate: getLocalTodayYMD(),
     paymentMethod: 'Cash',
     paymentStatus: 'Paid',
     notes: '',
@@ -179,7 +181,7 @@ const DentalConsumerProducts = () => {
         unitPrice: 0,
         gstAmount: 0,
         totalAmount: 0,
-        purchaseDate: new Date().toISOString().split('T')[0],
+        purchaseDate: getLocalTodayYMD(),
         paymentMethod: 'Cash',
         paymentStatus: 'Paid',
         notes: '',
@@ -193,7 +195,7 @@ const DentalConsumerProducts = () => {
         brand: expense.brand || '',
         supplier: expense.supplier || expense.vendor || '',
         vendor: expense.supplier || expense.vendor || '',
-        expiryDate: expense.expiryDate ? new Date(expense.expiryDate).toISOString().split('T')[0] : '',
+        expiryDate: expense.expiryDate ? formatDateToYMD(expense.expiryDate) : '',
         batchNumber: expense.batchNumber || '',
         quantityPurchased: expense.quantityPurchased || expense.quantity || 1,
         quantity: expense.quantityPurchased || expense.quantity || 1,
@@ -201,7 +203,7 @@ const DentalConsumerProducts = () => {
         unitPrice: expense.unitPrice || 0,
         gstAmount: expense.gstAmount || 0,
         totalAmount: expense.totalAmount || 0,
-        purchaseDate: expense.purchaseDate ? new Date(expense.purchaseDate).toISOString().split('T')[0] : '',
+        purchaseDate: expense.purchaseDate ? formatDateToYMD(expense.purchaseDate) : '',
         paymentMethod: expense.paymentMethod || 'Cash',
         paymentStatus: expense.paymentStatus || 'Paid',
         notes: expense.notes || '',
@@ -459,15 +461,13 @@ const DentalConsumerProducts = () => {
 
           {filterType === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customStartDate}
                 onChange={(e) => setCustomStartDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
               />
               <span className="text-xs text-slate-400">to</span>
-              <input
-                type="date"
+              <DateInput
                 value={customEndDate}
                 onChange={(e) => setCustomEndDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
@@ -720,8 +720,7 @@ const DentalConsumerProducts = () => {
                   {/* Purchase Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Purchase Date *</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="purchaseDate"
                       value={formData.purchaseDate}
                       onChange={handleInputChange}
@@ -748,8 +747,7 @@ const DentalConsumerProducts = () => {
                   {/* Expiry Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Expiry Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="expiryDate"
                       value={formData.expiryDate}
                       onChange={handleInputChange}

@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
 import {
   getConversations,
@@ -11,8 +11,8 @@ import {
 
 const router = express.Router();
 
-// Admin / Receptionist Fetch ALL active clinic chats
-router.get('/conversations', authenticateToken, requireTenant, getConversations);
+// Admin / Receptionist / Doctor Fetch ALL active clinic chats
+router.get('/conversations', authenticateToken, requireTenant, requireAdminOrReceptionistOrDoctor, getConversations);
 
 // Patient Fetch their own specific clinic chat
 router.get('/patient/:patientId', authenticateToken, getPatientConversation);

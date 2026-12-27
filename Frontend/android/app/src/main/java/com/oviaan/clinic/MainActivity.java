@@ -16,6 +16,7 @@ import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
@@ -67,6 +68,19 @@ public class MainActivity extends BridgeActivity {
             webView.setWebChromeClient(safeWebChromeClient);
             webView.addJavascriptInterface(new OviaanNotifyBridge(), "OviaanAndroidNotify");
         }
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = (bridge != null) ? bridge.getWebView() : null;
+                if (webView != null && webView.canGoBack()) {
+                    webView.goBack();
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                }
+            }
+        });
 
         // Defer startup permission prompt until initial WebView/activity launch settles
         mainHandler.postDelayed(startupPermissionRunnable, 1200);

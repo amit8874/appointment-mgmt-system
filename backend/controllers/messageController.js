@@ -1,10 +1,50 @@
 import mongoose from 'mongoose';
 import Conversation from '../models/Conversation.js';
 import Message from '../models/Message.js';
-import dotenv from "dotenv";
 import { createGroqChatCompletion } from '../utils/groqHelper.js';
+import { normalizeMobileLast10 } from '../utils/phoneUtils.js';
 
-dotenv.config();
+const CLINIC_STAFF_ROLES = new Set(['superadmin', 'orgadmin', 'admin', 'doctor', 'receptionist']);
+
+const authorizeConversationAccess = async (conversationId, req) => {
+  if (!conversationId || !mongoose.Types.ObjectId.isValid(conversationId)) {
+    return { allowed: false, status: 400, message: 'Valid conversationId is required' };
+  }
+  const convo = await Conversation.findById(conversationId);
+  if (!convo) {
+    return { allowed: false, status: 404, message: 'Conversation not found' };
+  }
+
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role === 'superadmin') return { allowed: true, convo };
+
+  if (CLINIC_STAFF_ROLES.has(role)) {
+    const callerOrg = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    if (!callerOrg || String(convo.organizationId) !== String(callerOrg)) {
+      return { allowed: false, status: 403, message: 'Cross-clinic conversation access denied' };
+    }
+    return { allowed: true, convo };
+  }
+
+  if (role === 'patient') {
+    const Patient = mongoose.model('Patient');
+    const convoPatientId = String(convo.patientId);
+    if (convoPatientId === String(req.user._id)) {
+      return { allowed: true, convo };
+    }
+    const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+    const patDoc = await Patient.findById(convo.patientId).select('mobile userId').lean().catch(() => null);
+    const patMobile = normalizeMobileLast10(patDoc?.mobile || '');
+    const ownsPatient = Boolean(
+      patDoc &&
+      ((patDoc.userId && String(patDoc.userId) === String(req.user._id)) ||
+        (userMobile && patMobile && userMobile === patMobile))
+    );
+    if (ownsPatient) return { allowed: true, convo };
+  }
+
+  return { allowed: false, status: 403, message: 'Not authorized to access this conversation' };
+};
 
 // For Clinic Admins / Receptionists: Get all active chats
 export const getConversations = async (req, res) => {
@@ -82,11 +122,34 @@ export const getConversations = async (req, res) => {
 export const getPatientConversation = async (req, res) => {
   try {
     let { patientId } = req.params;
-    const orgId = req.query.organizationId;
+    const role = String(req.user?.role || '').toLowerCase();
+    const orgId = req.query.organizationId || req.tenantId || req.user?.organizationId;
     const Patient = mongoose.model('Patient');
     const User = mongoose.model('User');
 
     if (!orgId) return res.status(400).json({ message: 'Organization ID query param required' });
+
+    if (role !== 'superadmin' && CLINIC_STAFF_ROLES.has(role)) {
+      const callerOrg = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+      if (String(callerOrg) !== String(orgId)) {
+        return res.status(403).json({ message: 'Cross-clinic access denied' });
+      }
+    }
+
+    if (role === 'patient') {
+      const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+      let ownsRequested = String(patientId) === String(req.user._id);
+      if (!ownsRequested && mongoose.Types.ObjectId.isValid(patientId)) {
+        const pat = await Patient.findById(patientId).select('mobile userId').lean().catch(() => null);
+        const patMobile = normalizeMobileLast10(pat?.mobile || '');
+        ownsRequested = Boolean(
+          pat && ((pat.userId && String(pat.userId) === String(req.user._id)) || (userMobile && patMobile === userMobile))
+        );
+      }
+      if (!ownsRequested) {
+        return res.status(403).json({ message: 'Not authorized to access another patient conversation' });
+      }
+    }
 
     // RESOLVE: If patientId is a User ID, resolve it to Patient ID
     if (mongoose.Types.ObjectId.isValid(patientId)) {
@@ -109,13 +172,18 @@ export const getPatientConversation = async (req, res) => {
 export const getMessages = async (req, res) => {
   try {
     const { conversationId } = req.params;
-    const { role } = req.query; 
+    const { role } = req.query;
+
+    const auth = await authorizeConversationAccess(conversationId, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
     
     const messages = await Message.find({ conversationId }).sort({ createdAt: 1 });
     
-    if (role === 'clinic') {
+    if (role === 'clinic' && CLINIC_STAFF_ROLES.has(String(req.user?.role || '').toLowerCase())) {
        await Conversation.findByIdAndUpdate(conversationId, { unreadCountClinic: 0 });
-    } else if (role === 'patient') {
+    } else if (role === 'patient' && req.user?.role === 'patient') {
        await Conversation.findByIdAndUpdate(conversationId, { unreadCountPatient: 0 });
     }
     
@@ -129,20 +197,30 @@ export const getMessages = async (req, res) => {
 export const sendMessage = async (req, res) => {
   try {
     let { conversationId, patientId, organizationId, text, sender, senderName, lastDoctorId, lastDoctorName, messageType, metadata } = req.body;
-    
-    // ... (logic remains same)
+
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ message: 'Message text is required' });
+    }
+
+    const auth = await authorizeConversationAccess(conversationId, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
+
+    const callerRole = String(req.user?.role || '').toLowerCase();
+    const effectiveSender = CLINIC_STAFF_ROLES.has(callerRole) ? 'clinic' : 'patient';
     
     const msg = new Message({ 
       conversationId, 
-      sender, 
-      senderName, 
-      text,
+      sender: effectiveSender, 
+      senderName: senderName || req.user?.name || effectiveSender, 
+      text: String(text).trim(),
       messageType: messageType || 'text',
       metadata: metadata || null
     });
     await msg.save();
     
-    const incObj = sender === 'clinic' ? { unreadCountPatient: 1 } : { unreadCountClinic: 1 };
+    const incObj = effectiveSender === 'clinic' ? { unreadCountPatient: 1 } : { unreadCountClinic: 1 };
     const updatedConvo = await Conversation.findByIdAndUpdate(conversationId, {
       lastMessage: text,
       lastMessageAt: new Date(),
@@ -171,6 +249,11 @@ export const explainWithMaya = async (req, res) => {
   try {
     const { conversationId, messageText, patientName } = req.body;
     if (!conversationId || !messageText) return res.status(400).json({ message: 'Missing parameters' });
+
+    const auth = await authorizeConversationAccess(conversationId, req);
+    if (!auth.allowed) {
+      return res.status(auth.status).json({ message: auth.message });
+    }
 
     const systemPrompt = `You are Maya, an AI medical interpreter. Explain: "${messageText}" simply to ${patientName}. No medical advice. Reassuring tone. Max 4 sentences.`;
     const response = await createGroqChatCompletion({

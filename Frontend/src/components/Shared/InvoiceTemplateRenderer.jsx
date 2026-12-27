@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { format } from 'date-fns';
-import { centralDoctorApi, patientApi } from '../../services/api';
+import { centralDoctorApi, patientApi, getServerUrl } from '../../services/api';
 
 const getImageUrl = (path) => {
     if (!path) return null;
     if (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://')) return path;
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     return `${serverUrl}${cleanPath}`;
 };
@@ -32,30 +31,21 @@ const convertUrlToBase64 = async (url) => {
 };
 
 const InvoiceTemplateRenderer = ({ billData = {}, clinicInfo = {}, template = null }) => {
-    if (!billData) return <div className="p-8 text-center text-gray-500 font-bold">Loading invoice preview...</div>;
-
-    const patientName = billData.patientName || billData.patient || 'Hemlata Tiwari';
-    const patientId = billData.patientId || 'P245';
-    const doctorName = billData.doctorName || billData.doctor || 'Parimal Anand';
-    const billId = billData.billId || billData.id || 'INV118';
-    const date = billData.dateRaw || billData.date;
-    const items = billData.items || [];
-    const installments = billData.installments || [];
-
-    const total = Number(billData.amount ?? billData.total ?? 0);
-    const subtotal = Number(billData.subtotal ?? billData.grossAmount ?? total ?? 0);
-    const paidAmount = Number(billData.paidAmount ?? billData.paid ?? total ?? 0);
-    const dueAmount = Number(billData.dueAmount ?? Math.max(0, total - paidAmount));
+    const safeBillData = billData || {};
+    const patientId = safeBillData.patientId || 'P245';
+    const doctorName = safeBillData.doctorName || safeBillData.doctor || 'Doctor';
 
     const [doctorDetails, setDoctorDetails] = useState(null);
     const [stampDataUrl, setStampDataUrl] = useState(null);
     const [signatureDataUrl, setSignatureDataUrl] = useState(null);
+    const [patientDetails, setPatientDetails] = useState(null);
 
     useEffect(() => {
+        if (!billData) return undefined;
         let active = true;
         const resolveImages = async () => {
-            const rawStamp = doctorDetails?.doctorStamp || billData.doctorStamp || clinicInfo.stamp;
-            const rawSignature = doctorDetails?.doctorSignature || billData.doctorSignature || clinicInfo.doctorSignature;
+            const rawStamp = doctorDetails?.doctorStamp || safeBillData.doctorStamp || clinicInfo.stamp;
+            const rawSignature = doctorDetails?.doctorSignature || safeBillData.doctorSignature || clinicInfo.doctorSignature;
 
             if (rawStamp) {
                 const b64 = await convertUrlToBase64(rawStamp);
@@ -73,21 +63,22 @@ const InvoiceTemplateRenderer = ({ billData = {}, clinicInfo = {}, template = nu
         };
         resolveImages();
         return () => { active = false; };
-    }, [doctorDetails, billData.doctorStamp, billData.doctorSignature, clinicInfo.stamp, clinicInfo.doctorSignature]);
+    }, [billData, doctorDetails, safeBillData.doctorStamp, safeBillData.doctorSignature, clinicInfo.stamp, clinicInfo.doctorSignature]);
 
     useEffect(() => {
+        if (!billData) return;
         const fetchDoctor = async () => {
-            if (billData.doctorStamp && billData.doctorSignature) {
+            if (safeBillData.doctorStamp && safeBillData.doctorSignature) {
                 setDoctorDetails({
-                    doctorStamp: billData.doctorStamp,
-                    doctorSignature: billData.doctorSignature,
+                    doctorStamp: safeBillData.doctorStamp,
+                    doctorSignature: safeBillData.doctorSignature,
                     name: doctorName
                 });
                 return;
             }
 
             let fetchedDoc = null;
-            const docId = billData.doctorId || billData.doctor?._id || billData.doctor?.id || (typeof billData.doctor === 'string' ? billData.doctor : null);
+            const docId = safeBillData.doctorId || safeBillData.doctor?._id || safeBillData.doctor?.id || (typeof safeBillData.doctor === 'string' ? safeBillData.doctor : null);
             if (docId && docId !== 'N/A') {
                 try {
                     const doc = await centralDoctorApi.getById(docId);
@@ -122,8 +113,8 @@ const InvoiceTemplateRenderer = ({ billData = {}, clinicInfo = {}, template = nu
                 if (docWithStamp) {
                     setDoctorDetails(prev => ({
                         ...(prev || fetchedDoc || {}),
-                        doctorStamp: prev?.doctorStamp || fetchedDoc?.doctorStamp || billData.doctorStamp || docWithStamp.doctorStamp,
-                        doctorSignature: prev?.doctorSignature || fetchedDoc?.doctorSignature || billData.doctorSignature || docWithStamp.doctorSignature,
+                        doctorStamp: prev?.doctorStamp || fetchedDoc?.doctorStamp || safeBillData.doctorStamp || docWithStamp.doctorStamp,
+                        doctorSignature: prev?.doctorSignature || fetchedDoc?.doctorSignature || safeBillData.doctorSignature || docWithStamp.doctorSignature,
                         name: prev?.name || fetchedDoc?.name || docWithStamp.name
                     }));
                     return;
@@ -138,11 +129,10 @@ const InvoiceTemplateRenderer = ({ billData = {}, clinicInfo = {}, template = nu
             }
         };
         fetchDoctor();
-    }, [billData.doctorId, doctorName, billData.doctorStamp, billData.doctorSignature]);
-
-    const [patientDetails, setPatientDetails] = useState(null);
+    }, [billData, safeBillData.doctorId, safeBillData.doctor, doctorName, safeBillData.doctorStamp, safeBillData.doctorSignature]);
 
     useEffect(() => {
+        if (!billData) return;
         const fetchPatient = async () => {
             if (!patientId || patientId === 'N/A' || patientId === 'Walk-in Patient' || patientId === '000000') return;
             try {
@@ -155,7 +145,20 @@ const InvoiceTemplateRenderer = ({ billData = {}, clinicInfo = {}, template = nu
             }
         };
         fetchPatient();
-    }, [patientId]);
+    }, [billData, patientId]);
+
+    if (!billData) return <div className="p-8 text-center text-gray-500 font-bold">Loading invoice preview...</div>;
+
+    const patientName = billData.patientName || billData.patient || 'Hemlata Tiwari';
+    const billId = billData.billId || billData.id || 'INV118';
+    const date = billData.dateRaw || billData.date;
+    const items = billData.items || [];
+    const installments = billData.installments || [];
+
+    const total = Number(billData.amount ?? billData.total ?? 0);
+    const subtotal = Number(billData.subtotal ?? billData.grossAmount ?? total ?? 0);
+    const paidAmount = Number(billData.paidAmount ?? billData.paid ?? total ?? 0);
+    const dueAmount = Number(billData.dueAmount ?? Math.max(0, total - paidAmount));
 
     const formatAddress = (addr) => {
         if (!addr) return '';

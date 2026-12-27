@@ -10,12 +10,17 @@ import {
   getToothLabel,
   getToothDisplayName,
   STANDARD_DENTAL_PROCEDURES,
-  RCT_SUB_OPTIONS
+  RCT_SUB_OPTIONS,
+  mergeServiceSuggestions,
+  getDeterministicServiceColor,
 } from './dentalUtils';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 import { getToothSVG } from './ToothIcons';
 import DentalBillingCreatorModal from './DentalBillingCreatorModal';
 import RealisticDentalOdontogram from './RealisticDentalOdontogram';
 import DentalQuotationModal from './DentalQuotationModal';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalChart = ({ patientId, patientData, appointments = [] }) => {
   const [chartData, setChartData] = useState({});
@@ -42,7 +47,7 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
   const [initialPaidAmount, setInitialPaidAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [priority, setPriority] = useState('Medium');
-  const [procedureDate, setProcedureDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [procedureDate, setProcedureDate] = useState(() => getLocalTodayYMD());
   const [saving, setSaving] = useState(false);
 
   // RCT sub-options state
@@ -54,16 +59,11 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
   const [editingCost, setEditingCost] = useState('');
   const [editingTotalCost, setEditingTotalCost] = useState('');
 
-  // Compute merged presets dynamically
-  const mergedPresets = STANDARD_DENTAL_PROCEDURES.map(p => ({ ...p }));
-  customProcedures.forEach(cp => {
-    const existingIndex = mergedPresets.findIndex(sp => sp.name.toLowerCase() === cp.name.toLowerCase());
-    if (existingIndex !== -1) {
-      mergedPresets[existingIndex].defaultCost = cp.defaultCost;
-    } else {
-      mergedPresets.push({ name: cp.name, defaultCost: cp.defaultCost });
-    }
-  });
+  // Compute merged presets dynamically (global services + current org pricing)
+  const mergedPresets = React.useMemo(
+    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, customProcedures),
+    [customProcedures]
+  );
 
   const fetchChart = async () => {
     try {
@@ -89,6 +89,8 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
   useEffect(() => {
     fetchChart();
     fetchCustomProcedures();
+    window.addEventListener('clinicServicesUpdated', fetchCustomProcedures);
+    return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
   }, [patientId, patientData?.assignedDoctorId]);
 
   // Synchronize numbering system choice across other dental tabs dynamically
@@ -375,14 +377,6 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
               status: itemPaid >= itemCost && itemCost > 0 ? 'Completed' : 'Planned'
             })
           );
-
-          const isKnown = mergedPresets.some(p => p.name.toLowerCase() === item.name.toLowerCase());
-          if (!isKnown) {
-            dentistApi.createCustomProcedure({
-              name: item.name,
-              defaultCost: item.cost
-            }).catch(apiErr => console.warn('Could not auto-save custom procedure master:', apiErr.message));
-          }
         });
       });
 
@@ -844,7 +838,17 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                                   ) : (
                                     <div className="flex justify-between items-center gap-2">
                                       <div className="min-w-0 flex-1">
-                                        <p className="font-black text-slate-950 text-xs truncate" title={item.name}>{item.name}</p>
+                                        <p className="font-black text-slate-950 text-xs truncate flex items-center gap-1.5" title={item.name}>
+                                          <span
+                                            className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                                            style={{
+                                              backgroundColor:
+                                                mergedPresets.find((p) => p.name.toLowerCase() === String(item.name || '').trim().toLowerCase())?.color ||
+                                                getDeterministicServiceColor(item.name),
+                                            }}
+                                          />
+                                          <span className="truncate">{item.name}</span>
+                                        </p>
                                         <p className="text-[11px] text-indigo-950 font-black">
                                           Cost per tooth: ₹{item.cost} {selectedTeeth.length > 1 && `(Total for ${selectedTeeth.length} teeth: ₹${item.packageCost !== undefined && !isNaN(item.packageCost) ? item.packageCost : Math.round(item.cost * selectedTeeth.length * 100) / 100})`}
                                         </p>
@@ -962,12 +966,13 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                         <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest">
                           Procedure Name
                         </label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Root Canal Treatment (RCT), Extraction..."
+                        <ServiceSuggestionInput
                           value={procedure}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          services={mergedPresets}
+                          minDropdownWidth={560}
+                          placeholder="e.g. Root Canal Treatment (RCT), Extraction..."
+                          dropdownHeader="Dental & Clinic Services"
+                          onChange={(val) => {
                             setProcedure(val);
                             if (val.toLowerCase().includes('rct') || val.toLowerCase().includes('root canal')) {
                               setShowRctOptions(true);
@@ -982,14 +987,20 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                               }
                             }
                           }}
-                          list="dental-procedure-suggestions"
-                          className="border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                          onSelectService={(match) => {
+                            setProcedure(match.name);
+                            if (match.name.toLowerCase().includes('rct') || match.name.toLowerCase().includes('root canal')) {
+                              setShowRctOptions(true);
+                            } else {
+                              setShowRctOptions(false);
+                            }
+                            if (match.defaultCost !== undefined && match.defaultCost !== null) {
+                              setEstimatedCost(String(match.defaultCost));
+                              setTotalPackageCost(String(Math.round(match.defaultCost * (selectedTeeth.length || 1) * 100) / 100));
+                            }
+                          }}
+                          className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                         />
-                        <datalist id="dental-procedure-suggestions">
-                          {mergedPresets.map((proc, idx) => (
-                            <option key={idx} value={proc.name} />
-                          ))}
-                        </datalist>
                       </div>
 
                       {/* Pricing Section: Overall Total vs Per-Tooth Cost */}
@@ -1091,9 +1102,13 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                               key={opt.name}
                               type="button"
                               onClick={() => handleSelectRctOption(opt)}
-                              className="px-2.5 py-1.5 bg-white hover:bg-indigo-700 text-slate-950 hover:text-white border border-slate-300 hover:border-indigo-700 text-[11px] font-black rounded-xl transition-all shadow-sm hover:shadow-md cursor-pointer flex items-center gap-1 active:scale-95 select-none"
+                              className="px-2.5 py-1.5 bg-white hover:bg-indigo-700 text-slate-950 hover:text-white border border-slate-300 hover:border-indigo-700 text-[11px] font-black rounded-xl transition-all shadow-sm hover:shadow-md cursor-pointer inline-flex items-center gap-1.5 active:scale-95 select-none"
                             >
-                              + {opt.name}
+                              <span
+                                className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                                style={{ backgroundColor: opt.color || getDeterministicServiceColor(opt.fullName || opt.name) }}
+                              />
+                              <span>+ {opt.name}</span>
                             </button>
                           ))}
                         </div>
@@ -1109,9 +1124,13 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                             key={proc.name}
                             type="button"
                             onClick={() => handleQuickProcedureSelect(proc)}
-                            className="px-2.5 py-1.5 bg-white hover:bg-indigo-100 border border-slate-300 hover:border-indigo-400 text-slate-950 hover:text-indigo-950 text-[10px] font-black rounded-lg transition-colors cursor-pointer select-none"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-indigo-100 border border-slate-300 hover:border-indigo-400 text-slate-950 hover:text-indigo-950 text-[10px] font-black rounded-lg transition-colors cursor-pointer select-none"
                           >
-                            + {proc.name.replace(/ Treatment| Placement| Surgery/g, '')} (₹{proc.defaultCost})
+                            <span
+                              className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                              style={{ backgroundColor: proc.color || getDeterministicServiceColor(proc.name) }}
+                            />
+                            <span>+ {proc.name.replace(/ Treatment| Placement| Surgery/g, '')} (₹{proc.defaultCost})</span>
                           </button>
                         ))}
                       </div>
@@ -1123,8 +1142,7 @@ const DentalChart = ({ patientId, patientData, appointments = [] }) => {
                         <label className="text-[9px] font-black text-slate-950 uppercase tracking-widest flex items-center gap-1">
                           <Calendar className="w-3 h-3 text-indigo-600" /> Procedure Date
                         </label>
-                        <input
-                          type="date"
+                        <DateInput
                           value={procedureDate}
                           onChange={(e) => setProcedureDate(e.target.value)}
                           className="border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-black text-slate-950 outline-none focus:ring-2 focus:ring-indigo-500 bg-white shadow-2xs"

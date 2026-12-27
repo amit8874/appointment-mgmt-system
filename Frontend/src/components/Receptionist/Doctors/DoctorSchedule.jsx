@@ -20,24 +20,21 @@ import {
     X
 } from 'lucide-react';
 import { centralDoctorApi } from '../../../services/api';
+import { getLocalTodayYMD, addDaysLocalYMD, parseYmdOrDate } from '../../../utils/dateUtils';
 
 /* ─────────────────────────────────────────────
    INLINE DOCTOR SCHEDULE MODAL (Calendar button)
 ───────────────────────────────────────────── */
 const DoctorScheduleModal = ({ doctor: initialDoctor, onClose }) => {
     const [doctor, setDoctor] = useState(initialDoctor);
-    const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+    const [selectedDate, setSelectedDate] = useState(getLocalTodayYMD());
     const [isSaving, setIsSaving] = useState(false);
     const [message, setMessage] = useState(null);
     const [isEditingShifts, setIsEditingShifts] = useState(false);
     const [tempWorkingHours, setTempWorkingHours] = useState([]);
 
     // Generate next 14 days
-    const dateRange = Array.from({ length: 14 }, (_, i) => {
-        const d = new Date();
-        d.setDate(d.getDate() + i);
-        return d.toISOString().split('T')[0];
-    });
+    const dateRange = Array.from({ length: 14 }, (_, i) => addDaysLocalYMD(i));
 
     const getOverrideForDate = (date) => {
         return doctor.availabilityOverrides?.find(o => o.date === date);
@@ -46,10 +43,9 @@ const DoctorScheduleModal = ({ doctor: initialDoctor, onClose }) => {
     const currentOverride = getOverrideForDate(selectedDate);
     const isActuallyAvailable = currentOverride
         ? currentOverride.isAvailable
-        : doctor.availability?.[new Date(selectedDate).toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase()];
+        : doctor.availability?.[(parseYmdOrDate(selectedDate) || new Date()).toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase()];
 
     const getBaseWorkingHours = () => {
-        const day = new Date(selectedDate).toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
         return currentOverride?.workingHours || doctor.workingHours || [{ start: '09:00', end: '13:00' }];
     };
 
@@ -202,7 +198,7 @@ const DoctorScheduleModal = ({ doctor: initialDoctor, onClose }) => {
                         <div className="flex items-center justify-between">
                             <div>
                                 <h4 className="text-gray-800 font-bold">
-                                    {new Date(selectedDate).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' })}
+                                    {new Date(selectedDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}
                                 </h4>
                                 <p className="text-xs text-gray-400 font-medium">
                                     {isActuallyAvailable ? 'Available for appointments' : 'Doctor is currently unavailable'}
@@ -347,7 +343,7 @@ const DoctorScheduleModal = ({ doctor: initialDoctor, onClose }) => {
                             { label: 'Email Address', value: doctor.email || 'N/A', icon: Mail },
                             { label: 'Location', value: doctor.address || 'N/A', icon: MapPin },
                             { label: 'License Number', value: doctor.licenseNumber || 'N/A', icon: FileText },
-                            { label: 'Date of Birth', value: doctor.dob ? new Date(doctor.dob).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A', icon: Calendar },
+                            { label: 'Date of Birth', value: doctor.dob ? new Date(doctor.dob).toLocaleDateString('en-GB') : 'N/A', icon: Calendar },
                             { label: 'Blood Group', value: doctor.bloodGroup || 'N/A', icon: Droplet },
                         ].map((item, idx) => (
                             <div key={idx} className="flex gap-2 p-3 rounded-xl bg-gray-50/50 border border-transparent hover:border-gray-100 transition-all flex-col">

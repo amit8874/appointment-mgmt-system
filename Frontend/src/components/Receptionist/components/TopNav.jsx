@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Menu, Search, Bell, Plus, X, Menu as MenuIcon, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import ClinicSwitcher from '../../common/ClinicSwitcher';
+import NotificationDropdownPanel from '../../common/NotificationDropdownPanel';
 
 const TopNav = ({ sidebarOpen, setSidebarOpen, notifications, unreadCount, onNotificationClick, onLogout }) => {
   const { user } = useAuth();
@@ -101,59 +102,15 @@ const TopNav = ({ sidebarOpen, setSidebarOpen, notifications, unreadCount, onNot
             </button>
 
             {showNotifications && (
-              <div
-                className="origin-top-right fixed left-4 right-4 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-80 rounded-md shadow-lg bg-white ring-1 ring-black ring-opacity-5 focus:outline-none z-50"
-                role="menu"
-                aria-orientation="vertical"
-                aria-labelledby="notification-menu"
-              >
-                <div className="py-1" role="none">
-                  <div className="px-4 py-2 border-b border-gray-100 flex justify-between items-center">
-                    <h3 className="text-sm font-medium text-gray-900">Notifications</h3>
-                    {unreadCount > 0 && (
-                      <button
-                        onClick={() => {
-                          notifications.filter(n => !n.read).forEach(n => onNotificationClick(n.id));
-                        }}
-                        className="text-xs text-indigo-600 hover:text-indigo-800 font-medium"
-                      >
-                        Mark all as read
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-96 overflow-y-auto">
-                    {notifications && notifications.length > 0 ? (
-                      notifications.map((notification) => (
-                        <div
-                          key={notification.id}
-                          className={`px-4 py-3 hover:bg-gray-50 cursor-pointer ${!notification.read ? 'bg-blue-50' : ''}`}
-                          onClick={() => {
-                            onNotificationClick(notification.id);
-                          }}
-                        >
-                          <div className="flex items-start">
-                            <div className="flex-shrink-0 pt-0.5">
-                              <div className={`h-2 w-2 rounded-full ${notification.read ? 'invisible' : 'bg-blue-500'}`}></div>
-                            </div>
-                            <div className="ml-3 flex-1">
-                              <p className={`text-sm ${notification.read ? 'text-gray-700' : 'font-medium text-gray-900'}`}>
-                                {notification.message}
-                              </p>
-                              <p className="mt-1 text-xs text-gray-500">{notification.time}</p>
-                            </div>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="px-4 py-8 text-center">
-                        <Bell className="mx-auto h-8 w-8 text-gray-400" />
-                        <h3 className="mt-2 text-sm font-medium text-gray-900">No notifications</h3>
-                        <p className="mt-1 text-sm text-gray-500">You're all caught up!</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <NotificationDropdownPanel
+                notifications={notifications}
+                onNotificationClick={(n) => onNotificationClick(n.id || n)}
+                onMarkAllAsRead={() => {
+                  (notifications || []).filter((n) => !n.read && !n.isRead).forEach((n) => onNotificationClick(n.id));
+                }}
+                onClose={() => setShowNotifications(false)}
+                className="fixed left-4 right-4 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-[360px] z-50"
+              />
             )}
           </div>
 

@@ -18,7 +18,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { invoiceTemplateApi } from '../../../services/api';
-import { toast } from 'react-hot-toast';
+import { toast } from 'react-toastify';
 import InvoiceTemplateRenderer from '../../../components/Shared/InvoiceTemplateRenderer';
 import { INVOICE_LAYOUTS, CLINIC_THEMES } from '../../../constants/invoiceCustomization';
 
@@ -95,6 +95,8 @@ const InvoiceCustomizer = () => {
         fontFamily: theme.font
       }
     }));
+  };
+
   const [brandingFiles, setBrandingFiles] = useState({
     headerImage: null,
     bodyImage: null,

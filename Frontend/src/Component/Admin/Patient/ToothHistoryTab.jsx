@@ -140,12 +140,12 @@ const ToothHistoryTab = ({ patientId }) => {
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-slate-400 text-xs font-bold pt-1">
                   <p className="flex items-center gap-1">
                     <Calendar className="w-3.5 h-3.5" /> 
-                    Planned: {new Date(item.createdAt).toLocaleDateString()}
+                    Planned: {new Date(item.createdAt).toLocaleDateString('en-GB')}
                   </p>
                   {item.nextVisitDate && (
                     <p className="flex items-center gap-1 text-indigo-500">
                       <Calendar className="w-3.5 h-3.5 text-indigo-400" />
-                      Next Visit: {new Date(item.nextVisitDate).toLocaleDateString()}
+                      Next Visit: {new Date(item.nextVisitDate).toLocaleDateString('en-GB')}
                     </p>
                   )}
                 </div>

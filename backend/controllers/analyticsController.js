@@ -13,14 +13,7 @@ import AuditLog from "../models/AuditLog.js";
 import Medicine from "../models/Medicine.js";
 import MedicineBatch from "../models/MedicineBatch.js";
 import WhatsAppCreditTransaction from "../models/WhatsAppCreditTransaction.js";
-import Groq from "groq-sdk";
-import dotenv from "dotenv";
-
-dotenv.config();
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "gsk_dummy",
-});
+import { createGroqChatCompletion } from "../utils/groqHelper.js";
 
 export const trackHeartbeat = async (req, res) => {
   const { path, organizationId, lastSeen, deviceType } = req.body;
@@ -490,7 +483,7 @@ Provide exactly 5 bullet points with clear headlines:
 
 Keep it professional, data-driven, and short.`;
 
-    const aiResponse = await groq.chat.completions.create({
+    const aiResponse = await createGroqChatCompletion({
       messages: [{ role: "user", content: prompt }],
       model: "llama-3.3-70b-versatile",
       temperature: 0.3,

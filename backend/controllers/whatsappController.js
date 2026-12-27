@@ -1,5 +1,3 @@
-import Groq from "groq-sdk";
-import dotenv from "dotenv";
 import { sendWhatsAppMessage, sendWhatsAppTemplate, sendWhatsAppMediaTemplate, uploadWhatsAppMediaFromFile } from '../services/whatsappService.js';
 import { ensureOrganizationHasCredits } from '../services/whatsappCreditService.js';
 import { sanitizePhone } from '../utils/phoneUtils.js';
@@ -13,12 +11,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import mongoose from 'mongoose';
-
-dotenv.config();
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "gsk_dummy",
-});
+import { createGroqChatCompletion } from '../utils/groqHelper.js';
 
 /**
  * Sends a WhatsApp message from an API endpoint.
@@ -105,7 +98,7 @@ GUIDELINES:
 
 Response should ONLY contain the refined message text. No explanations or extra text.`;
 
-    const response = await groq.chat.completions.create({
+    const response = await createGroqChatCompletion({
       model: "llama-3.3-70b-versatile",
       messages: [
         { role: "system", content: systemPrompt },

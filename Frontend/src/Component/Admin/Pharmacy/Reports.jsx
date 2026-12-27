@@ -15,14 +15,16 @@ import {
   X
 } from 'lucide-react';
 import api from '../../../services/api';
+import DateInput from '../../../components/common/DateInput';
+import { addDaysLocalYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const Reports = () => {
   const [reportType, setReportType] = useState('Purchase Report'); // 'Purchase Report' or 'Sales Report'
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [filters, setFilters] = useState({
-    startDate: new Date(new Date().setDate(new Date().getDate() - 30)).toISOString().split('T')[0],
-    endDate: new Date().toISOString().split('T')[0],
+    startDate: addDaysLocalYMD(-30),
+    endDate: getLocalTodayYMD(),
     search: ''
   });
 
@@ -128,15 +130,13 @@ const Reports = () => {
       <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-slate-200 dark:border-gray-700 shadow-sm flex flex-wrap gap-4 items-center">
         <div className="flex items-center gap-2 bg-slate-50 dark:bg-gray-900 px-3 py-2 rounded-xl border border-slate-100 dark:border-gray-700">
           <Calendar className="w-4 h-4 text-slate-400" />
-          <input 
-            type="date" 
+          <DateInput 
             className="bg-transparent border-none text-xs font-bold outline-none focus:ring-0"
             value={filters.startDate}
             onChange={(e) => setFilters({...filters, startDate: e.target.value})}
           />
           <span className="text-slate-300 font-bold">to</span>
-          <input 
-            type="date" 
+          <DateInput 
             className="bg-transparent border-none text-xs font-bold outline-none focus:ring-0"
             value={filters.endDate}
             onChange={(e) => setFilters({...filters, endDate: e.target.value})}
@@ -193,7 +193,7 @@ const Reports = () => {
                   <td className="px-6 py-4">
                     <div className="space-y-0.5">
                       <p className="text-xs font-black text-slate-800 dark:text-white">
-                        {new Date(item.purchaseDate || item.date).toLocaleDateString()}
+                        {new Date(item.purchaseDate || item.date).toLocaleDateString('en-GB')}
                       </p>
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">
                         {new Date(item.purchaseDate || item.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

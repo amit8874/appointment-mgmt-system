@@ -71,7 +71,7 @@ const subscriptionSchema = new mongoose.Schema({
     },
     receptionists: {
       type: Number,
-      default: 3, // Free plan: 3 receptionists
+      default: 1, // Free plan: 1 receptionist
     },
     appointmentsPerMonth: {
       type: Number,
@@ -140,8 +140,8 @@ const subscriptionSchema = new mongoose.Schema({
 subscriptionSchema.pre('save', function (next) {
   this.updatedAt = Date.now();
   
-  // Calculate end date based on billing cycle (skip if it is a manual override or in trial status)
-  if (!this.isManualOverride && this.status !== 'trial' && (this.isModified('startDate') || this.isModified('billingCycle'))) {
+  // Calculate end date based on billing cycle (skip if it is a manual override, trial, or explicitly set)
+  if (!this.isManualOverride && this.status !== 'trial' && !this.isModified('endDate') && (this.isModified('startDate') || this.isModified('billingCycle'))) {
     if (this.startDate && this.billingCycle) {
       const endDate = new Date(this.startDate);
       if (this.billingCycle === 'monthly') {
@@ -185,7 +185,7 @@ subscriptionSchema.statics.getPlanLimits = function (plan) {
       receptionists: 1,
       appointmentsPerMonth: 500,
       patients: 1000,
-      storageGB: 5,
+      storageGB: -1, // Unlimited
       messaging: false,
     },
     pro: {
@@ -193,7 +193,7 @@ subscriptionSchema.statics.getPlanLimits = function (plan) {
       receptionists: 3,
       appointmentsPerMonth: 2000,
       patients: 5000,
-      storageGB: 20,
+      storageGB: -1, // Unlimited
       messaging: true,
     },
     enterprise: {
@@ -201,7 +201,7 @@ subscriptionSchema.statics.getPlanLimits = function (plan) {
       receptionists: -1,
       appointmentsPerMonth: -1,
       patients: -1,
-      storageGB: 100,
+      storageGB: -1, // Unlimited
       messaging: true,
     },
   };

@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { ChevronDown, Search, Calendar, Phone, Mail, Clock, MapPin, Camera, Upload, Save, X, Trash2, User, Shield, ArrowLeft, Eye, EyeOff, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
+import DateInput from '../../components/common/DateInput';
+import { formatDateToYMD } from '../../utils/dateUtils';
 
 
 // Theme configuration (same as main app)
@@ -130,10 +132,7 @@ const PatientEditProfile = () => {
         // Format dateOfBirth for the <input type="date"> which requires YYYY-MM-DD
         let formattedDOB = '';
         if (data.dateOfBirth) {
-            const d = new Date(data.dateOfBirth);
-            if (!isNaN(d.getTime())) {
-                formattedDOB = d.toISOString().split('T')[0];
-            }
+            formattedDOB = formatDateToYMD(data.dateOfBirth);
         } else if (data.age) {
             // Optional: calculate approximate DOB from age if missing
             const today = new Date();
@@ -441,8 +440,7 @@ const PatientEditProfile = () => {
                   <label className="block text-sm font-semibold mb-2" style={{ color: currentTheme.text }}>
                     Date of Birth
                   </label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={formData.dateOfBirth}
                     onChange={(e) => handleInputChange('dateOfBirth', e.target.value)}
                     className="w-full px-3 py-2 border rounded-lg"

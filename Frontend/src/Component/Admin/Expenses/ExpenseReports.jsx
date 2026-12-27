@@ -10,6 +10,8 @@ import {
   exportUnifiedExpensesExcel,
   downloadExpensePdfResponse
 } from '../../../utils/expenseExport';
+import DateInput from '../../../components/common/DateInput';
+import { formatDateDDMMYYYY } from '../../../utils/dateUtils';
 
 const ExpenseReports = () => {
   const [expenses, setExpenses] = useState([]);
@@ -159,15 +161,13 @@ const ExpenseReports = () => {
 
           {filterType === 'custom' && (
             <div className="flex items-center gap-2">
-              <input
-                type="date"
+              <DateInput
                 value={customStartDate}
                 onChange={(e) => setCustomStartDate(e.target.value)}
                 className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
               />
               <span className="text-xs text-slate-400 font-bold">to</span>
-              <input
-                type="date"
+              <DateInput
                 value={customEndDate}
                 onChange={(e) => setCustomEndDate(e.target.value)}
                 className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
@@ -189,9 +189,9 @@ const ExpenseReports = () => {
       <div className="hidden print:block mb-6 border-b-2 border-slate-300 pb-4">
         <h2 className="text-xl font-bold uppercase tracking-wider text-slate-800">Unified Clinic Expense Report</h2>
         <p className="text-xs font-medium text-slate-400 mt-1">
-          Period: {filterType.toUpperCase()} {filterType === 'custom' ? `(${customStartDate} to ${customEndDate})` : ''}
+          Period: {filterType.toUpperCase()} {filterType === 'custom' ? `(${formatDateDDMMYYYY(customStartDate)} to ${formatDateDDMMYYYY(customEndDate)})` : ''}
         </p>
-        <p className="text-xs font-medium text-slate-400 mt-0.5">Report Date: {new Date().toLocaleDateString()}</p>
+        <p className="text-xs font-medium text-slate-400 mt-0.5">Report Date: {formatDateDDMMYYYY(new Date())}</p>
       </div>
 
       {/* KPI Cards Grid */}

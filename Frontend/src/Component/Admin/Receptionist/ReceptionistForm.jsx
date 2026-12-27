@@ -4,8 +4,17 @@ import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { AnimatePresence, motion } from 'framer-motion';
 import formImage from '../../../assets/img/Receptimg.png';
+import { useAuth } from '../../../context/AuthContext';
+import api from '../../../services/api';
+
+const normalizePhone10 = (value) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+};
 
 const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
+  const { user } = useAuth();
+  const [doctorAndOwnerPhones, setDoctorAndOwnerPhones] = useState(() => new Set());
   const [formData, setFormData] = useState({
     name: '',
     gender: 'Female',
@@ -108,6 +117,56 @@ const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
     }
   }, [receptionist]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let isCancelled = false;
+
+    const loadDoctorPhones = async () => {
+      const phones = new Set();
+      const addPhone = (val) => {
+        const normalized = normalizePhone10(val);
+        if (normalized.length === 10) phones.add(normalized);
+      };
+
+      if (user?.role && ['orgadmin', 'admin', 'superadmin', 'doctor'].includes(user.role)) {
+        addPhone(user.mobile);
+      }
+
+      const [usersRes, doctorsRes] = await Promise.all([
+        api.get('/users').catch(() => null),
+        api.get('/doctors?limit=200').catch(() => null)
+      ]);
+
+      const allUsers = Array.isArray(usersRes?.data) ? usersRes.data : [];
+      let hasAdminUserMobile = false;
+      allUsers.forEach((u) => {
+        const r = u.role?.toLowerCase().trim();
+        if (['orgadmin', 'admin', 'superadmin', 'doctor'].includes(r)) {
+          addPhone(u.mobile);
+          if (['orgadmin', 'admin', 'superadmin'].includes(r) && normalizePhone10(u.mobile).length === 10) {
+            hasAdminUserMobile = true;
+          }
+        }
+      });
+
+      const doctorList = doctorsRes?.data?.doctors || (Array.isArray(doctorsRes?.data) ? doctorsRes.data : []);
+      doctorList.forEach((doc) => addPhone(doc.phone));
+
+      if (!hasAdminUserMobile) {
+        addPhone(user?.organization?.phone || user?.organizationId?.phone);
+      }
+
+      if (!isCancelled) {
+        setDoctorAndOwnerPhones(phones);
+      }
+    };
+
+    loadDoctorPhones();
+    return () => {
+      isCancelled = true;
+    };
+  }, [isOpen, user]);
+
   const handleInputChange = (e) => {
     const { name, value, type, checked, files } = e.target;
 
@@ -147,6 +206,21 @@ const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
         ...prev,
         [name]: value
       }));
+      if (name === 'phone') {
+        const normalized = normalizePhone10(value);
+        if (normalized.length === 10 && doctorAndOwnerPhones.has(normalized)) {
+          setErrors(prev => ({
+            ...prev,
+            phone: "Mobile number can't be the same for doctor and staff."
+          }));
+        } else {
+          setErrors(prev => {
+            if (!prev.phone) return prev;
+            const { phone: _removed, ...rest } = prev;
+            return rest;
+          });
+        }
+      }
     }
   };
 
@@ -166,6 +240,11 @@ const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
 
     if (formData.phone && !/^\+?[0-9\s-]{10,}$/.test(formData.phone)) {
       newErrors.phone = 'Please enter a valid phone number';
+    } else {
+      const normalizedPhone = normalizePhone10(formData.phone);
+      if (normalizedPhone.length === 10 && doctorAndOwnerPhones.has(normalizedPhone)) {
+        newErrors.phone = "Mobile number can't be the same for doctor and staff.";
+      }
     }
 
     if (formData.emergencyPhone && !/^\+?[0-9\s-]{10,}$/.test(formData.emergencyPhone)) {
@@ -320,9 +399,10 @@ const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
                             <DatePicker
                               selected={formData.dob}
                               onChange={(date) => setFormData({ ...formData, dob: date })}
-                              dateFormat="yyyy-MM-dd"
+                              dateFormat={['dd/MM/yyyy', 'dd-MM-yyyy', 'ddMMyyyy']}
+                              strictParsing
                               className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white text-sm"
-                              placeholderText="Select date of birth"
+                              placeholderText="DD/MM/YYYY"
                               showYearDropdown
                               dropdownMode="select"
                               maxDate={new Date()}
@@ -541,9 +621,10 @@ const ReceptionistForm = ({ isOpen, onClose, onSave, receptionist }) => {
                               <DatePicker
                                 selected={formData.joinDate}
                                 onChange={(date) => setFormData({ ...formData, joinDate: date })}
-                                dateFormat="yyyy-MM-dd"
+                                dateFormat={['dd/MM/yyyy', 'dd-MM-yyyy', 'ddMMyyyy']}
+                                strictParsing
                                 className="pl-10 w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white text-sm"
-                                placeholderText="Select join date"
+                                placeholderText="DD/MM/YYYY"
                                 showYearDropdown
                                 dropdownMode="select"
                                 maxDate={new Date()}

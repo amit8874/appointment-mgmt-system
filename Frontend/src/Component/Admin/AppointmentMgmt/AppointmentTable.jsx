@@ -32,8 +32,9 @@ import Pagination from "../../../components/common/Pagination";
 import { toast } from "react-toastify";
 import { useAuth } from "../../../context/AuthContext";
 import { useNavigate } from "react-router-dom";
+import OviaanSourceBadge from "../../../components/common/OviaanSourceBadge";
 
-export default function AppointmentTable({ rebookData, activeTab }) {
+export default function AppointmentTable({ rebookData, onClearRebookData, activeTab, onOpenNewAppointment }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [appointments, setAppointments] = useState([]);
@@ -42,7 +43,7 @@ export default function AppointmentTable({ rebookData, activeTab }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 15;
+  const [itemsPerPage, setItemsPerPage] = useState(15);
   const [selectedAppointment, setSelectedAppointment] = useState(null);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
@@ -241,35 +242,25 @@ export default function AppointmentTable({ rebookData, activeTab }) {
     );
   };
 
-  // Get AI Risk Indicator
-  const getRiskIndicator = (patientId, patientName) => {
-    // In a real app, this would be a calculated field from the backend
-    // For this demo, we'll use a stable hash-based logic to simulate risk for all patients
-    const hash = (patientId || patientName || "").split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    const riskScore = hash % 100;
-
-    if (riskScore < 60) {
+  // Status-derived attendance hint (replaces simulated hash risk badge)
+  const getAttendanceIndicator = (appointment) => {
+    if (appointment?.isRescheduled) {
       return {
-        level: 'Low',
-        color: 'text-emerald-600 bg-emerald-50 border-emerald-100',
-        icon: <ShieldCheck className="w-3 h-3" />,
-        desc: 'Consistent attendance history.'
-      };
-    } else if (riskScore < 85) {
-      return {
-        level: 'Medium',
+        level: 'Rescheduled',
         color: 'text-amber-600 bg-amber-50 border-amber-100',
         icon: <ShieldAlert className="w-3 h-3" />,
-        desc: 'Occasional rescheduling detected.'
-      };
-    } else {
-      return {
-        level: 'High',
-        color: 'text-red-600 bg-red-50 border-red-100',
-        icon: <ShieldX className="w-3 h-3" />,
-        desc: 'High probability of No-Show.'
+        desc: 'Appointment was previously rescheduled.'
       };
     }
+    if (appointment?.status === 'missed' || appointment?.status === 'cancelled') {
+      return {
+        level: 'Missed',
+        color: 'text-red-600 bg-red-50 border-red-100',
+        icon: <ShieldX className="w-3 h-3" />,
+        desc: 'Prior missed or cancelled slot.'
+      };
+    }
+    return null;
   };
 
   // Open details modal
@@ -333,7 +324,9 @@ export default function AppointmentTable({ rebookData, activeTab }) {
         <AppointmentManagement
           isEmbedded={true}
           rebookData={rebookData}
+          onClearRebookData={onClearRebookData}
           onSwitchToList={() => setViewMode("list")}
+          onOpenNewAppointment={onOpenNewAppointment}
         />
       </div>
     );
@@ -551,10 +544,11 @@ export default function AppointmentTable({ rebookData, activeTab }) {
                                         navigate(`/admin/patient/${appointment.patientId}`);
                                       }
                                     }}
-                                    className="text-gray-700 font-medium hover:text-blue-600 hover:underline transition-colors text-left"
+                                    className="inline-flex items-center gap-1.5 text-gray-700 font-medium hover:text-blue-600 hover:underline transition-colors text-left"
                                     title="View Patient Profile"
                                   >
-                                    {appointment.patientName || 'N/A'}
+                                    <OviaanSourceBadge record={appointment} size="xs" />
+                                    <span>{appointment.patientName || 'N/A'}</span>
                                   </button>
                                   <span className="px-1.5 py-0.5 bg-blue-50 text-blue-600 text-[10px] font-bold rounded border border-blue-100">
                                     ID: {appointment.shortId}
@@ -567,16 +561,17 @@ export default function AppointmentTable({ rebookData, activeTab }) {
                                 </div>
                                 <div className="flex items-center gap-2 mt-1">
                                   <p className="text-xs text-gray-500">{appointment.patientPhone || '-'}</p>
-                                  {/* AI Risk Badge */}
+                                  {/* Appointment History Indicator */}
                                   {(() => {
-                                    const risk = getRiskIndicator(appointment.patientId, appointment.patientName);
+                                    const hint = getAttendanceIndicator(appointment);
+                                    if (!hint) return null;
                                     return (
                                       <div
-                                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase tracking-tighter ${risk.color}`}
-                                        title={`AI Prediction: ${risk.level} Risk. ${risk.desc}`}
+                                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase tracking-tighter ${hint.color}`}
+                                        title={hint.desc}
                                       >
-                                        {risk.icon}
-                                        {risk.level}
+                                        {hint.icon}
+                                        {hint.level}
                                       </div>
                                     );
                                   })()}
@@ -767,10 +762,11 @@ export default function AppointmentTable({ rebookData, activeTab }) {
                             navigate(`/admin/patient/${selectedAppointment.patientId}`);
                           }
                         }}
-                        className="font-medium text-blue-600 hover:text-blue-800 hover:underline transition-colors text-left"
+                        className="inline-flex items-center gap-1.5 font-medium text-blue-600 hover:text-blue-800 hover:underline transition-colors text-left"
                         title="View Patient Profile"
                       >
-                        {selectedAppointment.patientName || 'N/A'}
+                        <OviaanSourceBadge record={selectedAppointment} size="xs" />
+                        <span>{selectedAppointment.patientName || 'N/A'}</span>
                       </button>
                       <p className="text-sm text-gray-500">{selectedAppointment.patientAge ? `${selectedAppointment.patientAge} years` : ''}</p>
                       <p className="text-sm text-gray-500">{selectedAppointment.patientPhone}</p>

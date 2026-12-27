@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Clock, ChevronLeft, ChevronRight } from 'lucide-react';
 import useSlots from './useSlots';
 import useAvailabilitySummary from './useAvailabilitySummary';
+import { formatDateToYMD } from '../../utils/dateUtils';
 
 // Generate next 7 days starting from today + offset
 const generateDates = (weekOffset = 0) => {
@@ -12,7 +13,7 @@ const generateDates = (weekOffset = 0) => {
     const date = new Date(today);
     date.setDate(today.getDate() + i + (weekOffset * 7));
 
-    const formatted = date.toISOString().split('T')[0]; // YYYY-MM-DD
+    const formatted = formatDateToYMD(date); // YYYY-MM-DD
     const day = date.toLocaleDateString('en-US', { weekday: 'short' }); // e.g., "Fri"
     const dateNum = date.getDate(); // e.g., 28
 

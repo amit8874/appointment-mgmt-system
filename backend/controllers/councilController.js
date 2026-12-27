@@ -1,4 +1,5 @@
 import Council from '../models/Council.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 export const getCouncils = async (req, res) => {
   try {
@@ -14,9 +15,10 @@ export const createCouncil = async (req, res) => {
     const { name } = req.body;
     if (!name) return res.status(400).json({ message: 'Name is required' });
 
+    const trimmedName = String(name).trim();
     // Check if council already exists (case-insensitive)
     const existing = await Council.findOne({
-      name: { $regex: new RegExp(`^${name}$`, 'i') }
+      name: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, 'i') }
     });
 
     if (existing) {

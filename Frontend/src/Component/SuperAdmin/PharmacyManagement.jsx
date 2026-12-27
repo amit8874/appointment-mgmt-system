@@ -284,16 +284,10 @@ const PharmacyManagement = () => {
                        <div className="flex items-center justify-between text-xs">
                          <div className="flex items-center gap-2 text-slate-600">
                            <Lock size={12} className="text-indigo-500" />
-                           <span className="font-mono font-bold">
-                             {visiblePasswords[pharmacy._id] ? (pharmacy.ownerId.plainPassword || '******') : '••••••••'}
+                           <span className="font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                             Encrypted (bcrypt)
                            </span>
                          </div>
-                         <button 
-                           onClick={() => togglePasswordVisibility(pharmacy._id)}
-                           className="text-indigo-600 hover:text-indigo-700 font-bold"
-                         >
-                           {visiblePasswords[pharmacy._id] ? <EyeOff size={14} /> : <Eye size={14} />}
-                         </button>
                        </div>
                     </div>
                   )}

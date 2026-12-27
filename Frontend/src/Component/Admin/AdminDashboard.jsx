@@ -6,9 +6,19 @@ import { CalendarCheck, X, User, Users, Stethoscope, HandHeart, Wallet, BarChart
 import PatientForm from './Patient/PatientForm.jsx';
 import AddDoctorForm from './Doctor/AddDoctorForm.jsx';
 import ReceptionistForm from './Receptionist/ReceptionistForm.jsx';
-import { fetchCounts } from '../../services/api';
+import { fetchCounts, googleCalendarApi } from '../../services/api';
 import api from '../../services/api';
 import { billingApi, analyticsApi } from '../../services/api';
+import { toast } from 'react-toastify';
+import {
+  DEFAULT_HEADER_ORDER,
+  DEFAULT_SIDEBAR_ORDER,
+  getDefaultAdminNavLayout,
+  getEligibleAdminNavIds,
+  loadAdminNavLayout,
+  resolveBarItemIds,
+  saveAdminNavLayout,
+} from './adminNavConfig';
 import ErrorBoundary from './ErrorBoundary';
 import Header from './Header';
 import AdminSidebar from './AdminSidebar';
@@ -29,18 +39,18 @@ import QuickPatientSearchModal from './QuickPatientSearchModal.jsx';
 import EndOfDaySummaryModal from './EndOfDaySummaryModal.jsx';
 
 // Main App Component
-const Admin = () => {
+const Admin = ({ initialTabOverride = null }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { logout, user, isAuthenticated } = useAuth();
+  const { logout, user, isAuthenticated, isDentistClinic } = useAuth();
 
   // Initialize tab and mode from URL or fallback (Doctors land directly on Today's OPD Queue)
   const queryParams = new URLSearchParams(location.search);
-  const hasExplicitTab = Boolean(queryParams.get('tab'));
+  const hasExplicitTab = Boolean(initialTabOverride || queryParams.get('tab'));
   const isMobile = window.innerWidth < 768;
   const isDoctorRole = user?.role?.toLowerCase() === 'doctor';
   const defaultTab = isMobile ? 'Dashboard' : (isDoctorRole ? 'Today Appointment' : 'New Appointment');
-  const initialTab = queryParams.get('tab') || defaultTab;
+  const initialTab = initialTabOverride || queryParams.get('tab') || defaultTab;
 
   // List of tabs that belong to pharmacy mode to help with auto-detection if mode param is missing
   const pharmacyTabs = [
@@ -75,6 +85,218 @@ const Admin = () => {
     setPreSelectedMedicine(null);
     setEditingMedicine(null);
   };
+
+  const handleSelectTab = (tabName) => {
+    if (patientsHook?.setSelectedPatient) patientsHook.setSelectedPatient(null);
+    if (doctorsHook?.setSelectedDoctor) doctorsHook.setSelectedDoctor(null);
+    setActiveTab(tabName);
+  };
+
+  // Shared Header + Sidebar Customizable Menu Layout (Admin mode)
+  const navUserId = user?._id || user?.id || 'default';
+  const [canManageGetStarted, setCanManageGetStarted] = useState(
+    () => String(user?.role || '').toLowerCase() === 'orgadmin'
+  );
+  useEffect(() => {
+    const role = String(user?.role || '').toLowerCase();
+    if (['doctor', 'receptionist', 'patient', 'pharmacy'].includes(role)) {
+      setCanManageGetStarted(false);
+      return;
+    }
+    let cancelled = false;
+    googleCalendarApi
+      .getStatus()
+      .then((data) => {
+        if (!cancelled) setCanManageGetStarted(Boolean(data?.canManage));
+      })
+      .catch(() => {
+        if (!cancelled) setCanManageGetStarted(role === 'orgadmin');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.role, user?.organizationId]);
+
+  const [navLayout, setNavLayout] = useState(() => loadAdminNavLayout(navUserId));
+  const [draftNavLayout, setDraftNavLayout] = useState(null);
+  const [customizingTarget, setCustomizingTarget] = useState(null); // null | 'sidebar' | 'header'
+
+  useEffect(() => {
+    setNavLayout(loadAdminNavLayout(navUserId));
+    setDraftNavLayout(null);
+    setCustomizingTarget(null);
+  }, [navUserId]);
+
+  const eligibleAdminNavIds = useMemo(
+    () =>
+      getEligibleAdminNavIds({
+        role: user?.role,
+        isDentistClinic,
+        canManageGetStarted,
+      }),
+    [user?.role, isDentistClinic, canManageGetStarted]
+  );
+
+  const activeNavLayout = draftNavLayout || navLayout;
+
+  const resolvedHeaderIds = useMemo(
+    () =>
+      resolveBarItemIds(
+        activeNavLayout.headerOrder,
+        activeNavLayout.sidebarOrder,
+        eligibleAdminNavIds,
+        DEFAULT_HEADER_ORDER
+      ),
+    [activeNavLayout.headerOrder, activeNavLayout.sidebarOrder, eligibleAdminNavIds]
+  );
+
+  const resolvedSidebarIds = useMemo(
+    () =>
+      resolveBarItemIds(
+        activeNavLayout.sidebarOrder,
+        activeNavLayout.headerOrder,
+        eligibleAdminNavIds,
+        DEFAULT_SIDEBAR_ORDER
+      ),
+    [activeNavLayout.sidebarOrder, activeNavLayout.headerOrder, eligibleAdminNavIds]
+  );
+
+  const handleStartCustomizeNav = useCallback(
+    (target) => {
+      setDraftNavLayout((prev) => {
+        if (prev) return prev;
+        const headerOrder = resolveBarItemIds(
+          navLayout.headerOrder,
+          navLayout.sidebarOrder,
+          eligibleAdminNavIds,
+          DEFAULT_HEADER_ORDER
+        );
+        const sidebarOrder = resolveBarItemIds(
+          navLayout.sidebarOrder,
+          navLayout.headerOrder,
+          eligibleAdminNavIds,
+          DEFAULT_SIDEBAR_ORDER
+        );
+        return {
+          headerOrder,
+          headerHidden: (navLayout.headerHidden || []).filter((id) => headerOrder.includes(id)),
+          sidebarOrder,
+          sidebarHidden: (navLayout.sidebarHidden || []).filter((id) => sidebarOrder.includes(id)),
+        };
+      });
+      setCustomizingTarget(target);
+    },
+    [navLayout, eligibleAdminNavIds]
+  );
+
+  const handleMoveNavItem = useCallback((itemId, fromBar, toBar) => {
+    setDraftNavLayout((prev) => {
+      const base = prev || navLayout;
+      const fromKey = fromBar === 'header' ? 'headerOrder' : 'sidebarOrder';
+      const fromHiddenKey = fromBar === 'header' ? 'headerHidden' : 'sidebarHidden';
+      const toKey = toBar === 'header' ? 'headerOrder' : 'sidebarOrder';
+      const toHiddenKey = toBar === 'header' ? 'headerHidden' : 'sidebarHidden';
+
+      const nextFromOrder = (base[fromKey] || []).filter((id) => id !== itemId);
+      // Keep at least one item in sidebar if user tries to empty sidebar completely while hidden
+      const nextToOrder = (base[toKey] || []).includes(itemId)
+        ? [...base[toKey]]
+        : [...(base[toKey] || []), itemId];
+
+      return {
+        ...base,
+        [fromKey]: nextFromOrder,
+        [fromHiddenKey]: (base[fromHiddenKey] || []).filter((id) => id !== itemId),
+        [toKey]: nextToOrder,
+        [toHiddenKey]: (base[toHiddenKey] || []).filter((id) => id !== itemId),
+      };
+    });
+  }, [navLayout]);
+
+  const handleToggleNavItemHidden = useCallback(
+    (itemId, bar) => {
+      setDraftNavLayout((prev) => {
+        const base = prev || navLayout;
+        const orderKey = bar === 'header' ? 'headerOrder' : 'sidebarOrder';
+        const hiddenKey = bar === 'header' ? 'headerHidden' : 'sidebarHidden';
+        const currentHidden = base[hiddenKey] || [];
+        const isHidden = currentHidden.includes(itemId);
+
+        if (!isHidden && bar === 'sidebar') {
+          const visibleCount = (base[orderKey] || []).filter((id) => !currentHidden.includes(id)).length;
+          if (visibleCount <= 1) {
+            toast.info('At least one sidebar tab must stay visible.');
+            return base;
+          }
+        }
+
+        const nextHidden = isHidden
+          ? currentHidden.filter((id) => id !== itemId)
+          : [...currentHidden, itemId];
+
+        return {
+          ...base,
+          [hiddenKey]: nextHidden,
+        };
+      });
+    },
+    [navLayout]
+  );
+
+  const handleReorderNavBar = useCallback(
+    (bar, nextOrder) => {
+      const orderKey = bar === 'header' ? 'headerOrder' : 'sidebarOrder';
+      setDraftNavLayout((prev) => {
+        const base = prev || navLayout;
+        return {
+          ...base,
+          [orderKey]: nextOrder,
+        };
+      });
+    },
+    [navLayout]
+  );
+
+  const handleResetDefaultNav = useCallback(() => {
+    setDraftNavLayout(getDefaultAdminNavLayout());
+    toast.info('Default menu layout restored. Click Done to save.');
+  }, []);
+
+  const handleCancelCustomizeNav = useCallback(() => {
+    setDraftNavLayout(null);
+    setCustomizingTarget(null);
+  }, []);
+
+  const handleFinishCustomizeNav = useCallback(() => {
+    if (!draftNavLayout) {
+      setCustomizingTarget(null);
+      return;
+    }
+    const finalLayout = {
+      headerOrder: draftNavLayout.headerOrder || [],
+      headerHidden: draftNavLayout.headerHidden || [],
+      sidebarOrder: draftNavLayout.sidebarOrder || [],
+      sidebarHidden: draftNavLayout.sidebarHidden || [],
+    };
+    setNavLayout(finalLayout);
+    saveAdminNavLayout(navUserId, finalLayout);
+    setDraftNavLayout(null);
+    setCustomizingTarget(null);
+
+    // If activeTab is now hidden from both bars, switch to first visible sidebar/header tab
+    const visibleSidebar = finalLayout.sidebarOrder.filter(
+      (id) => !(finalLayout.sidebarHidden || []).includes(id)
+    );
+    const visibleHeader = finalLayout.headerOrder.filter(
+      (id) => !(finalLayout.headerHidden || []).includes(id)
+    );
+    const allVisible = new Set([...visibleSidebar, ...visibleHeader]);
+    if (!allVisible.has(activeTab)) {
+      const fallback = visibleSidebar.find((id) => id !== 'Super Admin Panel') || visibleHeader.find((id) => id !== 'Super Admin Panel');
+      if (fallback) setActiveTab(fallback);
+    }
+    toast.success('Menu layout updated.');
+  }, [draftNavLayout, navUserId, activeTab]);
 
   // Expose tab change and mobile sidebar toggle to window
   useEffect(() => {
@@ -114,7 +336,29 @@ const Admin = () => {
   }, [activeTab, dashboardMode, navigate]);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1024
+  );
+
+  // Shrink sidebar by default on Tab view (768px-1023px) when crossing viewport breakpoints
+  useEffect(() => {
+    const getViewportBand = () => {
+      const w = window.innerWidth;
+      if (w < 768) return 'mobile';
+      if (w < 1024) return 'tablet';
+      return 'desktop';
+    };
+    let lastBand = getViewportBand();
+    const handleTabletCollapseResize = () => {
+      const nextBand = getViewportBand();
+      if (nextBand !== lastBand) {
+        lastBand = nextBand;
+        setIsSidebarCollapsed(nextBand === 'tablet');
+      }
+    };
+    window.addEventListener('resize', handleTabletCollapseResize);
+    return () => window.removeEventListener('resize', handleTabletCollapseResize);
+  }, []);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [timeRange, setTimeRange] = useState('weekly');
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState('all');
@@ -407,7 +651,7 @@ const Admin = () => {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-gray-100 dark:bg-gray-900 font-sans antialiased transition-colors duration-500 overflow-x-hidden">
+      <div className="min-h-screen md:h-screen md:flex md:flex-col md:overflow-hidden xl:block xl:min-h-screen xl:h-auto xl:overflow-visible xl:overflow-x-hidden bg-gray-100 dark:bg-gray-900 font-sans antialiased transition-colors duration-500 overflow-x-hidden">
         <OnboardingTour 
           role="admin" 
           disabled={doctorsHook.doctorsCountLoading || doctorsHook.totalDoctors === 0 || doctorsHook.showDoctorForm} 
@@ -472,12 +716,22 @@ const Admin = () => {
             dashboardMode={dashboardMode}
             onModeSwitch={handleModeSwitch}
             activeTab={activeTab}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectTab}
             onDoctorAdd={doctorsHook.openDoctorForm}
             limits={trialStatus?.limits}
             totalDoctors={Math.max(doctorsHook.totalDoctors || 0, (doctorsHook.doctors || []).length)}
             onOpenQuickSearch={() => setQuickSearchOpen(true)}
             onOpenEodSummary={() => setEodModalOpen(true)}
+            headerIds={resolvedHeaderIds}
+            headerHidden={activeNavLayout.headerHidden || []}
+            customizingTarget={customizingTarget}
+            onStartCustomize={() => handleStartCustomizeNav('header')}
+            onReorderHeader={(nextOrder) => handleReorderNavBar('header', nextOrder)}
+            onToggleHeaderHidden={(id) => handleToggleNavItemHidden(id, 'header')}
+            onMoveToSidebar={(id) => handleMoveNavItem(id, 'header', 'sidebar')}
+            onFinishCustomize={handleFinishCustomizeNav}
+            onCancelCustomize={handleCancelCustomizeNav}
+            onResetCustomize={handleResetDefaultNav}
           />
         </div>
         <div
@@ -492,8 +746,8 @@ const Admin = () => {
               'TeleEmergency',
               'Oviaan Intelligence',
             ].includes(activeTab)
-              ? 'h-screen md:h-[calc(100vh-89px)]'
-              : 'h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)]'
+              ? 'h-screen md:flex-1 md:min-h-0 md:h-auto xl:h-[calc(100vh-89px)]'
+              : 'h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)] md:flex-1 md:min-h-0 md:h-auto xl:h-[calc(100vh-89px)]'
           }`}
         >
           <div 
@@ -505,13 +759,25 @@ const Admin = () => {
               isSidebarCollapsed={isSidebarCollapsed}
               setIsSidebarCollapsed={setIsSidebarCollapsed}
               activeTab={activeTab}
-              setActiveTab={setActiveTab}
+              setActiveTab={handleSelectTab}
               user={user}
               onDoctorAdd={doctorsHook.openDoctorForm}
               isTrialExpired={trialStatus?.isTrialExpired}
+              trialStatus={trialStatus}
+              onSubscriptionUpgraded={fetchTrialStatus}
               limits={trialStatus?.limits}
               totalDoctors={Math.max(doctorsHook.totalDoctors || 0, (doctorsHook.doctors || []).length)}
               dashboardMode={dashboardMode}
+              sidebarIds={resolvedSidebarIds}
+              sidebarHidden={activeNavLayout.sidebarHidden || []}
+              customizingTarget={customizingTarget}
+              onStartCustomize={() => handleStartCustomizeNav('sidebar')}
+              onReorderSidebar={(nextOrder) => handleReorderNavBar('sidebar', nextOrder)}
+              onToggleSidebarHidden={(id) => handleToggleNavItemHidden(id, 'sidebar')}
+              onMoveToHeader={(id) => handleMoveNavItem(id, 'sidebar', 'header')}
+              onFinishCustomize={handleFinishCustomizeNav}
+              onCancelCustomize={handleCancelCustomizeNav}
+              onResetCustomize={handleResetDefaultNav}
             />
           </div>
 
@@ -523,7 +789,7 @@ const Admin = () => {
             ></div>
           )}
 
-          <main className="flex-1 overflow-y-auto p-0 relative">
+          <main className="flex-1 overflow-y-auto p-0 relative oviaan-themed-page bg-gray-50">
             <MainContent
               activeTab={activeTab}
               setActiveTab={setActiveTab}
@@ -599,6 +865,8 @@ const Admin = () => {
                 await notificationsHook.markAllAsRead();
                 notificationsHook.setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true, read: true })));
               }}
+              onSubscriptionUpgraded={fetchTrialStatus}
+              onSwitchToPharmacy={() => handleModeSwitch('pharmacy')}
             />
           </main>
         </div>

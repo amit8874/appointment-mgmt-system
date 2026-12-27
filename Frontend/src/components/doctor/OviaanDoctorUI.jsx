@@ -14,7 +14,7 @@ export const DoctorScreenHeader = ({
   className = '',
 }) => (
   <header
-    className={`sticky top-0 z-20 bg-[#F7F5FF]/95 backdrop-blur-md border-b border-[#E9E3FF] px-4 py-3 flex items-center justify-between gap-3 ${className}`}
+    className={`sticky top-0 z-20 bg-[#F7F5FF]/95 backdrop-blur-md border-b border-[#E9E3FF] px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-3 ${className}`}
   >
     <div className="flex items-center gap-3 min-w-0">
       {onBack && (

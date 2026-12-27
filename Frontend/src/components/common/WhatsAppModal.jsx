@@ -61,7 +61,7 @@ const WhatsAppModal = ({ isOpen, onClose, patient, initialMessage = '' }) => {
           await medicalRecordApi.create({
             patientId: patient._id,
             type: 'Prescription',
-            title: `Prescription via WhatsApp (${new Date().toLocaleDateString()})`,
+            title: `Prescription via WhatsApp (${new Date().toLocaleDateString('en-GB')})`,
             description: message,
             doctorName: user?.name || 'Clinic Admin',
             status: 'Completed'

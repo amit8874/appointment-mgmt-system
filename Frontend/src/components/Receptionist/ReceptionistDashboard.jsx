@@ -1,30 +1,141 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { LayoutDashboard, Calendar, Users, FileText, BarChart3, Bell, User, LogOut, Stethoscope, Grid, ChevronRight, ChevronLeft, MessageSquare } from 'lucide-react';
-import Sidebar from './components/Sidebar';
-import TopNav from './components/TopNav';
-import Notification from './components/Notification';
+import Header from '../../Component/Admin/Header';
+import AdminSidebar from '../../Component/Admin/AdminSidebar';
 import { useAuth } from '../../context/AuthContext';
 import LogoutConfirmationModal from '../../components/common/LogoutConfirmationModal';
 import OnboardingTour from '../../components/common/OnboardingTour';
 import api, { centralDoctorApi } from '../../services/api';
 import MobileAppNavigation from '../common/MobileAppNavigation';
 
+const RECEPTIONIST_ROUTE_MAP = {
+  'New Appointment': '/receptionist',
+  Dashboard: '/receptionist',
+  Patients: '/receptionist/patients',
+  'Calendar View': '/receptionist/appointments',
+  'Today Appointment': '/receptionist/track-appointments',
+  'Followup and Reminder': '/receptionist/followup',
+  'Billing & Payments': '/receptionist/billing',
+  Notes: '/receptionist/notes',
+  Doctor: '/receptionist/doctor',
+  'Add Doctor': '/receptionist/add-doctor',
+  'Doctor Schedule': '/receptionist/doctor-schedule',
+  'Admin Profile': '/receptionist/profile',
+  // Permission-gated extra pages (shown when granted by Admin)
+  'Get Started': '/receptionist/get-started',
+  'Lab Work': '/receptionist/lab-work',
+  Analysis: '/receptionist/reports',
+  Trash: '/receptionist/trash',
+  'Expense Dashboard': '/receptionist/expenses/dashboard',
+  'Expense Reports': '/receptionist/expenses/reports',
+  'Expense Analytics': '/receptionist/expenses/analytics',
+  'Dental Equipment': '/receptionist/expenses/equipment',
+  'Dental Consumable Products': '/receptionist/expenses/consumables',
+  'Dental Lab Expenses': '/receptionist/expenses/lab',
+  'More Expenses': '/receptionist/expenses/other',
+  'Consultation Visit': '/receptionist/expenses/consultation-visit',
+};
+
+const resolveReceptionistActiveTab = (pathname) => {
+  if (pathname.startsWith('/receptionist/patients') || pathname.startsWith('/receptionist/patient/')) {
+    return 'Patients';
+  }
+  if (pathname.startsWith('/receptionist/appointments')) return 'Calendar View';
+  if (pathname.startsWith('/receptionist/track-appointments')) return 'Today Appointment';
+  if (pathname.startsWith('/receptionist/followup')) return 'Followup and Reminder';
+  if (pathname.startsWith('/receptionist/billing')) return 'Billing & Payments';
+  if (pathname.startsWith('/receptionist/notes')) return 'Notes';
+  if (pathname.startsWith('/receptionist/get-started')) return 'Get Started';
+  if (pathname.startsWith('/receptionist/lab-work')) return 'Lab Work';
+  if (pathname.startsWith('/receptionist/reports')) return 'Analysis';
+  if (pathname.startsWith('/receptionist/trash')) return 'Trash';
+  if (pathname.startsWith('/receptionist/expenses/reports')) return 'Expense Reports';
+  if (pathname.startsWith('/receptionist/expenses/analytics')) return 'Expense Analytics';
+  if (pathname.startsWith('/receptionist/expenses/equipment')) return 'Dental Equipment';
+  if (pathname.startsWith('/receptionist/expenses/consumables')) return 'Dental Consumable Products';
+  if (pathname.startsWith('/receptionist/expenses/lab')) return 'Dental Lab Expenses';
+  if (pathname.startsWith('/receptionist/expenses/other')) return 'More Expenses';
+  if (pathname.startsWith('/receptionist/expenses/consultation-visit')) return 'Consultation Visit';
+  if (pathname.startsWith('/receptionist/expenses')) return 'Expense Dashboard';
+  if (pathname.startsWith('/receptionist/add-doctor')) return 'Add Doctor';
+  if (pathname.startsWith('/receptionist/doctor-schedule')) return 'Doctor Schedule';
+  if (pathname.startsWith('/receptionist/doctor')) return 'Doctor';
+  if (pathname.startsWith('/receptionist/profile')) return 'Admin Profile';
+  if (pathname.startsWith('/receptionist/new-appointment')) return 'New Appointment';
+  return 'New Appointment';
+};
+
 const ReceptionistLayout = () => {
   const [sidebarOpen, setSidebarOpen] = useState(
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
-  const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1024
+  );
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [subscriptionLimits, setSubscriptionLimits] = useState(null);
   const [doctorCount, setDoctorCount] = useState(0);
   const [limitsLoading, setLimitsLoading] = useState(true);
-  const { logout, user } = useAuth();
+  const { logout, user, hasPermission } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const activeTab = useMemo(() => resolveReceptionistActiveTab(location.pathname), [location.pathname]);
+
+  const canViewPatients = hasPermission('patients', 'view');
+  const canViewCalendar = hasPermission('calendar', 'view');
+  const canCreateCalendar = hasPermission('calendar', 'create');
+  const canViewDoctors = hasPermission('doctors', 'view');
+  const canViewFollowup = hasPermission('followup', 'view');
+  const canViewBilling = hasPermission('billing', 'view');
+  const canViewNotes = hasPermission('notes', 'view');
+  const canViewExpenses = hasPermission('expenses', 'view');
+  const canViewAnalytics = hasPermission('analytics', 'view');
+  const canViewGetStarted = hasPermission('getStarted', 'view');
+  const canViewLabWork = hasPermission('labWork', 'view');
+  const canViewTrash = hasPermission('trash', 'view');
+
+  const headerIds = useMemo(() => {
+    const list = [];
+    if (canCreateCalendar) list.push('New Appointment');
+    if (canViewPatients) list.push('Patients');
+    if (canViewDoctors) list.push('Doctor');
+    if (canViewCalendar) list.push('Calendar View');
+    if (canViewExpenses) list.push('Expenses');
+    return list;
+  }, [canCreateCalendar, canViewPatients, canViewDoctors, canViewCalendar, canViewExpenses]);
+
+  const sidebarIds = useMemo(() => {
+    const list = [];
+    if (canViewPatients) list.push('Patients');
+    if (canViewCalendar) {
+      list.push('Calendar View');
+      list.push('Today Appointment');
+    }
+    if (canViewGetStarted) list.push('Get Started');
+    if (canViewFollowup) list.push('Followup and Reminder');
+    if (canViewBilling) list.push('Billing & Payments');
+    if (canViewNotes) list.push('Notes');
+    if (canViewLabWork) list.push('Lab Work');
+    if (canViewAnalytics) list.push('Analysis');
+    if (canViewTrash) list.push('Trash');
+    return list;
+  }, [
+    canViewPatients,
+    canViewCalendar,
+    canViewGetStarted,
+    canViewFollowup,
+    canViewBilling,
+    canViewNotes,
+    canViewLabWork,
+    canViewAnalytics,
+    canViewTrash,
+  ]);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => !prev);
+  }, []);
 
   // Listen for sidebar toggle events from mobile DoctorScreenHeader
   useEffect(() => {
@@ -33,13 +144,26 @@ const ReceptionistLayout = () => {
     return () => window.removeEventListener('oviaan:toggle-sidebar', handleSidebarToggle);
   }, []);
 
-  // Handle window resize to auto-hide sidebar on mobile
+  // Handle window resize to auto-hide sidebar on mobile and default-collapse on tablet (768px-1023px)
   useEffect(() => {
+    const getViewportBand = () => {
+      const w = window.innerWidth;
+      if (w < 768) return 'mobile';
+      if (w < 1024) return 'tablet';
+      return 'desktop';
+    };
+    let lastBand = getViewportBand();
     const handleResize = () => {
-      if (window.innerWidth < 1024) {
+      const w = window.innerWidth;
+      if (w < 768) {
         setSidebarOpen(false);
       } else {
         setSidebarOpen(true);
+      }
+      const nextBand = getViewportBand();
+      if (nextBand !== lastBand) {
+        lastBand = nextBand;
+        setIsSidebarCollapsed(nextBand === 'tablet');
       }
     };
     window.addEventListener('resize', handleResize);
@@ -59,10 +183,8 @@ const ReceptionistLayout = () => {
 
       const response = await api.get(`/organizations/${orgId}/trial-status`);
       const data = response.data || response;
-      const limits = data.limits;
-      setSubscriptionLimits(limits);
+      setSubscriptionLimits(data.limits);
 
-      // Also fetch doctor count
       const count = await centralDoctorApi.getCount();
       setDoctorCount(count || 0);
     } catch (error) {
@@ -78,117 +200,105 @@ const ReceptionistLayout = () => {
     }
   }, [user?.id || user?._id]);
 
-  const navigation = [
-    { name: 'Follow up & Reminder', href: '/receptionist/followup', icon: Bell },
-    { name: 'New Appointment', href: '/receptionist', icon: Calendar },
-    {
-      name: 'Appointment Mgmt',
-      icon: Calendar,
-      children: [
-        { name: 'Calendar View', href: '/receptionist/appointments', icon: Calendar },
-        { name: 'Today Appointment', href: '/receptionist/track-appointments', icon: Grid },
-      ]
+  const handleSelectTab = useCallback(
+    (tabName) => {
+      if (tabName === 'Community Q&A') {
+        navigate('/receptionist');
+        return;
+      }
+      const targetRoute = RECEPTIONIST_ROUTE_MAP[tabName];
+      if (targetRoute) {
+        navigate(targetRoute);
+      }
     },
-    { name: 'Patients', href: '/receptionist/patients', icon: Users },
-    { name: 'Notes', href: '/receptionist/notes', icon: FileText },
-    { name: 'Community Q&A', href: '/receptionist/community', icon: MessageSquare },
-
-    { name: 'Billing', href: '/receptionist/billing', icon: FileText },
-    {
-      name: 'Doctor',
-      icon: Stethoscope,
-      children: [
-        { name: 'Doctor', href: '/receptionist/doctor', icon: Stethoscope },
-        {
-          name: 'Add Doctor',
-          href: '/receptionist/add-doctor',
-          icon: User,
-          disabled: !limitsLoading && subscriptionLimits && subscriptionLimits.doctors !== -1 && doctorCount >= subscriptionLimits.doctors
-        },
-        { name: 'Doctor Schedule', href: '/receptionist/doctor-schedule', icon: Calendar },
-      ]
-    },
-  ];
+    [navigate]
+  );
 
   const handleLogout = () => {
     logout();
     navigate('/login');
   };
 
-  const fetchNotifications = async () => {
-    try {
-      const { notificationApi } = await import('../../services/api');
-      const data = await notificationApi.getAll();
-      const formatted = data.map(n => ({
-        id: n._id,
-        message: n.message,
-        time: new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        read: n.isRead
-      }));
-      setNotifications(formatted);
-      setUnreadCount(formatted.filter(n => !n.read).length);
-    } catch (error) {
-      console.error('Error fetching notifications:', error);
-    }
-  };
-
-  useEffect(() => {
-    fetchNotifications();
-    const interval = setInterval(fetchNotifications, 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const markAsRead = async (id) => {
-    try {
-      const { notificationApi } = await import('../../services/api');
-      await notificationApi.markAsRead(id);
-      fetchNotifications();
-    } catch (error) {
-      console.error('Error marking notification as read:', error);
-    }
-  };
+  const hideMobileHeader = [
+    '/receptionist',
+    '/receptionist/',
+    '/receptionist/patients',
+    '/receptionist/track-appointments',
+    '/receptionist/appointments',
+    '/receptionist/new-appointment',
+    '/receptionist/billing',
+    '/receptionist/reports',
+    '/receptionist/tele-emergency',
+    '/receptionist/intelligence',
+    '/receptionist/profile',
+  ].some((p) => location.pathname === p);
 
   return (
-    <div className="flex h-screen bg-gray-50 overflow-hidden">
+    <div className="flex flex-col h-screen bg-gray-100 dark:bg-gray-900 overflow-hidden">
       <OnboardingTour role="receptionist" />
-      {/* Sidebar */}
-      <div 
-        className="flex-shrink-0"
-        onMouseEnter={() => {
-          if (window.innerWidth >= 1024) setIsSidebarCollapsed(false);
-        }}
-        onMouseLeave={() => {
-          if (window.innerWidth >= 1024) setIsSidebarCollapsed(true);
-        }}
-      >
-        <Sidebar
-          navigation={navigation}
-          sidebarOpen={sidebarOpen}
-          setSidebarOpen={setSidebarOpen}
-          isSidebarCollapsed={isSidebarCollapsed}
-          setIsSidebarCollapsed={setIsSidebarCollapsed}
+
+      {/* Top Admin-Style Header (Customization Disabled for Receptionist) */}
+      <div className={`no-print ${hideMobileHeader ? 'hidden md:block' : ''}`}>
+        <Header
+          isSidebarOpen={sidebarOpen}
+          toggleSidebar={toggleSidebar}
           onLogout={() => setIsLogoutModalOpen(true)}
+          user={user}
+          dashboardMode="admin"
+          activeTab={activeTab}
+          setActiveTab={handleSelectTab}
+          onDoctorAdd={() => navigate('/receptionist/add-doctor')}
+          limits={subscriptionLimits}
+          totalDoctors={doctorCount}
+          headerIds={headerIds}
+          headerHidden={[]}
+          allowCustomize={false}
+          allowModeSwitch={false}
+          allowCommunity={false}
+          onProfileClick={() => navigate('/receptionist/profile')}
+          onNewAppointmentMobile={() => navigate('/receptionist/new-appointment')}
+          onNotificationNavigate={(targetTab) => handleSelectTab(targetTab)}
         />
       </div>
 
-      {/* Main content */}
-      <div className={`flex-1 flex flex-col min-w-0 transition-all duration-300`}>
-        {/* Top navigation (hidden on mobile for redesigned screens that render their own header) */}
-        <div className={`${['/receptionist', '/receptionist/', '/receptionist/patients', '/receptionist/track-appointments', '/receptionist/appointments', '/receptionist/new-appointment', '/receptionist/billing', '/receptionist/reports', '/receptionist/tele-emergency', '/receptionist/intelligence', '/receptionist/profile'].some((p) => location.pathname === p) ? 'hidden md:block' : ''}`}>
-        <TopNav
-          sidebarOpen={sidebarOpen}
-          setSidebarOpen={setSidebarOpen}
-          notifications={notifications}
-          unreadCount={unreadCount}
-          onNotificationClick={markAsRead}
-          onLogout={() => setIsLogoutModalOpen(true)}
-        />
+      {/* Body: Left Admin-Style Sidebar + Main Content */}
+      <div
+        className={`flex flex-grow overflow-hidden relative ${
+          hideMobileHeader ? 'h-screen md:flex-1 md:min-h-0 md:h-auto xl:h-[calc(100vh-89px)]' : 'h-[calc(100vh-81px)] sm:h-[calc(100vh-89px)] md:flex-1 md:min-h-0 md:h-auto xl:h-[calc(100vh-89px)]'
+        }`}
+      >
+        <div className="no-print h-full">
+          <AdminSidebar
+            isSidebarOpen={sidebarOpen}
+            toggleSidebar={toggleSidebar}
+            isSidebarCollapsed={isSidebarCollapsed}
+            setIsSidebarCollapsed={setIsSidebarCollapsed}
+            activeTab={activeTab}
+            setActiveTab={handleSelectTab}
+            user={user}
+            onDoctorAdd={() => navigate('/receptionist/add-doctor')}
+            limits={subscriptionLimits}
+            totalDoctors={doctorCount}
+            dashboardMode="admin"
+            sidebarIds={sidebarIds}
+            sidebarHidden={[]}
+            allowCustomize={false}
+            allowExpenses={canViewExpenses}
+            onProfileClick={() => navigate('/receptionist/profile')}
+          />
         </div>
 
-        {/* Main content area */}
-        <main className="flex-1 overflow-y-auto oviaan-doctor-surface md:bg-gray-200 focus:outline-none relative">
+        {/* Mobile Overlay for Sidebar */}
+        {sidebarOpen && (
+          <div
+            className="fixed inset-0 bg-black bg-opacity-50 z-20 md:hidden"
+            onClick={toggleSidebar}
+          />
+        )}
 
-          <div className="oviaan-doctor-surface md:bg-gray-200 h-full">
+        {/* Main Content */}
+        <main className="flex-1 overflow-y-auto oviaan-doctor-surface md:bg-gray-100 dark:md:bg-gray-900 focus:outline-none relative">
+          <div className="oviaan-doctor-surface md:bg-gray-100 dark:md:bg-gray-900 min-h-full">
             <div className="w-full h-full px-0">
               <AnimatePresence mode="wait">
                 <PageTransition>
@@ -225,7 +335,7 @@ const PageTransition = ({ children }) => {
         type: 'spring',
         stiffness: 260,
         damping: 20,
-        duration: 1.0
+        duration: 1.0,
       }}
       className="w-full h-full"
     >

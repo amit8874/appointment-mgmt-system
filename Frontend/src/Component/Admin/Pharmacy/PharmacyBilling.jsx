@@ -14,7 +14,8 @@ import {
   Package,
   ChevronRight
 } from 'lucide-react';
-import api, { billingApi, authApi } from '../../../services/api';
+import api, { billingApi, authApi, getServerUrl } from '../../../services/api';
+import { toast } from 'react-toastify';
 import { calculatePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
 import OviaanDefaultPharmacyInvoiceTemplate from '../../../components/billing/templates/OviaanDefaultPharmacyInvoiceTemplate';
 
@@ -37,8 +38,7 @@ const numberToWords = (num) => {
 const getImageUrl = (path) => {
   if (!path) return null;
   if (path.startsWith('data:') || path.startsWith('http')) return path;
-  const baseUrl = import.meta.env.VITE_API_URL || '';
-  const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+  const serverUrl = getServerUrl();
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   return `${serverUrl}${cleanPath}`;
 };
@@ -94,8 +94,9 @@ const PharmacyBilling = () => {
   const searchMedicines = useCallback(async (query) => {
     try {
       // Fetch all sellable medicines if query is empty, otherwise search
-      const response = await api.get(`/internal-pharmacy/inventory?search=${query}&stockStatus=In Stock`);
-      const sorted = response.data.sort((a, b) => a.name.localeCompare(b.name));
+      const response = await api.get(`/internal-pharmacy/inventory?search=${encodeURIComponent(query)}&stockStatus=In Stock`);
+      const rawList = Array.isArray(response.data) ? response.data : (response.data?.inventory || []);
+      const sorted = [...rawList].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
       setSearchResults(sorted);
       setShowMedicineDropdown(true);
     } catch (error) {
@@ -173,7 +174,7 @@ const PharmacyBilling = () => {
         category: med.category || 'General',
         type: med.type || 'Tablet',
         batchNo: med.batchNo || 'AUTO-FEFO',
-        expiryDate: med.expiryDate ? new Date(med.expiryDate).toLocaleDateString() : 'N/A',
+        expiryDate: med.expiryDate ? new Date(med.expiryDate).toLocaleDateString('en-GB') : 'N/A',
         mrp: Number(med.mrp || 0),
         sellingPrice: Number(med.sellingPrice || med.price || 0),
         quantity: 1,
@@ -195,7 +196,7 @@ const PharmacyBilling = () => {
     newItems[index][field] = value;
 
     if (field === 'quantity' && value > newItems[index].maxQuantity) {
-      alert(`Only ${newItems[index].maxQuantity} units available in stock!`);
+      toast.warning(`Only ${newItems[index].maxQuantity} units available in stock!`);
       newItems[index].quantity = newItems[index].maxQuantity;
     }
 
@@ -220,7 +221,7 @@ const PharmacyBilling = () => {
   };
 
   const handleSaveBill = async (action) => {
-    if (items.length === 0) return alert('Add at least one item');
+    if (items.length === 0) return toast.warning('Add at least one item');
     try {
       setSaving(true);
 
@@ -245,7 +246,7 @@ const PharmacyBilling = () => {
         amountInWords: numberToWords(Math.round(billData.grandTotal || billData.amount || 0))
       });
 
-      alert('Bill generated successfully!');
+      toast.success('Bill generated successfully!');
 
       if (action === 'Print') {
         setTimeout(() => window.print(), 2000);
@@ -253,7 +254,7 @@ const PharmacyBilling = () => {
 
       setItems([]);
     } catch (error) {
-      alert(error.response?.data?.message || 'Failed to save bill');
+      toast.error(error.response?.data?.message || 'Failed to save bill');
     } finally {
       setSaving(false);
     }
@@ -436,7 +437,7 @@ const PharmacyBilling = () => {
                           <div>
                             <p className="text-sm font-semibold text-slate-800 dark:text-white">{med.name}</p>
                             <p className="text-[10px] text-slate-500 uppercase font-bold tracking-tight">
-                              {med.manufacturer} • {med.category || 'General'} • Exp: {med.expiryDate ? new Date(med.expiryDate).toLocaleDateString() : 'N/A'}
+                              {med.manufacturer} • {med.category || 'General'} • Exp: {med.expiryDate ? new Date(med.expiryDate).toLocaleDateString('en-GB') : 'N/A'}
                             </p>
                             <p className="text-[9px] text-indigo-600 font-bold uppercase mt-0.5">Stock: {med.totalStock} {med.type || 'units'} available</p>
                           </div>
@@ -615,7 +616,7 @@ const PharmacyBilling = () => {
                 billData={{
                   ...lastGeneratedBill,
                   billNo: lastGeneratedBill.billId || lastGeneratedBill._id,
-                  billDate: new Date(lastGeneratedBill.date).toLocaleDateString(),
+                  billDate: new Date(lastGeneratedBill.date).toLocaleDateString('en-GB'),
                   medicines: items.length > 0 ? items : lastGeneratedBill.items // Fallback for immediate print
                 }}
                 clinicData={(() => {

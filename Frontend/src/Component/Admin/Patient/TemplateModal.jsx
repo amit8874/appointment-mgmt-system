@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Upload, Image as ImageIcon, FileText, Check, LayoutTemplate, Save, Trash2, Phone, Mail } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
-import { prescriptionTemplateApi, organizationApi } from '../../../services/api';
+import { prescriptionTemplateApi, organizationApi, getServerUrl } from '../../../services/api';
 
 const TemplateModal = ({ isOpen, onClose, onSaveSuccess }) => {
   const [templateName, setTemplateName] = useState('');
@@ -93,8 +93,7 @@ const TemplateModal = ({ isOpen, onClose, onSaveSuccess }) => {
   const getImageUrl = (path) => {
     if (!path) return null;
     if (path.startsWith('data:') || path.startsWith('http')) return path;
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     return `${serverUrl}${cleanPath}`;
   };

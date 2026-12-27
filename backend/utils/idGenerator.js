@@ -120,33 +120,44 @@ export const generatePatientId = async (organizationId, targetDate = new Date())
 
   const Patient = mongoose.models.Patient || mongoose.model('Patient');
   const orgId = typeof organizationId === 'object' && organizationId._id ? organizationId._id : organizationId;
+  const orgIdStr = orgId.toString();
   const prefix = getMonthlyPrefix(targetDate);
+  const counterKey = `patientId_${orgIdStr}_${prefix}`;
 
-  // If there are any unmigrated legacy patients for this organization, migrate them first
-  await autoMigrateOrganizationLegacyPatients(orgId, prefix);
+  // Seed monthly counter once if it doesn't exist yet (safe under concurrency, zero per-request full migration)
+  const counterExists = await Counter.exists({ name: counterKey });
+  if (!counterExists) {
+    const existingPatients = await Patient.find({
+      organizationId: orgId,
+      patientId: { $regex: `^${prefix}\\d+$` }
+    }).select('patientId').lean();
 
-  // Find all existing patients in this organization whose patientId starts with the current prefix
-  const existingPatients = await Patient.find({
-    organizationId: orgId,
-    patientId: { $regex: `^${prefix}\\d+$` }
-  }).select('patientId').lean();
-
-  let maxSeq = 0;
-  for (const p of existingPatients) {
-    if (p.patientId && typeof p.patientId === 'string' && p.patientId.startsWith(prefix)) {
-      const suffix = p.patientId.slice(prefix.length);
-      const seqNum = parseInt(suffix, 10);
-      if (!isNaN(seqNum) && seqNum > maxSeq) {
-        maxSeq = seqNum;
+    let maxSeq = 0;
+    for (const p of existingPatients) {
+      if (p.patientId && typeof p.patientId === 'string' && p.patientId.startsWith(prefix)) {
+        const suffix = p.patientId.slice(prefix.length);
+        const seqNum = parseInt(suffix, 10);
+        if (!isNaN(seqNum) && seqNum > maxSeq) {
+          maxSeq = seqNum;
+        }
       }
     }
+
+    await Counter.updateOne(
+      { name: counterKey },
+      { $setOnInsert: { value: maxSeq } },
+      { upsert: true }
+    ).catch(() => {});
   }
 
-  const nextSeq = maxSeq + 1;
-  const seqStr = String(nextSeq).padStart(2, '0');
-  const patientId = `${prefix}${seqStr}`;
+  const counter = await Counter.findOneAndUpdate(
+    { name: counterKey },
+    { $inc: { value: 1 } },
+    { new: true, upsert: true }
+  );
 
-  return patientId;
+  const seqStr = String(counter.value).padStart(2, '0');
+  return `${prefix}${seqStr}`;
 };
 
 /**

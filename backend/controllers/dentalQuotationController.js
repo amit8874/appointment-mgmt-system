@@ -9,6 +9,35 @@ import Organization from '../models/Organization.js';
 import { generateQuotationPDF } from '../services/pdfService.js';
 import { sendWhatsAppMediaTemplate, uploadWhatsAppMediaFromFile, sendWhatsAppMessage } from '../services/whatsappService.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { upsertServicesBulk } from '../utils/serviceCatalogHelper.js';
+
+const normalizeQuotationItems = (items = []) => {
+  return items.map((item) => {
+    const teethArr = Array.isArray(item.teeth) ? item.teeth.map(String) : [];
+    const toothDisplay = item.toothDisplay || (teethArr.length > 0 ? teethArr.join(', ') : 'General');
+    const quantity = Math.max(1, Number(item.quantity) || (teethArr.length > 0 ? teethArr.length : 1));
+    const hasExplicitUnitCost = item.unitCost !== undefined && item.unitCost !== null && item.unitCost !== '';
+    const hasExplicitTotalCost = item.totalCost !== undefined && item.totalCost !== null && item.totalCost !== '';
+    const rawTotal = Number(item.totalCost ?? item.cost ?? 0);
+    const unitCost = hasExplicitUnitCost
+      ? Math.max(0, Number(item.unitCost) || 0)
+      : (quantity > 0 ? Math.round((rawTotal / quantity) * 100) / 100 : rawTotal);
+    const totalCost = hasExplicitTotalCost
+      ? Math.max(0, Number(item.totalCost) || 0)
+      : Math.round(unitCost * quantity * 100) / 100;
+
+    return {
+      procedure: item.procedure || item.name || 'Dental Procedure',
+      teeth: teethArr,
+      toothDisplay,
+      unitCost,
+      quantity,
+      totalCost,
+      notes: item.notes || '',
+    };
+  });
+};
 
 /**
  * 1. Create a new Dental Quotation
@@ -57,21 +86,7 @@ export const createDentalQuotation = async (req, res) => {
     const quotationNumber = `EST-${year}-${String(counter.value).padStart(4, '0')}`;
 
     // Calculate totals
-    const processedItems = items.map((item) => {
-      const teethArr = Array.isArray(item.teeth) ? item.teeth.map(String) : [];
-      const toothDisplay = item.toothDisplay || (teethArr.length > 0 ? teethArr.join(', ') : 'General');
-      const totalCost = Number(item.totalCost || item.cost || (Number(item.unitCost || 0) * (teethArr.length || 1)) || 0);
-      const unitCost = Number(item.unitCost || (teethArr.length > 0 ? Math.round((totalCost / teethArr.length) * 100) / 100 : totalCost));
-      return {
-        procedure: item.procedure || item.name || 'Dental Procedure',
-        teeth: teethArr,
-        toothDisplay,
-        unitCost,
-        quantity: item.quantity || (teethArr.length > 0 ? teethArr.length : 1),
-        totalCost,
-        notes: item.notes || '',
-      };
-    });
+    const processedItems = normalizeQuotationItems(items);
 
     const subtotal = processedItems.reduce((acc, it) => acc + (Number(it.totalCost) || 0), 0);
     const numDiscount = Number(discount) || 0;
@@ -101,6 +116,16 @@ export const createDentalQuotation = async (req, res) => {
     });
 
     await quotation.save();
+
+    // Auto-save services globally & update this organization's unit pricing
+    try {
+      await upsertServicesBulk(
+        quotation.organizationId,
+        processedItems.map((it) => ({ name: it.procedure, defaultCost: it.unitCost }))
+      );
+    } catch (syncErr) {
+      console.warn('Could not sync quotation services to catalog:', syncErr.message);
+    }
 
     res.status(201).json({
       success: true,
@@ -182,21 +207,7 @@ export const updateDentalQuotation = async (req, res) => {
     } = req.body;
 
     if (items && Array.isArray(items)) {
-      const processedItems = items.map((item) => {
-        const teethArr = Array.isArray(item.teeth) ? item.teeth.map(String) : [];
-        const toothDisplay = item.toothDisplay || (teethArr.length > 0 ? teethArr.join(', ') : 'General');
-        const totalCost = Number(item.totalCost || item.cost || (Number(item.unitCost || 0) * (teethArr.length || 1)) || 0);
-        const unitCost = Number(item.unitCost || (teethArr.length > 0 ? Math.round((totalCost / teethArr.length) * 100) / 100 : totalCost));
-        return {
-          procedure: item.procedure || item.name || 'Dental Procedure',
-          teeth: teethArr,
-          toothDisplay,
-          unitCost,
-          quantity: item.quantity || (teethArr.length > 0 ? teethArr.length : 1),
-          totalCost,
-          notes: item.notes || '',
-        };
-      });
+      const processedItems = normalizeQuotationItems(items);
       quotation.items = processedItems;
       quotation.subtotal = processedItems.reduce((acc, it) => acc + (Number(it.totalCost) || 0), 0);
     }
@@ -212,6 +223,18 @@ export const updateDentalQuotation = async (req, res) => {
     if (doctorName) quotation.doctorName = doctorName;
 
     await quotation.save();
+
+    // Auto-save updated services globally & update this organization's unit pricing
+    if (Array.isArray(quotation.items) && quotation.items.length > 0) {
+      try {
+        await upsertServicesBulk(
+          quotation.organizationId,
+          quotation.items.map((it) => ({ name: it.procedure, defaultCost: it.unitCost }))
+        );
+      } catch (syncErr) {
+        console.warn('Could not sync updated quotation services to catalog:', syncErr.message);
+      }
+    }
 
     res.json({
       success: true,
@@ -237,6 +260,20 @@ export const deleteDentalQuotation = async (req, res) => {
     if (!quotation) {
       return res.status(404).json({ success: false, message: 'Quotation not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: quotation.organizationId || req.tenantId,
+      category: 'Dental & Lab',
+      itemType: 'Dental Quotation',
+      title: quotation.quotationNumber || 'Dental Quotation',
+      subtitle: [quotation.totalAmount ? `₹${quotation.totalAmount}` : '', formatShortDate(quotation.createdAt)].filter(Boolean).join(' • '),
+      clientName: quotation.patientName || '',
+      patientId: quotation.patientId || null,
+      location: 'Dental Quotations',
+      modelName: 'DentalQuotation',
+      doc: quotation,
+    });
 
     res.json({ success: true, message: 'Quotation deleted successfully' });
   } catch (error) {
@@ -304,6 +341,18 @@ export const convertQuotationToPlan = async (req, res) => {
     quotation.convertedPaidAmount = initialPaid;
     quotation.convertedTreatmentIds = createdTreatments.map(t => t._id);
     await quotation.save();
+
+    // Auto-save updated services globally & update this organization's unit pricing
+    if (Array.isArray(quotation.items) && quotation.items.length > 0) {
+      try {
+        await upsertServicesBulk(
+          quotation.organizationId,
+          quotation.items.map((it) => ({ name: it.procedure, defaultCost: it.unitCost }))
+        );
+      } catch (syncErr) {
+        console.warn('Could not sync updated quotation services to catalog:', syncErr.message);
+      }
+    }
 
     res.json({
       success: true,
@@ -460,6 +509,14 @@ export const sendQuotationWhatsApp = async (req, res) => {
           organizationId: quotation.organizationId,
           chargeCredit: true,
           messageType: 'QUOTATION_SENT',
+          relatedEntityType: 'DentalQuotation',
+          relatedEntityId: quotation._id,
+          createdBy: req.user?._id,
+          metadata: {
+            source: 'dentalQuotationController',
+            patientName: quotation.patientName,
+            filename: `Estimate-${quotation.quotationNumber}.pdf`,
+          },
         }
       );
     } catch (waErr) {
@@ -475,6 +532,14 @@ export const sendQuotationWhatsApp = async (req, res) => {
       waResult = await sendWhatsAppMessage(sanitizedPhone, textMsg, {
         organizationId: quotation.organizationId,
         chargeCredit: true,
+        messageType: 'QUOTATION_SENT',
+        relatedEntityType: 'DentalQuotation',
+        relatedEntityId: quotation._id,
+        createdBy: req.user?._id,
+        metadata: {
+          source: 'dentalQuotationController',
+          patientName: quotation.patientName,
+        },
       });
     }
 

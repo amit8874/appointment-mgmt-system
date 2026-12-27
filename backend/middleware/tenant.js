@@ -73,8 +73,31 @@ export const detectTenant = async (req, res, next) => {
     }
 
     // Method 4: Use user's organizationId (if authenticated)
-    if (!tenantId && req.user && req.user.organizationId) {
-      tenantId = req.user.organizationId._id || req.user.organizationId;
+    // Authenticated non-superadmin users MUST stay bound to their own clinic or verified sister clinics.
+    const authUserOrgId = req.user?.organizationId?._id || req.user?.organizationId || null;
+    if (req.user && req.user.role !== 'superadmin') {
+      if (req.jwtTenantId) {
+        req.tenantId = req.jwtTenantId;
+      } else if (tenantId && authUserOrgId && String(tenantId) !== String(authUserOrgId)) {
+        const [userOrg, targetOrg] = await Promise.all([
+          Organization.findById(authUserOrgId).select('ownerId').lean(),
+          Organization.findById(tenantId).select('ownerId').lean(),
+        ]);
+        const isSisterOrOwned = Boolean(
+          targetOrg?.ownerId &&
+          (String(targetOrg.ownerId) === String(req.user._id) ||
+            (userOrg?.ownerId && String(targetOrg.ownerId) === String(userOrg.ownerId)))
+        );
+        req.tenantId = isSisterOrOwned ? tenantId : authUserOrgId;
+      } else {
+        req.tenantId = authUserOrgId || null;
+      }
+      req.tenantSlug = tenantSlug;
+      return next();
+    }
+
+    if (!tenantId && authUserOrgId) {
+      tenantId = authUserOrgId;
     }
 
     // Store tenant info in request
@@ -106,24 +129,53 @@ export const detectTenant = async (req, res, next) => {
  * Require Tenant Middleware
  * Ensures tenant is detected before proceeding
  */
-export const requireTenant = (req, res, next) => {
-  // Superadmin can bypass tenant requirement
-  if (req.user && req.user.role === 'superadmin') {
-    return next();
-  }
+export const requireTenant = async (req, res, next) => {
+  try {
+    // Superadmin can bypass tenant requirement
+    if (req.user && req.user.role === 'superadmin') {
+      return next();
+    }
 
-  // Fallback: If tenantId wasn't detected but we have an authenticated user, use their organizationId
-  if (!req.tenantId && req.user && req.user.organizationId) {
-    req.tenantId = req.user.organizationId._id || req.user.organizationId;
-  }
+    const userOrgId = req.user?.organizationId?._id || req.user?.organizationId || null;
 
-  if (!req.tenantId) {
-    return res.status(400).json({ 
-      message: 'Tenant not detected. Please provide tenant information via subdomain, header, or query parameter.' 
-    });
-  }
+    if (req.user) {
+      // Re-assert authenticated user's clinic context when spoofed or missing
+      if (req.jwtTenantId) {
+        req.tenantId = req.jwtTenantId;
+      } else if (!req.tenantId && userOrgId) {
+        req.tenantId = userOrgId;
+      } else if (req.tenantId && userOrgId && String(req.tenantId) !== String(userOrgId)) {
+        const [userOrg, targetOrg] = await Promise.all([
+          Organization.findById(userOrgId).select('ownerId').lean(),
+          Organization.findById(req.tenantId).select('ownerId').lean(),
+        ]);
+        const isAllowed = Boolean(
+          targetOrg?.ownerId &&
+          (String(targetOrg.ownerId) === String(req.user._id) ||
+            (userOrg?.ownerId && String(targetOrg.ownerId) === String(userOrg.ownerId)))
+        );
+        if (!isAllowed) {
+          return res.status(403).json({ message: 'Forbidden: cross-tenant access denied.' });
+        }
+      } else if (req.tenantId && !userOrgId) {
+        const owned = await Organization.exists({ _id: req.tenantId, ownerId: req.user._id });
+        if (!owned) {
+          return res.status(403).json({ message: 'Forbidden: organization context mismatch.' });
+        }
+      }
+    }
 
-  next();
+    if (!req.tenantId) {
+      return res.status(400).json({
+        message: 'Tenant not detected. Please provide tenant information via subdomain, header, or query parameter.'
+      });
+    }
+
+    next();
+  } catch (err) {
+    console.error('Require tenant error:', err);
+    return res.status(500).json({ message: 'Error verifying tenant context' });
+  }
 };
 
 /**

@@ -1,7 +1,8 @@
 import React from 'react';
 import { Building2, FileText, IndianRupee, Users, MapPin, Hash, Globe } from 'lucide-react';
+import MorningReminderSettingCard from '../../../components/common/MorningReminderSettingCard';
 
-const ClinicInfoTab = ({ organization, onUpdate, loading }) => {
+const ClinicInfoTab = ({ organization, onUpdate, onMorningReminderChange, loading }) => {
   const [formData, setFormData] = React.useState({
     clinicName: organization?.name || '',
     clinicType: organization?.clinicType || 'General',
@@ -242,6 +243,12 @@ const ClinicInfoTab = ({ organization, onUpdate, loading }) => {
             </div>
         </div>
       </div>
+
+      {/* Automatic 8:30 AM Patient Reminder Control (Disabled by Default) */}
+      <MorningReminderSettingCard
+        enabled={organization?.settings?.morningAppointmentReminderEnabled === true}
+        onChange={onMorningReminderChange}
+      />
     </div>
   );
 };

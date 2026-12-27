@@ -229,6 +229,9 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
   const [rating, setRating] = useState(5);
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
+  const [reviewOtp, setReviewOtp] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [sendingOtp, setSendingOtp] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [agreed, setAgreed] = useState(false);
@@ -241,9 +244,13 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
     if (user) {
       setName(user.name || "");
       setMobile(user.mobile || "");
+      setOtpSent(false);
+      setReviewOtp("");
     } else {
       setName("");
       setMobile("");
+      setOtpSent(false);
+      setReviewOtp("");
     }
   }, [isOpen, doctor, user]);
 
@@ -256,6 +263,24 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
       console.error("Error fetching reviews:", err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSendReviewOtp = async () => {
+    const normalizedMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
+    if (normalizedMobile.length !== 10) {
+      setLoginError("Please enter a valid 10-digit WhatsApp mobile number.");
+      return;
+    }
+    setSendingOtp(true);
+    setLoginError("");
+    try {
+      await api.post("/auth/send-otp", { phone: normalizedMobile, role: "patient" });
+      setOtpSent(true);
+    } catch (err) {
+      setLoginError(err.response?.data?.message || "Failed to send WhatsApp OTP. Please try again.");
+    } finally {
+      setSendingOtp(false);
     }
   };
 
@@ -273,37 +298,57 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
     setLoginError("");
 
     try {
-      let currentUser = user;
-      
-      // 1. Handle Quick Login if not authenticated
+      let activeToken = sessionStorage.getItem('token') || localStorage.getItem('token');
+
+      // 1. Verify WhatsApp OTP if not authenticated
       if (!isAuthenticated) {
-        if (!name.trim() || !mobile || mobile.length < 10) {
-          setLoginError("Please provide both full name and 10-digit mobile number.");
+        const normalizedMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
+        if (normalizedMobile.length !== 10) {
+          setLoginError("Please provide your full name and 10-digit mobile number.");
           setIsSubmitting(false);
           return;
         }
-        
-        const loginRes = await api.post('/auth/quick-login', { name: name.trim(), mobile });
-        authLogin(loginRes.data); // Update AuthContext
-        currentUser = loginRes.data.user;
+        if (!otpSent) {
+          await handleSendReviewOtp();
+          setIsSubmitting(false);
+          return;
+        }
+        if (!reviewOtp.trim()) {
+          setLoginError("Please enter the WhatsApp OTP sent to your mobile number.");
+          setIsSubmitting(false);
+          return;
+        }
+
+        const verifyRes = await api.post("/auth/verify-otp", {
+          phone: normalizedMobile,
+          otp: reviewOtp.trim(),
+          role: "patient",
+          name: name.trim(),
+        });
+        activeToken = verifyRes.data?.token;
+        if (verifyRes.data?.user && activeToken) {
+          authLogin({ ...verifyRes.data.user, token: activeToken });
+        }
       }
 
       // 2. Submit Review
-      const token = sessionStorage.getItem('token') || localStorage.getItem('token');
-      
-      await api.post(`/doctors/${doctor._id}/reviews`, { 
-        name: name.trim(),
-        rating, 
-        comment: comment.trim() 
-      }, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      await api.post(
+        `/doctors/${doctor._id}/reviews`,
+        {
+          name: name.trim(),
+          rating,
+          comment: comment.trim(),
+        },
+        activeToken
+          ? { headers: { Authorization: `Bearer ${activeToken}` } }
+          : undefined
+      );
 
       // 3. Clear form and refresh list
       setComment("");
       setRating(5);
+      setReviewOtp("");
+      setOtpSent(false);
       fetchReviews();
       alert("Review submitted successfully!");
     } catch (err) {
@@ -383,7 +428,7 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
                          <CheckCircle size={10} /> Verified Patient
                        </span>
                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                        {new Date(review.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        {new Date(review.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
                       </span>
                     </div>
                   </motion.div>
@@ -400,9 +445,9 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
               {!isAuthenticated && (
                 <div className="p-4 bg-blue-50 border border-blue-100 mb-6">
                    <p className="text-[10px] font-black text-blue-600 uppercase tracking-widest mb-1 flex items-center gap-2">
-                     <Shield size={12} /> Identify Yourself
+                     <Shield size={12} /> Verify Mobile via WhatsApp OTP
                    </p>
-                   <p className="text-xs text-blue-500 font-bold">To keep stories real, we need your name and mobile. No OTP required!</p>
+                   <p className="text-xs text-blue-500 font-bold">To keep patient reviews genuine, please verify your WhatsApp number before posting.</p>
                 </div>
               )}
 
@@ -419,16 +464,45 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
                   />
                 </div>
                 {!isAuthenticated && (
-                  <div>
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 block">Mobile Number *</label>
-                    <input 
-                      type="tel" 
-                      value={mobile}
-                      onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0,10))}
-                      placeholder="10-digit mobile"
-                      className="w-full px-4 py-3 bg-slate-50 border border-slate-100 rounded-none text-sm font-bold text-slate-800 outline-none focus:border-[#14bef0] transition-colors"
-                      required
-                    />
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 block">Mobile Number *</label>
+                      <div className="flex gap-2">
+                        <input 
+                          type="tel" 
+                          value={mobile}
+                          onChange={(e) => {
+                            setMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
+                            setOtpSent(false);
+                            setReviewOtp("");
+                          }}
+                          placeholder="10-digit mobile"
+                          className="flex-1 px-4 py-3 bg-slate-50 border border-slate-100 rounded-none text-sm font-bold text-slate-800 outline-none focus:border-[#14bef0] transition-colors"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSendReviewOtp}
+                          disabled={sendingOtp}
+                          className="px-4 py-3 bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider hover:bg-slate-800 transition-colors disabled:opacity-50"
+                        >
+                          {sendingOtp ? "Sending..." : otpSent ? "Resend OTP" : "Send OTP"}
+                        </button>
+                      </div>
+                    </div>
+                    {otpSent && (
+                      <div>
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 block">WhatsApp OTP *</label>
+                        <input
+                          type="text"
+                          value={reviewOtp}
+                          onChange={(e) => setReviewOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="Enter 6-digit OTP"
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-100 rounded-none text-sm font-bold text-slate-800 outline-none focus:border-[#14bef0] transition-colors"
+                          required
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -488,7 +562,7 @@ const PatientStoriesModal = ({ doctor, isOpen, onClose }) => {
                     SUBMITTING...
                   </>
                 ) : (
-                  isAuthenticated ? "SUMBIT STORY" : "LOGIN & SUBMIT STORY"
+                  isAuthenticated ? "SUBMIT STORY" : otpSent ? "VERIFY OTP & SUBMIT STORY" : "SEND OTP TO CONTINUE"
                 )}
               </button>
             </form>

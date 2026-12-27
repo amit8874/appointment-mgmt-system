@@ -13,6 +13,8 @@ import Notification from '../models/Notification.js';
 import Organization from '../models/Organization.js';
 import User from '../models/User.js';
 import PatientClinicalNote from '../models/PatientClinicalNote.js';
+import PatientNote from '../models/PatientNote.js';
+import { CLINICAL_ONLY_FILTER, appendAndCondition } from '../utils/noteFilters.js';
 import DentalEquipmentExpense from '../models/DentalEquipmentExpense.js';
 import DentalConsumerProductExpense from '../models/DentalConsumerProductExpense.js';
 import DentalLabExpense from '../models/DentalLabExpense.js';
@@ -23,6 +25,7 @@ import DentalLabCase from '../models/DentalLabCase.js';
 import MedicineBatch from '../models/MedicineBatch.js';
 import { generatePatientId } from '../utils/idGenerator.js';
 import { sanitizePatientNames, formatPatientFullName } from '../utils/nameUtils.js';
+import { formatDateDDMMYYYY, getIstDateYMD } from '../utils/dateUtils.js';
 import { calculateInvoiceTotals } from '../utils/billingCalculations.js';
 import { sendWhatsAppTemplate } from './whatsappService.js';
 import { sanitizePhone } from '../utils/phoneUtils.js';
@@ -864,17 +867,13 @@ export const oviaanToolDeclarations = [
 
 // --- Helpers ---
 
-export const getTodayISTDate = () => {
-  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
-  return ist.toISOString().split('T')[0];
-};
+export const getTodayISTDate = () => getIstDateYMD();
 
 const toISTDateYMD = (dateVal) => {
   if (!dateVal) return '';
   const d = new Date(dateVal);
   if (isNaN(d.getTime())) return '';
-  const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
-  return ist.toISOString().split('T')[0];
+  return getIstDateYMD(d);
 };
 
 const ymdToNoonISTDate = (ymd) => {
@@ -953,9 +952,9 @@ const resolvePeriodRange = ({ period, date, startDate, endDate, month, defaultPe
   }
 
   if (p === 'this_week' || p === 'week') {
-    const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
-    const dow = (istNow.getUTCDay() + 6) % 7; // Monday = 0
-    const monday = new Date(istNow.getTime() - dow * 86400000);
+    const anchor = new Date(`${todayYMD}T12:00:00Z`);
+    const dow = (anchor.getUTCDay() + 6) % 7; // Monday = 0
+    const monday = new Date(anchor.getTime() - dow * 86400000);
     const sunday = new Date(monday.getTime() + 6 * 86400000);
     const startYMD = monday.toISOString().split('T')[0];
     const endYMD = sunday.toISOString().split('T')[0];
@@ -1079,12 +1078,10 @@ const normalizeDateYMD = (input) => {
   const lower = raw.toLowerCase();
   if (lower === 'today' || lower === 'aaj') return todayStr;
   if (lower === 'yesterday' || lower === 'beeta kal') {
-    const yest = new Date(Date.now() + 5.5 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000);
-    return yest.toISOString().split('T')[0];
+    return getIstDateYMD(new Date(Date.now() - 24 * 60 * 60 * 1000));
   }
   if (lower === 'tomorrow' || lower === 'kal') {
-    const tmr = new Date(Date.now() + 5.5 * 60 * 60 * 1000 + 24 * 60 * 60 * 1000);
-    return tmr.toISOString().split('T')[0];
+    return getIstDateYMD(new Date(Date.now() + 24 * 60 * 60 * 1000));
   }
   const parsed = new Date(raw);
   if (!isNaN(parsed.getTime())) {
@@ -1274,8 +1271,8 @@ const generateTimeSlots = (workingHours, intervalMinutes = 15) => {
 
   hoursArray.forEach((hours) => {
     if (!hours || !hours.start || !hours.end) return;
-    const start = new Date(`1970-01-01T${hours.start}:00`);
-    const end = new Date(`1970-01-01T${hours.end}:00`);
+    const start = new Date(`1970-01-01T${hours.start}:00Z`);
+    const end = new Date(`1970-01-01T${hours.end}:00Z`);
     const current = new Date(start);
 
     while (current < end) {
@@ -1284,14 +1281,14 @@ const generateTimeSlots = (workingHours, intervalMinutes = 15) => {
       if (slotEnd > end) break;
 
       const format12 = (d) => {
-        const h = d.getHours();
-        const m = d.getMinutes();
+        const h = d.getUTCHours();
+        const m = d.getUTCMinutes();
         const ampm = h >= 12 ? 'PM' : 'AM';
         const h12 = h % 12 || 12;
         return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
       };
       slots.push(`${format12(slotStart)} - ${format12(slotEnd)}`);
-      current.setMinutes(current.getMinutes() + intervalMinutes);
+      current.setUTCMinutes(current.getUTCMinutes() + intervalMinutes);
     }
   });
 
@@ -1512,6 +1509,37 @@ const formatBillSummary = (b) => ({
  */
 export const executeOviaanTool = async ({ name, args = {}, context }) => {
   const { organizationId, user, sessionState, emitToClient, io, aiCapabilityTier } = context;
+
+  // Enforce Role-Based Access Control on clinical & financial AI actions
+  const callerRole = String(user?.role || '').toLowerCase();
+  const CLINICAL_WRITE_TOOLS = new Set([
+    'prepare_prescription',
+    'confirm_prescription',
+    'prepare_clinical_note',
+    'confirm_clinical_note',
+  ]);
+  const STAFF_WRITE_TOOLS = new Set([
+    'prepare_patient_registration',
+    'confirm_patient_registration',
+    'prepare_bill',
+    'confirm_create_bill',
+    'prepare_update_bill',
+    'confirm_update_bill',
+    'prepare_expense',
+    'confirm_create_expense',
+  ]);
+  if (CLINICAL_WRITE_TOOLS.has(name) && !['doctor', 'orgadmin', 'admin', 'superadmin'].includes(callerRole)) {
+    return {
+      accessDenied: true,
+      message: 'Only authorized doctors or clinic administrators may author clinical notes or prescriptions.',
+    };
+  }
+  if (STAFF_WRITE_TOOLS.has(name) && !['doctor', 'receptionist', 'orgadmin', 'admin', 'superadmin'].includes(callerRole)) {
+    return {
+      accessDenied: true,
+      message: 'Insufficient role permissions to modify patient, billing, or expense records.',
+    };
+  }
 
   // Enforce Option B AI Plan Tier Gating
   if (aiCapabilityTier) {
@@ -1807,10 +1835,19 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
       }
 
       const limit = Math.min(Number(args.limit) || 10, 25);
-      const notes = await PatientClinicalNote.find(query)
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .lean();
+      const [clinicalNotes, patientNotes] = await Promise.all([
+        PatientClinicalNote.find(appendAndCondition(query, CLINICAL_ONLY_FILTER))
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .lean(),
+        PatientNote.find(query)
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .lean(),
+      ]);
+      const notes = [...clinicalNotes, ...patientNotes]
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        .slice(0, limit);
 
       return {
         patient: patient
@@ -2071,7 +2108,7 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
       });
 
       if (d.notes && d.notes.trim()) {
-        await PatientClinicalNote.create({
+        await PatientNote.create({
           organizationId,
           patientId: patientDoc._id,
           doctorId: mongoose.Types.ObjectId.isValid(resolvedDocId) ? resolvedDocId : undefined,
@@ -2081,13 +2118,15 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
           doctorName: resolvedDocName,
           appointmentDate: d.appointmentDate,
           appointmentTime: d.appointmentTime,
+          noteCategory: 'patient',
+          noteSource: 'registration_voice',
           title: d.noteTitle || 'Appointment Note',
           note: d.notes.trim(),
           noteType: d.noteType || 'appointment',
           priority: d.notePriority || 'medium',
-          visibility: 'clinical',
+          visibility: 'both',
           createdBy: user?._id,
-          createdByRole: user?.role || 'doctor',
+          createdByRole: user?.role || 'receptionist',
         });
       }
 
@@ -2177,10 +2216,7 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
           const confirmationTemplate =
             process.env.WHATSAPP_APPOINTMENT_CONFIRMATION_TEMPLATE || 'appointment_confirmation';
           const templateLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
-          const formattedDate =
-            new Date(d.appointmentDate).toLocaleDateString('en-US') === 'Invalid Date'
-              ? d.appointmentDate
-              : new Date(d.appointmentDate).toLocaleDateString('en-US');
+          const formattedDate = formatDateDDMMYYYY(d.appointmentDate, 'Not Specified');
 
           await sendWhatsAppTemplate(
             sanitizedMobile,
@@ -2231,10 +2267,7 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
               process.env.WHATSAPP_DOCTOR_APPOINTMENT_TEMPLATE || 'doctor_appointment_notification';
             const templateLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
             const cleanDocName = (resolvedDocName || 'Doctor').replace(/^Dr\.?\s*/i, '');
-            const formattedDate =
-              new Date(d.appointmentDate).toLocaleDateString('en-US') === 'Invalid Date'
-                ? d.appointmentDate
-                : new Date(d.appointmentDate).toLocaleDateString('en-US');
+            const formattedDate = formatDateDDMMYYYY(d.appointmentDate, 'Not Specified');
 
             await sendWhatsAppTemplate(
               sanitizePhone(docPhone),
@@ -2360,6 +2393,8 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
         doctorId: mongoose.Types.ObjectId.isValid(d.doctorId) ? d.doctorId : undefined,
         doctorName: d.doctorName,
         appointmentDate: d.noteDate || getTodayISTDate(),
+        noteCategory: 'clinical',
+        noteSource: 'clinical_voice',
         noteType: d.noteType || 'general',
         title: d.title || 'Clinical Note',
         note: d.note,
@@ -2404,15 +2439,42 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
       }
 
       const p = resolved.patient;
+      const fullPatient = await Patient.findById(p._id).select('allergies currentMedications pastMedicalHistory').lean();
+      const rawMeds = Array.isArray(args.medications) ? args.medications : [];
+
+      // Clinical safety: never fabricate dosage, frequency, or duration when omitted
+      const missingDosages = rawMeds
+        .filter((m) => !String(m?.name || '').trim() || !String(m?.dose || '').trim() || !String(m?.frequency || '').trim() || !String(m?.duration || '').trim())
+        .map((m) => m?.name || 'Unnamed medicine');
+      if (rawMeds.length > 0 && missingDosages.length > 0) {
+        return {
+          needsClarification: true,
+          patientAllergies: fullPatient?.allergies || 'None logged',
+          currentMedications: fullPatient?.currentMedications || 'None logged',
+          missingDosageFor: missingDosages,
+          message: `Exact dose, frequency, and duration are required for: ${missingDosages.join(', ')}. Ask the doctor before preparing the prescription draft.`,
+        };
+      }
+
+      // Clinical safety: screen prescribed medications against logged patient allergies
+      const allergyStr = String(fullPatient?.allergies || '').trim();
+      const allergyTokens = allergyStr.toLowerCase().split(/[,;\n/]+/).map((s) => s.trim()).filter((s) => s.length >= 3);
+      const matchedAllergies = rawMeds
+        .map((m) => String(m?.name || '').trim())
+        .filter((medName) => {
+          const lowerMed = medName.toLowerCase();
+          return allergyTokens.some((tok) => lowerMed.includes(tok) || tok.includes(lowerMed));
+        });
+
       const doc = await pickDoctorForSession(organizationId, user);
-      const medications = (args.medications || []).map((m) => ({
-        name: m.name,
-        dose: m.dose || '1 Tab',
-        frequency: m.frequency || 'Twice Daily (BD)',
-        when: m.when || 'After Food',
-        duration: m.duration || '5',
-        durationUnit: m.durationUnit || 'Days',
-        notes: m.notes || '',
+      const medications = rawMeds.map((m) => ({
+        name: String(m.name).trim(),
+        dose: String(m.dose).trim(),
+        frequency: String(m.frequency).trim(),
+        when: String(m.when || 'As Directed').trim(),
+        duration: String(m.duration).trim(),
+        durationUnit: String(m.durationUnit || 'Days').trim(),
+        notes: String(m.notes || '').trim(),
       }));
 
       const draftData = {
@@ -2421,6 +2483,9 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
         patientName: p.fullName || `${p.firstName || ''} ${p.lastName || ''}`.trim(),
         doctorId: mongoose.Types.ObjectId.isValid(doc?._id) ? doc._id.toString() : undefined,
         doctorName: doc?.name || user?.name || 'Doctor',
+        patientAllergies: allergyStr || 'None logged',
+        currentMedications: fullPatient?.currentMedications || 'None logged',
+        allergyConflicts: matchedAllergies,
         complaints: (args.complaints || []).map((c) => ({ name: c.name, duration: c.duration || '' })),
         diagnosis: (args.diagnosis || []).map((d) => ({ name: d.name })),
         medications,
@@ -2439,8 +2504,11 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
       return {
         status: 'PENDING_CONFIRMATION',
         draft: draftData,
+        allergyWarning: matchedAllergies.length > 0
+          ? `ALERT: Patient has logged allergies ("${allergyStr}") potentially matching: ${matchedAllergies.join(', ')}. Verify carefully with the doctor!`
+          : (allergyStr ? `Note: Patient logged allergies: ${allergyStr}` : null),
         instruction:
-          'Summarize the diagnosis, medicines with dosage/duration, and advice to the doctor, and ask for confirmation before saving.',
+          'Summarize any logged patient allergies/current medications first, then read back the diagnosis, medicines with exact dosage/duration, and advice, and ask for confirmation before saving.',
       };
     }
 
@@ -2469,7 +2537,7 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
         doctorId: d.doctorId && mongoose.Types.ObjectId.isValid(d.doctorId) ? d.doctorId : undefined,
         doctorName: d.doctorName,
         type: 'Prescription',
-        title: `Digital Prescription - ${new Date().toLocaleDateString()}`,
+        title: `Digital Prescription - ${formatDateDDMMYYYY(new Date())}`,
         description: JSON.stringify(detailedData),
         status: 'Completed',
         date: new Date(),
@@ -3695,7 +3763,9 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
           .sort({ date: -1, createdAt: -1 })
           .limit(5)
           .lean(),
-        PatientClinicalNote.find({ organizationId: orgFilter, patientId: patient._id, isDeleted: false })
+        PatientClinicalNote.find(
+          appendAndCondition({ organizationId: orgFilter, patientId: patient._id, isDeleted: false }, CLINICAL_ONLY_FILTER)
+        )
           .sort({ createdAt: -1 })
           .limit(8)
           .lean(),

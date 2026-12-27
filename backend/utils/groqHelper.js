@@ -13,9 +13,9 @@ dotenv.config();
 export const getGroqClient = () => {
   const key = process.env.GROQ_API_KEY;
   if (!key) {
-    console.warn('[Groq Helper] Warning: GROQ_API_KEY is not defined in environment variables');
+    throw new Error('GROQ_API_KEY is not configured in environment variables');
   }
-  return new Groq({ apiKey: key || 'gsk_dummy' });
+  return new Groq({ apiKey: key });
 };
 
 const DEFAULT_FALLBACK_MODELS = [
@@ -26,13 +26,19 @@ const DEFAULT_FALLBACK_MODELS = [
   'llama-3.1-8b-instant'
 ];
 
+const isRetryableGroqError = (err) => {
+  const status = Number(err?.status || err?.statusCode || 0);
+  if (!status) return true; // Network/timeout error
+  return status === 400 || status === 404 || status === 429 || status >= 500;
+};
+
 /**
  * Executes a Groq chat completion with automatic model fallback
- * to ensure AI functionality never fails due to model deprecation or tier restrictions.
+ * to ensure AI functionality never fails due to model deprecation, rate limits, or transient upstream errors.
  */
 export const createGroqChatCompletion = async (params) => {
   const groq = getGroqClient();
-  const preferredModel = process.env.GROQ_MODEL || params.model || 'openai/gpt-oss-120b';
+  const preferredModel = params.model || process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
   
   // Deduplicate model list
   const models = Array.from(new Set([preferredModel, ...DEFAULT_FALLBACK_MODELS])).filter(Boolean);
@@ -45,10 +51,9 @@ export const createGroqChatCompletion = async (params) => {
         model
       });
     } catch (err) {
-      console.warn(`[Groq Helper] Model '${model}' failed: ${err.message}`);
+      console.warn(`[Groq Helper] Model '${model}' failed (${err.status || 'network'}): ${err.message}`);
       lastError = err;
-      // If it's a 404 (model not found) or 400 invalid request error for model, fallback to next
-      if (err.status && err.status !== 404 && err.status !== 400) {
+      if (!isRetryableGroqError(err)) {
         throw err;
       }
     }

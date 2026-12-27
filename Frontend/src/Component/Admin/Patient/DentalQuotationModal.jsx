@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { 
   X, 
   Plus, 
+  Minus,
   Trash2, 
   Printer, 
   Download, 
@@ -22,21 +23,28 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { dentistApi, centralDoctorApi, organizationApi } from '../../../services/api';
 import { useAuth } from '../../../context/AuthContext';
 import { format } from 'date-fns';
-import { getToothDisplayName } from './dentalUtils';
+import {
+  getToothDisplayName,
+  STANDARD_DENTAL_PROCEDURES,
+  mergeServiceSuggestions,
+  sanitizeNumericInput,
+  getDeterministicServiceColor,
+} from './dentalUtils';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 
 const DENTAL_PROCEDURE_PRESETS = [
-  { name: 'Root Canal Treatment (RCT)', defaultCost: 3500 },
-  { name: 'Composite / Tooth-Colored Restoration', defaultCost: 1200 },
-  { name: 'Full Ceramic / Zirconia Crown', defaultCost: 6500 },
-  { name: 'PFM Crown (Metal Ceramic)', defaultCost: 3500 },
-  { name: 'Tooth Extraction (Routine)', defaultCost: 1000 },
-  { name: 'Surgical Extraction / Impaction', defaultCost: 4000 },
-  { name: 'Full Mouth Scaling & Polishing', defaultCost: 1500 },
-  { name: 'Dental Implant with Abutment & Crown', defaultCost: 28000 },
-  { name: 'Orthodontic Braces / Clear Aligners', defaultCost: 35000 },
-  { name: 'Teeth Bleaching / Whitening', defaultCost: 5000 },
-  { name: 'Fixed Partial Denture (Bridge)', defaultCost: 10000 },
-  { name: 'Complete Denture (Per Arch)', defaultCost: 15000 },
+  { name: 'Root Canal Treatment (RCT)', defaultCost: 3500, color: '#7547E5' },
+  { name: 'Composite / Tooth-Colored Restoration', defaultCost: 1200, color: '#EC5628' },
+  { name: 'Full Ceramic / Zirconia Crown', defaultCost: 6500, color: '#0676E8' },
+  { name: 'PFM Crown (Metal Ceramic)', defaultCost: 3500, color: '#AA2BB7' },
+  { name: 'Tooth Extraction (Routine)', defaultCost: 1000, color: '#ED534E' },
+  { name: 'Surgical Extraction / Impaction', defaultCost: 4000, color: '#B32F0D' },
+  { name: 'Full Mouth Scaling & Polishing', defaultCost: 1500, color: '#118B9C' },
+  { name: 'Dental Implant with Abutment & Crown', defaultCost: 28000, color: '#5B12CA' },
+  { name: 'Orthodontic Braces / Clear Aligners', defaultCost: 35000, color: '#E87609' },
+  { name: 'Teeth Bleaching / Whitening', defaultCost: 5000, color: '#2F9CE8' },
+  { name: 'Fixed Partial Denture (Bridge)', defaultCost: 10000, color: '#D64589' },
+  { name: 'Complete Denture (Per Arch)', defaultCost: 15000, color: '#078E7B' },
 ];
 
 const formatClinicAddress = (addr) => {
@@ -138,30 +146,42 @@ const QuotationDocument = ({
       <table className="w-full text-left border-collapse border-y border-slate-300 mb-4 text-xs">
         <thead>
           <tr className="bg-slate-100 text-slate-800 font-black uppercase text-[10px]">
-            <th className="py-2.5 px-3 w-12 text-center">#</th>
+            <th className="py-2.5 px-3 w-10 text-center">#</th>
             <th className="py-2.5 px-3">Proposed Treatment & Details</th>
-            <th className="py-2.5 px-3 text-right">Estimated Cost (INR)</th>
+            <th className="py-2.5 px-2 text-center w-16">Units</th>
+            <th className="py-2.5 px-3 text-right w-28">Unit Price</th>
+            <th className="py-2.5 px-3 text-right w-32">Total (INR)</th>
           </tr>
         </thead>
         <tbody>
           {items.length === 0 ? (
             <tr>
-              <td colSpan="3" className="py-6 text-center text-slate-400 italic">No procedures added yet.</td>
+              <td colSpan="5" className="py-6 text-center text-slate-400 italic">No procedures added yet.</td>
             </tr>
           ) : (
-            items.map((item, idx) => (
-              <tr key={idx} className="border-b border-dotted border-slate-200">
-                <td className="py-2.5 px-3 text-center font-bold text-slate-500">{idx + 1}.</td>
-                <td className="py-2.5 px-3">
-                  <p className="font-bold text-slate-900 text-xs">{item.procedure}</p>
-                  <p className="text-[11px] text-slate-600 font-semibold">Teeth Reference: {item.toothDisplay}</p>
-                  {item.notes && <p className="text-[10px] text-slate-500 italic">{item.notes}</p>}
-                </td>
-                <td className="py-2.5 px-3 text-right font-black text-slate-900">
-                  ₹{Number(item.totalCost).toLocaleString('en-IN')}
-                </td>
-              </tr>
-            ))
+            items.map((item, idx) => {
+              const qty = Math.max(1, Number(item.quantity) || 1);
+              const unitPrice = item.unitCost !== undefined && item.unitCost !== null
+                ? Number(item.unitCost)
+                : Math.round(((Number(item.totalCost) || 0) / qty) * 100) / 100;
+              return (
+                <tr key={idx} className="border-b border-dotted border-slate-200">
+                  <td className="py-2.5 px-3 text-center font-bold text-slate-500">{idx + 1}.</td>
+                  <td className="py-2.5 px-3">
+                    <p className="font-bold text-slate-900 text-xs">{item.procedure}</p>
+                    <p className="text-[11px] text-slate-600 font-semibold">Teeth Reference: {item.toothDisplay}</p>
+                    {item.notes && <p className="text-[10px] text-slate-500 italic">{item.notes}</p>}
+                  </td>
+                  <td className="py-2.5 px-2 text-center font-bold text-slate-800">{qty}</td>
+                  <td className="py-2.5 px-3 text-right font-semibold text-slate-700">
+                    ₹{Number(unitPrice).toLocaleString('en-IN')}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-black text-slate-900">
+                    ₹{Number(item.totalCost).toLocaleString('en-IN')}
+                  </td>
+                </tr>
+              );
+            })
           )}
         </tbody>
       </table>
@@ -232,9 +252,13 @@ const DentalQuotationModal = ({
   // Form states
   const [selectedTeeth, setSelectedTeeth] = useState(initialSelectedTeeth || []);
   const [procedureName, setProcedureName] = useState('');
+  const [unitCount, setUnitCount] = useState(() => String(initialSelectedTeeth?.length > 0 ? initialSelectedTeeth.length : 1));
+  const [unitCost, setUnitCost] = useState('');
   const [packageCost, setPackageCost] = useState('');
+  const [isPriceManuallyEdited, setIsPriceManuallyEdited] = useState(false);
   const [procedureNotes, setProcedureNotes] = useState('');
   const [items, setItems] = useState([]);
+  const [customProcedures, setCustomProcedures] = useState([]);
   const [discount, setDiscount] = useState(0);
   const [taxAmount, setTaxAmount] = useState(0);
   const [validityDays, setValidityDays] = useState(30);
@@ -242,6 +266,33 @@ const DentalQuotationModal = ({
     'This quotation is an estimate of costs for the proposed dental treatments and is valid for 30 days. Final treatment plan may adjust following diagnostic radiographs and clinical examination.'
   );
   const [doctorName, setDoctorName] = useState('');
+
+  const round2 = (num) => Math.round((Number(num) || 0) * 100) / 100;
+
+  // Merge standard presets with cross-org catalog + current org overrides
+  const basePresets = React.useMemo(
+    () => mergeServiceSuggestions(DENTAL_PROCEDURE_PRESETS, STANDARD_DENTAL_PROCEDURES),
+    []
+  );
+  const mergedServices = React.useMemo(
+    () => mergeServiceSuggestions(basePresets, customProcedures),
+    [basePresets, customProcedures]
+  );
+
+  const fetchCustomProcedures = async () => {
+    try {
+      const res = await dentistApi.getCustomProcedures();
+      setCustomProcedures(Array.isArray(res) ? res : []);
+    } catch (err) {
+      console.warn('Failed to fetch custom procedures in quotation modal:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchCustomProcedures();
+    window.addEventListener('clinicServicesUpdated', fetchCustomProcedures);
+    return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
+  }, []);
 
   // 1. Fetch organization doctors and clinic profile dynamically
   useEffect(() => {
@@ -325,7 +376,18 @@ const DentalQuotationModal = ({
   // 2. Populate existing quotation fields if editing
   useEffect(() => {
     if (existingQuotation) {
-      setItems(existingQuotation.items || []);
+      const normalizedItems = (existingQuotation.items || []).map((it) => {
+        const qty = Math.max(1, Number(it.quantity) || (Array.isArray(it.teeth) && it.teeth.length > 0 ? it.teeth.length : 1));
+        const total = Number(it.totalCost) || 0;
+        const unit = it.unitCost !== undefined && it.unitCost !== null ? Number(it.unitCost) : round2(total / qty);
+        return {
+          ...it,
+          quantity: qty,
+          unitCost: unit,
+          totalCost: total || round2(unit * qty),
+        };
+      });
+      setItems(normalizedItems);
       setDiscount(existingQuotation.discount || 0);
       setTaxAmount(existingQuotation.taxAmount || 0);
       setNotes(existingQuotation.notes || '');
@@ -357,16 +419,91 @@ const DentalQuotationModal = ({
   const subtotal = items.reduce((sum, item) => sum + (Number(item.totalCost) || 0), 0);
   const totalAmount = Math.max(0, subtotal - (Number(discount) || 0) + (Number(taxAmount) || 0));
 
+  const getActiveUnitCount = (val = unitCount) => {
+    const parsed = parseInt(val, 10);
+    return !isNaN(parsed) && parsed >= 1 ? parsed : 1;
+  };
+
+  const handleProcedureNameChange = (val) => {
+    setProcedureName(val);
+    if (!val.trim()) {
+      setIsPriceManuallyEdited(false);
+      return;
+    }
+    const match = mergedServices.find((p) => p.name.toLowerCase() === val.trim().toLowerCase());
+    if (match && !isPriceManuallyEdited) {
+      const qty = getActiveUnitCount();
+      setUnitCost(String(match.defaultCost));
+      setPackageCost(String(round2(match.defaultCost * qty)));
+    }
+  };
+
+  const handleUnitCountChange = (rawVal) => {
+    if (rawVal === '') {
+      setUnitCount('');
+      return;
+    }
+    const cleaned = sanitizeNumericInput(rawVal);
+    const parsed = parseInt(cleaned, 10);
+    const qty = !isNaN(parsed) && parsed >= 1 ? parsed : 1;
+    setUnitCount(String(qty));
+
+    if (unitCost !== '' && !isNaN(Number(unitCost))) {
+      setPackageCost(String(round2(Number(unitCost) * qty)));
+    } else if (packageCost !== '' && !isNaN(Number(packageCost))) {
+      setUnitCost(String(round2(Number(packageCost) / qty)));
+    }
+  };
+
+  const handleStepUnitCount = (delta) => {
+    const nextQty = Math.max(1, getActiveUnitCount() + delta);
+    handleUnitCountChange(String(nextQty));
+  };
+
+  const handleUnitCostChange = (rawVal) => {
+    const cleaned = sanitizeNumericInput(rawVal);
+    setUnitCost(cleaned);
+    setIsPriceManuallyEdited(true);
+    if (cleaned === '') {
+      setPackageCost('');
+      return;
+    }
+    const qty = getActiveUnitCount();
+    setPackageCost(String(round2((parseFloat(cleaned) || 0) * qty)));
+  };
+
+  const handlePackageCostChange = (rawVal) => {
+    const cleaned = sanitizeNumericInput(rawVal);
+    setPackageCost(cleaned);
+    setIsPriceManuallyEdited(true);
+    if (cleaned === '') {
+      setUnitCost('');
+      return;
+    }
+    const qty = getActiveUnitCount();
+    setUnitCost(String(round2((parseFloat(cleaned) || 0) / qty)));
+  };
+
   const handleAddProcedure = () => {
     if (!procedureName.trim()) {
-      toast.error('Please enter or select a procedure name');
+      toast.error('Please enter or select a procedure / service name');
       return;
     }
-    const cost = Number(packageCost);
-    if (!cost || isNaN(cost) || cost <= 0) {
-      toast.error('Please enter a valid estimated cost');
+    const qty = getActiveUnitCount();
+    const parsedUnit = unitCost !== '' && !isNaN(Number(unitCost)) ? Number(unitCost) : null;
+    const parsedTotal = packageCost !== '' && !isNaN(Number(packageCost)) ? Number(packageCost) : null;
+    const finalTotal = parsedTotal !== null && parsedTotal > 0
+      ? parsedTotal
+      : (parsedUnit !== null && parsedUnit > 0 ? round2(parsedUnit * qty) : 0);
+
+    if (!finalTotal || isNaN(finalTotal) || finalTotal <= 0) {
+      toast.error('Please enter a valid unit price or total estimated cost');
       return;
     }
+
+    const finalUnitCost = parsedUnit !== null && parsedUnit >= 0
+      ? parsedUnit
+      : round2(finalTotal / qty);
 
     const teethArr = [...selectedTeeth];
     const toothDisplay = teethArr.length > 0 
@@ -377,16 +514,37 @@ const DentalQuotationModal = ({
       procedure: procedureName.trim(),
       teeth: teethArr,
       toothDisplay,
-      totalCost: cost,
-      unitCost: teethArr.length > 0 ? Math.round((cost / teethArr.length) * 100) / 100 : cost,
-      quantity: teethArr.length > 0 ? teethArr.length : 1,
+      unitCost: finalUnitCost,
+      quantity: qty,
+      totalCost: finalTotal,
       notes: procedureNotes.trim(),
     };
 
     setItems(prev => [...prev, newItem]);
     setProcedureName('');
+    setUnitCount(String(selectedTeeth.length > 0 ? selectedTeeth.length : 1));
+    setUnitCost('');
     setPackageCost('');
+    setIsPriceManuallyEdited(false);
     setProcedureNotes('');
+  };
+
+  const handleQueueItemUnitChange = (index, nextQtyRaw) => {
+    const qty = Math.max(1, parseInt(nextQtyRaw, 10) || 1);
+    setItems((prev) =>
+      prev.map((item, idx) => {
+        if (idx !== index) return item;
+        const unit = item.unitCost !== undefined && item.unitCost !== null
+          ? Number(item.unitCost)
+          : round2((Number(item.totalCost) || 0) / Math.max(1, Number(item.quantity) || 1));
+        return {
+          ...item,
+          quantity: qty,
+          unitCost: unit,
+          totalCost: round2(unit * qty),
+        };
+      })
+    );
   };
 
   const handleRemoveItem = (index) => {
@@ -394,23 +552,30 @@ const DentalQuotationModal = ({
   };
 
   const handlePresetClick = (preset) => {
+    const qty = getActiveUnitCount();
     setProcedureName(preset.name);
-    const count = selectedTeeth.length > 0 ? selectedTeeth.length : 1;
-    setPackageCost((preset.defaultCost * count).toString());
+    setUnitCost(String(preset.defaultCost));
+    setPackageCost(String(round2(preset.defaultCost * qty)));
+    setIsPriceManuallyEdited(false);
   };
 
   const handleSaveQuotation = async () => {
     let listToSave = [...items];
     if (listToSave.length === 0) {
-      if (procedureName.trim() && Number(packageCost) > 0) {
+      if (procedureName.trim() && (Number(packageCost) > 0 || Number(unitCost) > 0)) {
+        const qty = getActiveUnitCount();
+        const finalUnit = unitCost !== '' && !isNaN(Number(unitCost))
+          ? Number(unitCost)
+          : round2(Number(packageCost) / qty);
+        const finalTotal = Number(packageCost) > 0 ? Number(packageCost) : round2(finalUnit * qty);
         const teethArr = [...selectedTeeth];
         listToSave.push({
           procedure: procedureName.trim(),
           teeth: teethArr,
           toothDisplay: teethArr.length > 0 ? teethArr.map(id => getToothDisplayName(id, numberingSystem)).join(', ') : 'General',
-          totalCost: Number(packageCost),
-          unitCost: teethArr.length > 0 ? Math.round((Number(packageCost) / teethArr.length) * 100) / 100 : Number(packageCost),
-          quantity: teethArr.length > 0 ? teethArr.length : 1,
+          unitCost: finalUnit,
+          quantity: qty,
+          totalCost: finalTotal,
           notes: procedureNotes.trim(),
         });
       } else {
@@ -449,6 +614,7 @@ const DentalQuotationModal = ({
         toast.success('Treatment Quotation created successfully!');
       }
 
+      fetchCustomProcedures();
       if (onSuccess) onSuccess(res?.quotation || res);
       onClose();
     } catch (err) {
@@ -679,21 +845,79 @@ const DentalQuotationModal = ({
 
                     <div className="flex flex-col gap-1">
                       <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest">
-                        Procedure Name
+                        Procedure / Service Name
                       </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Root Canal Treatment (RCT), Full Ceramic Crown..."
+                      <ServiceSuggestionInput
                         value={procedureName}
-                        onChange={(e) => setProcedureName(e.target.value)}
-                        className="border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                        services={mergedServices}
+                        minDropdownWidth={560}
+                        placeholder="Type or select procedure/service (new ones save automatically)..."
+                        dropdownHeader="Dental & Clinic Services"
+                        onChange={(val) => handleProcedureNameChange(val)}
+                        onSelectService={(srv) => handlePresetClick(srv)}
+                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-black text-slate-900 bg-white outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {/* Unit / Qty with +/- steppers */}
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest">
+                          Unit / Qty
+                        </label>
+                        <div className="flex items-center border border-slate-300 bg-white rounded-xl overflow-hidden focus-within:ring-2 focus-within:ring-amber-500">
+                          <button
+                            type="button"
+                            onClick={() => handleStepUnitCount(-1)}
+                            className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                            title="Decrease unit"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={unitCount}
+                            onChange={(e) => handleUnitCountChange(e.target.value)}
+                            onBlur={() => {
+                              if (!unitCount || parseInt(unitCount, 10) < 1) {
+                                handleUnitCountChange('1');
+                              }
+                            }}
+                            className="w-full text-center px-1 py-2 text-sm font-black text-slate-900 outline-none bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleStepUnitCount(1)}
+                            className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                            title="Increase unit"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Unit Price */}
                       <div className="flex flex-col gap-1">
                         <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest flex justify-between">
-                          <span>Total Estimated Cost</span>
+                          <span>Unit Price</span>
+                          <span className="text-amber-600 font-bold">₹</span>
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="e.g. 3000"
+                          value={unitCost}
+                          onChange={(e) => handleUnitCostChange(e.target.value)}
+                          className="border border-slate-300 bg-white rounded-xl px-3 py-2 text-sm font-black text-slate-900 outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
+
+                      {/* Total Estimated Cost */}
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest flex justify-between">
+                          <span>Total Cost</span>
                           <span className="text-amber-600 font-bold">₹</span>
                         </label>
                         <input
@@ -701,23 +925,23 @@ const DentalQuotationModal = ({
                           min="0"
                           placeholder="e.g. 9000"
                           value={packageCost}
-                          onChange={(e) => setPackageCost(e.target.value)}
+                          onChange={(e) => handlePackageCostChange(e.target.value)}
                           className="border border-amber-300 bg-white rounded-xl px-3 py-2 text-sm font-black text-amber-950 outline-none focus:ring-2 focus:ring-amber-500"
                         />
                       </div>
+                    </div>
 
-                      <div className="flex flex-col gap-1">
-                        <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest">
-                          Item Remark / Shade (Optional)
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Includes pre-op X-ray"
-                          value={procedureNotes}
-                          onChange={(e) => setProcedureNotes(e.target.value)}
-                          className="border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 bg-white outline-none focus:ring-2 focus:ring-amber-500"
-                        />
-                      </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-black text-slate-700 uppercase tracking-widest">
+                        Item Remark / Shade (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Includes pre-op X-ray"
+                        value={procedureNotes}
+                        onChange={(e) => setProcedureNotes(e.target.value)}
+                        className="border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 bg-white outline-none focus:ring-2 focus:ring-amber-500"
+                      />
                     </div>
 
                     <button
@@ -732,17 +956,21 @@ const DentalQuotationModal = ({
                   {/* Quick Presets */}
                   <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-2xl space-y-2">
                     <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
-                      Quick Dental Presets (Click to Auto-fill):
+                      Quick Dental & Clinic Services (Click to Auto-fill):
                     </span>
                     <div className="flex flex-wrap gap-1.5 max-h-[130px] overflow-y-auto pr-1">
-                      {DENTAL_PROCEDURE_PRESETS.map((proc, idx) => (
+                      {mergedServices.map((proc, idx) => (
                         <button
                           key={idx}
                           type="button"
                           onClick={() => handlePresetClick(proc)}
-                          className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-slate-800 hover:text-amber-950 border border-slate-200 hover:border-amber-400 text-[10px] font-black rounded-lg transition-colors cursor-pointer select-none"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-amber-100 text-slate-800 hover:text-amber-950 border border-slate-200 hover:border-amber-400 text-[10px] font-black rounded-lg transition-colors cursor-pointer select-none"
                         >
-                          + {proc.name.replace(/ Treatment| Placement| Surgery/g, '')} (₹{proc.defaultCost})
+                          <span
+                            className="w-2.5 h-2.5 rounded-[3px] shrink-0 border border-black/15"
+                            style={{ backgroundColor: proc.color || getDeterministicServiceColor(proc.name) }}
+                          />
+                          <span>+ {proc.name.replace(/ Treatment| Placement| Surgery/g, '')} (₹{proc.defaultCost})</span>
                         </button>
                       ))}
                     </div>
@@ -852,31 +1080,73 @@ const DentalQuotationModal = ({
                           No treatments added to quotation yet. Use the form on left to add.
                         </div>
                       ) : (
-                        items.map((item, idx) => (
-                          <div key={idx} className="bg-white border border-slate-200 p-3 rounded-xl shadow-sm flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <p className="font-black text-xs text-slate-900 truncate">{item.procedure}</p>
-                              <p className="text-[11px] font-bold text-indigo-700">
-                                {item.toothDisplay}
-                              </p>
-                              {item.notes && (
-                                <p className="text-[10px] text-slate-500 italic truncate">{item.notes}</p>
-                              )}
+                        items.map((item, idx) => {
+                          const qty = Math.max(1, Number(item.quantity) || 1);
+                          const unit = item.unitCost !== undefined && item.unitCost !== null
+                            ? Number(item.unitCost)
+                            : round2((Number(item.totalCost) || 0) / qty);
+                          return (
+                            <div key={idx} className="bg-white border border-slate-200 p-3 rounded-xl shadow-sm flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="font-black text-xs text-slate-900 truncate flex items-center gap-1.5">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                                    style={{
+                                      backgroundColor:
+                                        mergedServices.find(
+                                          (s) => s.name.toLowerCase() === String(item.procedure || '').trim().toLowerCase()
+                                        )?.color || getDeterministicServiceColor(item.procedure),
+                                    }}
+                                  />
+                                  <span className="truncate">{item.procedure}</span>
+                                </p>
+                                <p className="text-[11px] font-bold text-indigo-700">
+                                  {item.toothDisplay}
+                                </p>
+                                <div className="flex items-center gap-2 mt-1.5">
+                                  <div className="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQueueItemUnitChange(idx, qty - 1)}
+                                      disabled={qty <= 1}
+                                      className="px-1.5 py-0.5 text-slate-600 hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+                                      title="Decrease unit"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <span className="px-2 text-[11px] font-black text-slate-800">{qty}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQueueItemUnitChange(idx, qty + 1)}
+                                      className="px-1.5 py-0.5 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                                      title="Increase unit"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    × ₹{unit.toLocaleString('en-IN')}
+                                  </span>
+                                </div>
+                                {item.notes && (
+                                  <p className="text-[10px] text-slate-500 italic truncate mt-1">{item.notes}</p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-xs font-black text-slate-900">
+                                  ₹{Number(item.totalCost).toLocaleString('en-IN')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveItem(idx)}
+                                  className="p-1 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-xs font-black text-slate-900">
-                                ₹{item.totalCost}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveItem(idx)}
-                                className="p-1 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   </div>

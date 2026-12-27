@@ -11,9 +11,29 @@ import { sendWhatsAppTemplate, sendWhatsAppMessage } from '../services/whatsappS
 import { sanitizePhone } from '../utils/phoneUtils.js';
 import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
 import { uploadToS3 } from '../utils/uploadToS3.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
+import { issueOtpRecord, verifyAndConsumeOtpRecord } from '../utils/otpHelper.js';
+import { isSafePublicUrl, validateSafeImageOrPdfBuffer } from '../utils/securityHelpers.js';
 
-const COMMUNITY_OTP_STORE = new Map();
 const ANON_RATE_LIMIT = new Map();
+const ANON_RATE_WINDOW_MS = 3600 * 1000;
+const MAX_ANON_RATE_KEYS = 5000;
+
+const pruneAnonRateLimit = (now = Date.now()) => {
+  for (const [k, timestamps] of ANON_RATE_LIMIT.entries()) {
+    const active = timestamps.filter((ts) => now - ts < ANON_RATE_WINDOW_MS);
+    if (active.length === 0) {
+      ANON_RATE_LIMIT.delete(k);
+    } else if (active.length !== timestamps.length) {
+      ANON_RATE_LIMIT.set(k, active);
+    }
+  }
+  while (ANON_RATE_LIMIT.size > MAX_ANON_RATE_KEYS) {
+    const oldestKey = ANON_RATE_LIMIT.keys().next().value;
+    if (!oldestKey) break;
+    ANON_RATE_LIMIT.delete(oldestKey);
+  }
+};
 
 export const COMMUNITY_CATEGORIES = [
   'General Health',
@@ -30,8 +50,6 @@ export const COMMUNITY_CATEGORIES = [
   'Ayurveda',
   'Other'
 ];
-
-const getJwtSecret = () => process.env.JWT_SECRET || 'your-secret-key';
 
 const makeSlug = (title) => {
   const base = String(title || 'health-question')
@@ -239,26 +257,14 @@ export const sendCommunityOtp = async (req, res) => {
       return res.status(400).json({ message: 'Please enter a valid 10-digit WhatsApp mobile number.' });
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    COMMUNITY_OTP_STORE.set(rawPhone, { otp, expiresAt: Date.now() + 5 * 60 * 1000 });
+    if (!process.env.WHATSAPP_TOKEN || !process.env.PHONE_NUMBER_ID) {
+      return res.status(503).json({ message: 'WhatsApp OTP service is not configured.' });
+    }
 
+    const otp = await issueOtpRecord(rawPhone, 'community');
     const sanitizedPhone = sanitizePhone(rawPhone);
     const otpTemplate = process.env.WHATSAPP_OTP_TEMPLATE || 'registration_otp';
     const otpLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG || 'en';
-
-    if (!process.env.WHATSAPP_TOKEN || !process.env.PHONE_NUMBER_ID) {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[Community OTP - Dev Mode] ${rawPhone}: ${otp}`);
-        return res.json({
-          success: true,
-          devMode: true,
-          devOtp: otp,
-          phone: rawPhone,
-          message: 'Dev mode: OTP generated (WhatsApp credentials not configured).'
-        });
-      }
-      return res.status(500).json({ message: 'WhatsApp OTP service is not configured.' });
-    }
 
     try {
       const response = await sendWhatsAppTemplate(sanitizedPhone, otpTemplate, otpLang, [otp], [otp]);
@@ -293,12 +299,10 @@ export const verifyCommunityOtp = async (req, res) => {
       return res.status(400).json({ message: 'Valid phone number and OTP are required.' });
     }
 
-    const stored = COMMUNITY_OTP_STORE.get(rawPhone);
-    if (!stored || stored.otp !== otp || Date.now() > stored.expiresAt) {
-      return res.status(400).json({ message: 'Invalid or expired OTP.' });
+    const verification = await verifyAndConsumeOtpRecord(rawPhone, otp, 'community');
+    if (!verification.valid) {
+      return res.status(400).json({ message: verification.reason || 'Invalid or expired OTP.' });
     }
-
-    COMMUNITY_OTP_STORE.delete(rawPhone);
 
     let communityUser = await CommunityUser.findOne({ phone: rawPhone });
     let isNewProfile = false;
@@ -416,8 +420,20 @@ export const updateCommunityProfile = async (req, res) => {
  */
 export const uploadCommunityImage = async (req, res) => {
   try {
-    if (!req.file) {
+    const cu = await resolveCommunityUserFromReq(req);
+    const anonSession = String(req.headers?.['x-anonymous-session'] || '').trim();
+    const doctorUser = !cu && req.headers?.authorization ? await resolveVerifiedDoctorFromReq(req) : null;
+    if (!cu && !doctorUser && anonSession.length < 8) {
+      return res.status(401).json({ message: 'Valid community session is required to upload images.' });
+    }
+
+    if (!req.file || !req.file.buffer) {
       return res.status(400).json({ message: 'Please select an image file.' });
+    }
+
+    const magicCheck = validateSafeImageOrPdfBuffer(req.file.buffer, req.file.mimetype);
+    if (!magicCheck.valid || magicCheck.detectedMime === 'application/pdf') {
+      return res.status(400).json({ message: 'Only valid JPEG, PNG, WebP, or GIF image files are allowed.' });
     }
 
     const result = await uploadToS3({
@@ -724,10 +740,11 @@ export const createCommunityQuestion = async (req, res) => {
       if (city && !communityUser.city) communityUser.city = String(city).trim();
       await communityUser.save();
     } else {
-      // Rate limit anonymous posting (max 5/hour per session/IP)
+      // Rate limit anonymous posting (max 5/hour per session/IP, with periodic map cleanup)
       const anonKey = String(anonymousSessionId || req.ip || 'guest');
       const now = Date.now();
-      const recent = (ANON_RATE_LIMIT.get(anonKey) || []).filter(ts => now - ts < 3600 * 1000);
+      pruneAnonRateLimit(now);
+      const recent = (ANON_RATE_LIMIT.get(anonKey) || []).filter(ts => now - ts < ANON_RATE_WINDOW_MS);
       if (recent.length >= 5) {
         return res.status(429).json({ message: 'Anonymous post limit reached. Please login with WhatsApp OTP or try again later.' });
       }
@@ -766,6 +783,18 @@ export const createCommunityQuestion = async (req, res) => {
     const safeCategory = COMMUNITY_CATEGORIES.includes(category) ? category : 'General Health';
     const slug = makeSlug(title);
 
+    let cleanAttachmentUrl = '';
+    if (typeof attachmentUrl === 'string' && attachmentUrl.trim()) {
+      const candidate = attachmentUrl.trim();
+      const isTrustedCommunityUpload =
+        candidate.startsWith('s3://organizations/public-community/') ||
+        (isSafePublicUrl(candidate) && (/amazonaws\.com|\.s3\./i.test(candidate) || candidate.includes('/public-community/')));
+      if (!isTrustedCommunityUpload) {
+        return res.status(400).json({ message: 'Invalid attachment URL.' });
+      }
+      cleanAttachmentUrl = candidate;
+    }
+
     const created = await CommunityQuestion.create({
       slug,
       title: String(title).trim(),
@@ -776,7 +805,7 @@ export const createCommunityQuestion = async (req, res) => {
         : undefined,
       patientGender: ['Male', 'Female', 'Other'].includes(patientGender) ? patientGender : '',
       city: city ? String(city).trim() : (communityUser.city || ''),
-      attachmentUrl: typeof attachmentUrl === 'string' ? attachmentUrl.trim() : '',
+      attachmentUrl: cleanAttachmentUrl,
       attachmentDoctorsOnly: attachmentDoctorsOnly !== false,
       authorUserId: communityUser._id,
       isAnonymous: postAsAnonymous
@@ -1157,11 +1186,24 @@ export const toggleReplyHelpful = async (req, res) => {
  */
 export const reportCommunityQuestion = async (req, res) => {
   try {
+    const communityUser = await resolveCommunityUserFromReq(req);
+    const voterKey = getVoterKey(req, communityUser);
     const question = await CommunityQuestion.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found.' });
     }
-    question.reportsCount = (question.reportsCount || 0) + 1;
+    if (!Array.isArray(question.reportedVoters)) {
+      question.reportedVoters = [];
+    }
+    if (question.reportedVoters.includes(voterKey)) {
+      return res.json({
+        success: true,
+        alreadyReported: true,
+        message: 'You have already reported this post. Our moderation team is reviewing it.',
+      });
+    }
+    question.reportedVoters.push(voterKey);
+    question.reportsCount = question.reportedVoters.length;
     if (question.reportsCount >= 5) {
       question.status = 'hidden';
     }

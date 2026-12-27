@@ -4,6 +4,8 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
 import api, { billingApi, centralDoctorApi, medicineApi } from '../../../services/api';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onComplete, onPrint, onDownload, onWhatsApp }) => {
   const { user } = useAuth();
@@ -11,7 +13,7 @@ const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onCom
 
   const [doctors, setDoctors] = useState([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
+  const [date, setDate] = useState(getLocalTodayYMD);
   const allowCustomBillNumbers = useCustomBillNumbersPermission(Boolean(isOpen));
   const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
   const [items, setItems] = useState([
@@ -365,8 +367,7 @@ const AddPharmacyMedicineBillModal = ({ isOpen, patientData = {}, onClose, onCom
             </div>
             <div>
               <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1.5">Date</label>
-              <input
-                type="date"
+              <DateInput
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-350 rounded-xl text-xs font-black text-slate-850 bg-white outline-none focus:border-indigo-500"

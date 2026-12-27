@@ -1,7 +1,8 @@
 import express from 'express';
 import multer from 'multer';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
+import { requireTeamPermission } from '../utils/teamPermissionsHelper.js';
 import {
   createComparison,
   getPatientComparisons,
@@ -15,70 +16,40 @@ import {
 
 const router = express.Router();
 
-// Multer configuration for memory storage
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const upload = multer({ 
   storage: multer.memoryStorage(),
   limits: {
     fileSize: (parseFloat(process.env.FILE_UPLOAD_MAX_MB) || 10) * 1024 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (ALLOWED_IMAGE_MIMES.has(mime)) return cb(null, true);
+    return cb(new Error('Only JPEG, PNG, or WebP images are allowed!'), false);
   }
 });
 
-// All routes require authentication and tenant context
+// All routes require authentication, tenant context, and clinic staff access
 router.use(authenticateToken);
 router.use(requireTenant);
+router.use(requireAdminOrReceptionistOrDoctor);
 
-/**
- * @route POST /api/patients/:patientId/progress-comparisons
- * @desc Create a progress comparison case
- */
-router.post('/:patientId/progress-comparisons', upload.fields([
+router.post('/:patientId/progress-comparisons', requireTeamPermission('patients', 'edit'), upload.fields([
   { name: 'beforeImage', maxCount: 1 },
   { name: 'afterImage', maxCount: 1 }
 ]), createComparison);
 
-/**
- * @route GET /api/patients/:patientId/progress-comparisons
- * @desc List all comparison cases for a patient
- */
-router.get('/:patientId/progress-comparisons', getPatientComparisons);
+router.get('/:patientId/progress-comparisons', requireTeamPermission('patients', 'view'), getPatientComparisons);
+router.get('/:patientId/progress-comparisons/:comparisonId', requireTeamPermission('patients', 'view'), getComparisonDetail);
+router.get('/:patientId/progress-comparisons/:comparisonId/signed-urls', requireTeamPermission('patients', 'view'), getComparisonSignedUrls);
+router.put('/:patientId/progress-comparisons/:comparisonId', requireTeamPermission('patients', 'edit'), updateComparison);
 
-/**
- * @route GET /api/patients/:patientId/progress-comparisons/:comparisonId
- * @desc Get comparison detail with signed URLs
- */
-router.get('/:patientId/progress-comparisons/:comparisonId', getComparisonDetail);
-
-/**
- * @route GET /api/patients/:patientId/progress-comparisons/:comparisonId/signed-urls
- * @desc Get only signed URLs for a comparison
- */
-router.get('/:patientId/progress-comparisons/:comparisonId/signed-urls', getComparisonSignedUrls);
-
-/**
- * @route PUT /api/patients/:patientId/progress-comparisons/:comparisonId
- * @desc Update metadata for a comparison
- */
-router.put('/:patientId/progress-comparisons/:comparisonId', updateComparison);
-
-/**
- * @route PATCH /api/patients/:patientId/progress-comparisons/:comparisonId/images
- * @desc Replace before and/or after image
- */
-router.patch('/:patientId/progress-comparisons/:comparisonId/images', upload.fields([
+router.patch('/:patientId/progress-comparisons/:comparisonId/images', requireTeamPermission('patients', 'edit'), upload.fields([
   { name: 'beforeImage', maxCount: 1 },
   { name: 'afterImage', maxCount: 1 }
 ]), replaceComparisonImages);
 
-/**
- * @route GET /api/patients/:patientId/progress-comparisons/:comparisonId/generate-pdf
- * @desc Generate and download clinical report PDF
- */
-router.get('/:patientId/progress-comparisons/:comparisonId/generate-pdf', generateComparisonPdf);
-
-/**
- * @route DELETE /api/patients/:patientId/progress-comparisons/:comparisonId
- * @desc Soft delete a comparison
- */
-router.delete('/:patientId/progress-comparisons/:comparisonId', deleteComparison);
+router.get('/:patientId/progress-comparisons/:comparisonId/generate-pdf', requireTeamPermission('patients', 'view'), generateComparisonPdf);
+router.delete('/:patientId/progress-comparisons/:comparisonId', requireTeamPermission('patients', 'delete'), deleteComparison);
 
 export default router;

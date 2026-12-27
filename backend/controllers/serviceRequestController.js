@@ -1,4 +1,5 @@
 import ServiceRequest from '../models/ServiceRequest.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
 
 // Get service requests for a specific patient
 export const getPatientRequests = async (req, res) => {
@@ -24,19 +25,33 @@ export const getPatientRequests = async (req, res) => {
 export const createRequest = async (req, res) => {
   try {
     const { patientId, organizationId, requestType, details, address, notes, totalAmount } = req.body;
+    const role = String(req.user?.role || '').toLowerCase();
 
     if (!patientId || !requestType) {
       return res.status(400).json({ message: 'patientId and requestType are required' });
     }
 
+    if (role === 'patient' && String(req.user?._id) !== String(patientId)) {
+      return res.status(403).json({ message: 'Not authorized to create service requests for another patient' });
+    }
+
+    const resolvedOrgId =
+      role === 'superadmin'
+        ? (organizationId || req.tenantId)
+        : (req.tenantId || req.user?.organizationId || null);
+
+    if (!resolvedOrgId) {
+      return res.status(400).json({ message: 'Organization context is required' });
+    }
+
     const newRequest = new ServiceRequest({
-      patientId,
-      organizationId,
+      patientId: role === 'patient' ? req.user._id : patientId,
+      organizationId: resolvedOrgId,
       requestType,
       details: details || {},
       address,
       notes,
-      totalAmount: totalAmount || 0,
+      totalAmount: Number(totalAmount) > 0 ? Number(totalAmount) : 0,
     });
 
     const savedRequest = await newRequest.save();
@@ -47,17 +62,23 @@ export const createRequest = async (req, res) => {
   }
 };
 
-// Update a service request
+// Update a service request status (staff can set any valid status; patients can only cancel their own)
 export const updateRequestStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    const role = String(req.user?.role || '').toLowerCase();
     const orgId = req.tenantId || req.user?.organizationId;
+
+    if (role === 'patient' && status !== 'Cancelled') {
+      return res.status(403).json({ message: 'Patients can only cancel their service request' });
+    }
+
     const filter = {
       _id: id,
-      ...(req.user?.role === 'patient'
+      ...(role === 'patient'
         ? { patientId: req.user._id }
-        : (orgId && req.user?.role !== 'superadmin' ? { organizationId: orgId } : {}))
+        : (orgId && role !== 'superadmin' ? { organizationId: orgId } : {}))
     };
 
     const updatedRequest = await ServiceRequest.findOneAndUpdate(
@@ -93,6 +114,19 @@ export const deleteRequest = async (req, res) => {
     if (!deletedRequest) {
       return res.status(404).json({ message: 'Request not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: deletedRequest.organizationId || orgId,
+      category: 'Patients',
+      itemType: 'Service Request',
+      title: deletedRequest.serviceName || deletedRequest.type || 'Service Request',
+      subtitle: formatShortDate(deletedRequest.createdAt),
+      patientId: deletedRequest.patientId || null,
+      location: 'Service Requests',
+      modelName: 'ServiceRequest',
+      doc: deletedRequest,
+    });
 
     res.status(200).json({ message: 'Request deleted successfully' });
   } catch (error) {

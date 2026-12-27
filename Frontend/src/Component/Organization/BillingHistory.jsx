@@ -78,7 +78,7 @@ const BillingHistory = () => {
             {subscription.paymentHistory.map((payment, index) => (
               <tr key={index} className="hover:bg-white/5 transition-colors group">
                 <td className="px-6 py-4 text-white font-medium">
-                  {format(new Date(payment.date), 'MMM dd, yyyy')}
+                  {format(new Date(payment.date), 'dd/MM/yyyy')}
                 </td>
                 <td className="px-6 py-4 text-gray-300">
                   {subscription.planName}
@@ -124,7 +124,7 @@ const BillingHistory = () => {
             <p className="text-gray-400 text-sm">
               Your next payment of ₹{subscription.amount} will be processed on 
               <span className="text-white font-bold mx-1">
-                {subscription.nextBillingDate ? format(new Date(subscription.nextBillingDate), 'MMMM dd, yyyy') : 'N/A'}
+                {subscription.nextBillingDate ? format(new Date(subscription.nextBillingDate), 'dd/MM/yyyy') : 'N/A'}
               </span>
             </p>
           </div>

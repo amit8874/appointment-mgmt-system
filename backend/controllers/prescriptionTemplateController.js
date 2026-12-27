@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import fs from 'fs';
 import path from 'path';
 import { uploadToS3 } from '../utils/uploadToS3.js';
+import { moveToTrash } from '../utils/trashHelper.js';
 
 const extractObjectId = (value) => {
   if (!value) return null;
@@ -42,11 +43,14 @@ export const saveTemplate = async (req, res) => {
     const rawOrgId = req.body.organizationId;
     
     // Safely extract organizationId from multiple possible sources
-    let organizationId = extractObjectId(rawOrgId) || 
-                         extractObjectId(req.user?.organizationId) || 
-                         extractObjectId(req.user?.organization) || 
-                         extractObjectId(req.organization) ||
-                         req.tenantId;
+    const callerOrgId =
+      extractObjectId(req.tenantId) ||
+      extractObjectId(req.organization) ||
+      extractObjectId(req.user?.organizationId) ||
+      extractObjectId(req.user?.organization);
+    const organizationId = req.user?.role === 'superadmin'
+      ? (extractObjectId(rawOrgId) || callerOrgId)
+      : callerOrgId;
 
     console.log("Raw Org Value:", rawOrgId);
     console.log("Final OrgId:", organizationId);
@@ -176,9 +180,12 @@ export const getDefaultTemplate = async (req, res) => {
 
 export const generatePdf = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.body.organizationId) || 
-                           extractObjectId(req.tenantId) || 
-                           extractObjectId(req.user?.organizationId);
+    const callerOrgId =
+      extractObjectId(req.tenantId) ||
+      extractObjectId(req.user?.organizationId);
+    const organizationId = req.user?.role === 'superadmin'
+      ? (extractObjectId(req.body.organizationId) || callerOrgId)
+      : callerOrgId;
 
     if (!organizationId || !mongoose.Types.ObjectId.isValid(organizationId)) {
       return res.status(400).json({ success: false, message: "Valid organizationId is required" });
@@ -282,7 +289,18 @@ export const deleteTemplate = async (req, res) => {
     }
 
     await PrescriptionTemplate.findOneAndDelete(filter);
-    
+
+    await moveToTrash({
+      req,
+      organizationId: template.organizationId || organizationId,
+      category: 'Templates & Settings',
+      itemType: 'Prescription Template',
+      title: template.templateName || template.name || 'Prescription Template',
+      location: 'Prescription Templates',
+      modelName: 'PrescriptionTemplate',
+      doc: template,
+    });
+
     res.status(200).json({
       success: true,
       message: "Template deleted successfully"

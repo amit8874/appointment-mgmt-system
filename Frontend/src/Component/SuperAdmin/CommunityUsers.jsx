@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { superAdminApi } from '../../services/api';
 import { toast } from 'react-toastify';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 const CommunityUsers = () => {
   const [users, setUsers] = useState([]);
@@ -72,8 +73,8 @@ const CommunityUsers = () => {
       `"${u.city || '—'}"`,
       u.age ?? '',
       u.questionsCount || 0,
-      u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '',
-      u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleDateString() : '',
+      u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB') : '',
+      u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleDateString('en-GB') : '',
       u.isBlocked ? 'Blocked' : 'Active'
     ].join(','));
 
@@ -82,7 +83,7 @@ const CommunityUsers = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `oviaan-community-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `oviaan-community-users-${getLocalTodayYMD()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -248,7 +249,7 @@ const CommunityUsers = () => {
                         <div>
                           <p className="font-bold text-gray-900 text-sm">{u.name}</p>
                           <p className="text-[11px] text-gray-400">
-                            Joined {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—'}
+                            Joined {u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB') : '—'}
                           </p>
                         </div>
                       </div>
@@ -296,7 +297,7 @@ const CommunityUsers = () => {
                     <td className="py-3.5 px-4 text-xs text-gray-500">
                       <span className="inline-flex items-center gap-1">
                         <Clock size={12} className="text-gray-400" />
-                        {u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleDateString() : '—'}
+                        {u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleDateString('en-GB') : '—'}
                       </span>
                     </td>
 

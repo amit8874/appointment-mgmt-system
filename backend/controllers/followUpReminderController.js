@@ -1,5 +1,6 @@
 import FollowUpReminder from '../models/FollowUpReminder.js';
 import mongoose from 'mongoose';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
 
 // Helper to get organizationId from req (tenant-aware)
 const getOrgId = (req) => req.tenantId || req.user?.organizationId?._id || req.user?.organizationId || req.user?.organization;
@@ -434,6 +435,20 @@ export const deleteFollowUpReminder = async (req, res) => {
     if (!reminder) {
       return res.status(404).json({ success: false, message: 'Reminder not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: reminder.organizationId || organizationId,
+      category: 'Tasks & Reminders',
+      itemType: 'Follow-up Reminder',
+      title: reminder.title || 'Follow-up Reminder',
+      subtitle: formatShortDate(reminder.reminderDate || reminder.dueDate || reminder.createdAt),
+      clientName: reminder.customPatientName || '',
+      patientId: reminder.patientId || null,
+      location: 'Follow-up Reminders',
+      modelName: 'FollowUpReminder',
+      doc: reminder,
+    });
 
     res.status(200).json({
       success: true,

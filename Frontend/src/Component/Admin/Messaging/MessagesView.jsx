@@ -37,8 +37,12 @@ const MessagesView = () => {
 
   // Initialize Socket.io
   useEffect(() => {
+    const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+    if (!token) return;
+
     const socketUrl = getSocketUrl();
     socketRef.current = io(socketUrl, {
+      auth: { token },
       transports: ['websocket'],
       upgrade: false
     });

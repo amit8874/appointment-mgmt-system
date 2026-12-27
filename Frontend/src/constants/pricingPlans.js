@@ -1,10 +1,17 @@
+export const YEARLY_ORIGINAL_PRICES = {
+  basic: 7299,
+  pro: 10999,
+  enterprise: 15099,
+};
+
 export const SOFTWARE_PLANS = [
   {
     key: 'basic',
     name: 'Basic',
     subtitle: 'Solo Doctor / Small Clinic',
     monthlyPrice: 599,
-    yearlyPrice: 5999,
+    yearlyPrice: 5299,
+    yearlyOriginalPrice: YEARLY_ORIGINAL_PRICES.basic,
     badge: null,
     accent: 'emerald',
   },
@@ -14,6 +21,7 @@ export const SOFTWARE_PLANS = [
     subtitle: 'Growing Multi-Doctor Clinic',
     monthlyPrice: 799,
     yearlyPrice: 7999,
+    yearlyOriginalPrice: YEARLY_ORIGINAL_PRICES.pro,
     badge: 'Most Popular',
     accent: 'blue',
   },
@@ -23,19 +31,34 @@ export const SOFTWARE_PLANS = [
     subtitle: 'Full Practice & Multi-Clinic',
     monthlyPrice: 1099,
     yearlyPrice: 10999,
+    yearlyOriginalPrice: YEARLY_ORIGINAL_PRICES.enterprise,
     badge: 'Best Value',
     accent: 'amber',
   },
 ];
 
+// Discount percentage calculated from Basic plan (cut ₹7,299 -> pay ₹5,299 = 27% off)
+export const YEARLY_DISCOUNT_PERCENT = Math.round(
+  ((YEARLY_ORIGINAL_PRICES.basic - SOFTWARE_PLANS[0].yearlyPrice) / YEARLY_ORIGINAL_PRICES.basic) * 100
+);
+
+export const getYearlyOriginalPrice = (planKey, actualYearlyPrice) => {
+  if (YEARLY_ORIGINAL_PRICES[planKey]) {
+    return YEARLY_ORIGINAL_PRICES[planKey];
+  }
+  const actual = Number(actualYearlyPrice || 0);
+  if (actual <= 0) return 0;
+  return Math.round(actual / (1 - YEARLY_DISCOUNT_PERCENT / 100));
+};
+
 export const SOFTWARE_COMPARISON_ROWS = [
   { feature: 'Monthly Price (+ GST)', values: ['₹599 / mo', '₹799 / mo', '₹1,099 / mo'] },
-  { feature: 'Yearly Price (~2 Months Free)', values: ['₹5,999 / yr', '₹7,999 / yr', '₹10,999 / yr'] },
+  { feature: 'Yearly Price (Discounted)', values: ['₹5,299 / yr', '₹7,999 / yr', '₹10,999 / yr'] },
   { feature: 'Doctor Logins', values: ['1 Doctor', 'Up to 3 Doctors', 'Unlimited'] },
   { feature: 'Receptionist / Staff Logins', values: ['1 Staff', 'Up to 3 Staff', 'Unlimited'] },
   { feature: 'Patient Records Limit', values: ['1,000 Patients', '5,000 Patients', 'Unlimited'] },
   { feature: 'Monthly Appointments', values: ['500 / mo', '2,000 / mo', 'Unlimited'] },
-  { feature: 'Secure Cloud Storage', values: ['5 GB', '20 GB', '100 GB'] },
+  { feature: 'Secure Cloud Storage', values: ['Unlimited', 'Unlimited', 'Unlimited'] },
   { feature: 'Digital Prescriptions & Billing', values: [true, true, true] },
   { feature: 'Direct Patient Messaging & QR Booking', values: [false, true, true] },
   { feature: 'Advanced Analytics Dashboard', values: [false, true, true] },

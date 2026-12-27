@@ -23,33 +23,13 @@ const router = express.Router();
  */
 router.get('/', authenticateToken, requireSuperAdmin, getSubscriptions);
 
-/**
- * @route   GET /api/subscriptions/my-subscription
- * @desc    Get current organization's subscription
- * @access  Organization Admin
- */
-router.get('/my-subscription', authenticateToken, detectTenant, requireTenant, loadTenant, getMySubscription);
+router.get('/my-subscription', authenticateToken, requireTenant, loadTenant, getMySubscription);
 
-/**
- * @route   POST /api/subscriptions/upgrade
- * @desc    Upgrade subscription plan
- * @access  Organization Admin
- */
-router.post('/upgrade', authenticateToken, detectTenant, requireTenant, loadTenant, requireOrgAdmin, upgradeSubscription);
+router.post('/upgrade', authenticateToken, requireTenant, loadTenant, requireOrgAdmin, upgradeSubscription);
 
-/**
- * @route   POST /api/subscriptions/cancel
- * @desc    Cancel subscription
- * @access  Organization Admin
- */
-router.post('/cancel', authenticateToken, detectTenant, requireTenant, loadTenant, requireOrgAdmin, cancelSubscription);
+router.post('/cancel', authenticateToken, requireTenant, loadTenant, requireOrgAdmin, cancelSubscription);
 
-/**
- * @route   POST /api/subscriptions/verify-payment
- * @desc    Verify Razorpay payment
- * @access  Organization Admin
- */
-router.post('/verify-payment', authenticateToken, detectTenant, requireTenant, requireOrgAdmin, verifyPayment);
+router.post('/verify-payment', authenticateToken, requireTenant, requireOrgAdmin, verifyPayment);
 
 /**
  * @route   POST /api/subscriptions/payment-webhook
@@ -65,8 +45,8 @@ router.post('/payment-webhook', paymentWebhook);
  */
 router.get('/plans', getPlans);
 
-router.get('/ai-status', authenticateToken, detectTenant, requireTenant, loadTenant, getAiStatus);
-router.post('/ai-addon/create-order', authenticateToken, detectTenant, requireTenant, loadTenant, createAiOrder);
-router.post('/ai-addon/verify', authenticateToken, detectTenant, requireTenant, loadTenant, verifyAiPayment);
+router.get('/ai-status', authenticateToken, requireTenant, loadTenant, getAiStatus);
+router.post('/ai-addon/create-order', authenticateToken, requireTenant, loadTenant, requireOrgAdmin, createAiOrder);
+router.post('/ai-addon/verify', authenticateToken, requireTenant, loadTenant, requireOrgAdmin, verifyAiPayment);
 
 export default router;

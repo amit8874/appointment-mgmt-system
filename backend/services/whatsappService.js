@@ -2,7 +2,164 @@ import axios from 'axios';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import FormData from 'form-data';
-import { ensureOrganizationHasCredits, deductCredits } from './whatsappCreditService.js';
+import mongoose from 'mongoose';
+import { deductCredits, refundCredits } from './whatsappCreditService.js';
+
+const formatInsufficientCreditsError = (err) => {
+  const msg = err?.message || "Insufficient WhatsApp communication credits. Please recharge to continue sending patient messages.";
+  const error = new Error(msg);
+  error.code = "INSUFFICIENT_WHATSAPP_CREDITS";
+  error.responseData = {
+    success: false,
+    code: "INSUFFICIENT_WHATSAPP_CREDITS",
+    message: msg,
+  };
+  return error;
+};
+
+const reserveCreditAtomically = async ({
+  organizationId,
+  messageType,
+  relatedEntityType,
+  relatedEntityId,
+  createdBy,
+  metadata = {},
+  description,
+  io,
+}) => {
+  if (!organizationId) {
+    throw new Error("organizationId is required when chargeCredit is true");
+  }
+  try {
+    await deductCredits({
+      orgId: organizationId,
+      credits: 1,
+      messageType,
+      relatedEntityType,
+      relatedEntityId,
+      createdBy,
+      description: description || `${messageType || 'Patient'} WhatsApp message`,
+      metadata: { ...metadata, io },
+    });
+    return true;
+  } catch (err) {
+    if (err.code === "INSUFFICIENT_WHATSAPP_CREDITS") {
+      throw formatInsufficientCreditsError(err);
+    }
+    throw err;
+  }
+};
+import WhatsAppMessageLog from '../models/WhatsAppMessageLog.js';
+import {
+  shouldLogPatientWhatsAppMessage,
+  renderPatientWhatsAppTemplate,
+} from '../utils/whatsappTemplateRenderer.js';
+
+/**
+ * Persists a 30-day expiring template history record for any patient-facing WhatsApp send.
+ * Non-blocking so logging errors never interrupt an already-delivered WhatsApp call.
+ */
+const recordPatientWhatsAppLog = async ({
+  organizationId,
+  chargeCredit,
+  messageType,
+  templateName = '',
+  languageCode = 'en',
+  phone,
+  bodyParameters = [],
+  messageText = '',
+  hasMedia = false,
+  mediaType = '',
+  mediaFilename = '',
+  relatedEntityType = '',
+  relatedEntityId,
+  whatsappMessageId = '',
+  createdBy,
+  metadata = {},
+}) => {
+  try {
+    if (!shouldLogPatientWhatsAppMessage({ organizationId, chargeCredit, messageType, templateName })) {
+      return null;
+    }
+
+    let sentByName = metadata?.sentByName || '';
+    let sentByRole = metadata?.sentByRole || '';
+    const validCreatedBy =
+      createdBy && mongoose.Types.ObjectId.isValid(createdBy) ? createdBy : undefined;
+
+    if (validCreatedBy && (!sentByName || !sentByRole)) {
+      const User = mongoose.models.User || mongoose.model('User');
+      const actor = await User.findById(validCreatedBy)
+        .select('name firstName lastName role')
+        .lean()
+        .catch(() => null);
+      if (actor) {
+        sentByName =
+          sentByName ||
+          actor.name ||
+          `${actor.firstName || ''} ${actor.lastName || ''}`.trim() ||
+          actor.role ||
+          'Staff';
+        sentByRole = sentByRole || actor.role || 'staff';
+      }
+    }
+
+    if (!sentByName) {
+      if (metadata?.source === 'appointmentMorningReminderCron' || messageType === 'APPOINTMENT_MORNING_REMINDER') {
+        sentByName = 'Auto 8:30 AM Reminder';
+        sentByRole = 'cron';
+      } else if (!validCreatedBy && String(metadata?.source || '').includes('appointment')) {
+        sentByName = 'Clinic / Public Booking';
+        sentByRole = 'system';
+      } else {
+        sentByName = 'Clinic Staff';
+        sentByRole = sentByRole || 'system';
+      }
+    }
+
+    const rendered = renderPatientWhatsAppTemplate({
+      messageType,
+      templateName,
+      bodyParameters,
+      messageText,
+      hasMedia,
+      mediaType,
+      mediaFilename,
+      metadata,
+    });
+
+    return await WhatsAppMessageLog.create({
+      organizationId,
+      patientName: rendered.patientName,
+      patientPhone: String(phone || '').trim(),
+      messageCategory: rendered.messageCategory,
+      categoryLabel: rendered.categoryLabel,
+      messageType: rendered.messageType,
+      templateName: templateName || (messageType === 'MANUAL_MESSAGE' ? 'direct_text_message' : ''),
+      languageCode: languageCode || 'en',
+      templateFormat: rendered.templateFormat,
+      templatePreview: rendered.templatePreview,
+      templateParams: rendered.templateParams,
+      hasMedia: Boolean(hasMedia),
+      mediaType: mediaType || '',
+      mediaFilename: mediaFilename || '',
+      relatedEntityType: relatedEntityType || '',
+      relatedEntityId:
+        relatedEntityId && mongoose.Types.ObjectId.isValid(relatedEntityId)
+          ? relatedEntityId
+          : undefined,
+      whatsappMessageId: whatsappMessageId || '',
+      sentBy: validCreatedBy,
+      sentByName,
+      sentByRole,
+      source: metadata?.source || '',
+      sentAt: new Date(),
+    });
+  } catch (logErr) {
+    console.warn('[WhatsApp Message Log] Failed to record message history:', logErr.message);
+    return null;
+  }
+};
 
 dotenv.config();
 
@@ -67,20 +224,19 @@ export const sendWhatsAppMessage = async (phone, message, options = {}) => {
     throw new Error("WHATSAPP_TOKEN or PHONE_NUMBER_ID is missing in environment variables.");
   }
 
-  // Pre-send credit check
+  // Atomic pre-send credit reservation (prevents concurrent double-spend)
+  let creditReserved = false;
   if (chargeCredit) {
-    if (!organizationId) throw new Error("organizationId is required when chargeCredit is true");
-    const check = await ensureOrganizationHasCredits(organizationId, 1);
-    if (!check.allowed) {
-      const error = new Error(check.message);
-      error.code = "INSUFFICIENT_WHATSAPP_CREDITS";
-      error.responseData = {
-        success: false,
-        code: "INSUFFICIENT_WHATSAPP_CREDITS",
-        message: check.message
-      };
-      throw error;
-    }
+    creditReserved = await reserveCreditAtomically({
+      organizationId,
+      messageType,
+      relatedEntityType,
+      relatedEntityId,
+      createdBy,
+      description: `${messageType || 'Patient'} WhatsApp message sent`,
+      metadata: { ...metadata, phone },
+      io,
+    });
   }
 
   const url = `https://graph.facebook.com/v22.0/${PHONE_NUMBER_ID}/messages`;
@@ -108,35 +264,40 @@ export const sendWhatsAppMessage = async (phone, message, options = {}) => {
     const response = await axios.post(url, data, config);
     console.log(`[WhatsApp Service] Success:`, response.data);
 
-    // Post-success credit deduction
-    if (chargeCredit) {
-      const whatsappMessageId = response.data?.messages?.[0]?.id;
-      await deductCredits({
+    const whatsappMessageId = response.data?.messages?.[0]?.id;
+    await recordPatientWhatsAppLog({
+      organizationId,
+      chargeCredit,
+      messageType: messageType || 'MANUAL_MESSAGE',
+      templateName: '',
+      languageCode: 'en',
+      phone,
+      messageText: message,
+      relatedEntityType,
+      relatedEntityId,
+      whatsappMessageId,
+      createdBy,
+      metadata,
+    });
+
+    return response.data;
+  } catch (error) {
+    if (creditReserved) {
+      await refundCredits({
         orgId: organizationId,
         credits: 1,
         messageType,
         relatedEntityType,
         relatedEntityId,
         createdBy,
-        description: `${messageType || 'Patient'} WhatsApp message sent`,
-        metadata: {
-          ...metadata,
-          whatsappMessageId,
-          phone,
-          io
-        }
-      });
+        description: `Refund: failed WhatsApp message to ${phone}`,
+        metadata: { ...metadata, phone, error: error.message },
+      }).catch((rErr) => console.error('[WhatsApp Credit] Refund failed:', rErr.message));
     }
-
-    return response.data;
-  } catch (error) {
     console.error(`[WhatsApp Service] Error sending message:`, error.response?.data || error.message);
-    
-    // If it's a pre-check credit error, rethrow it
     if (error.code === "INSUFFICIENT_WHATSAPP_CREDITS") {
       throw error;
     }
-    
     throw error;
   }
 };
@@ -171,20 +332,19 @@ export const sendWhatsAppTemplate = async (phone, templateName, languageCode = '
     throw new Error("WHATSAPP_TOKEN or PHONE_NUMBER_ID is missing in environment variables.");
   }
 
-  // Pre-send credit check
-  if (chargeCredit) {
-    if (!organizationId) throw new Error("organizationId is required when chargeCredit is true");
-    const check = await ensureOrganizationHasCredits(organizationId, 1);
-    if (!check.allowed) {
-      const error = new Error(check.message);
-      error.code = "INSUFFICIENT_WHATSAPP_CREDITS";
-      error.responseData = {
-        success: false,
-        code: "INSUFFICIENT_WHATSAPP_CREDITS",
-        message: check.message
-      };
-      throw error;
-    }
+  // Atomic pre-send credit reservation (unless already reserved by caller fallback)
+  let creditReserved = false;
+  if (chargeCredit && !options._creditPreReserved) {
+    creditReserved = await reserveCreditAtomically({
+      organizationId,
+      messageType,
+      relatedEntityType,
+      relatedEntityId,
+      createdBy,
+      description: `${messageType || 'Template'} WhatsApp message sent`,
+      metadata: { ...metadata, templateName, phone },
+      io,
+    });
   }
 
   const url = `https://graph.facebook.com/v22.0/${PHONE_NUMBER_ID}/messages`;
@@ -240,32 +400,38 @@ export const sendWhatsAppTemplate = async (phone, templateName, languageCode = '
     const response = await axios.post(url, data, config);
     console.log(`[WhatsApp Service] Template Success:`, response.data);
 
-    // Post-success credit deduction
-    if (chargeCredit) {
-      const whatsappMessageId = response.data?.messages?.[0]?.id;
-      await deductCredits({
+    const whatsappMessageId = response.data?.messages?.[0]?.id;
+    await recordPatientWhatsAppLog({
+      organizationId,
+      chargeCredit: chargeCredit || Boolean(options._creditPreReserved),
+      messageType,
+      templateName,
+      languageCode,
+      phone,
+      bodyParameters,
+      relatedEntityType,
+      relatedEntityId,
+      whatsappMessageId,
+      createdBy,
+      metadata,
+    });
+
+    return response.data;
+  } catch (error) {
+    if (creditReserved) {
+      await refundCredits({
         orgId: organizationId,
         credits: 1,
         messageType,
         relatedEntityType,
         relatedEntityId,
         createdBy,
-        description: `${messageType || 'Template'} WhatsApp message sent`,
-        metadata: {
-          ...metadata,
-          whatsappMessageId,
-          templateName,
-          phone,
-          io
-        }
-      });
+        description: `Refund: failed template ${templateName} to ${phone}`,
+        metadata: { ...metadata, templateName, phone, error: error.message },
+      }).catch((rErr) => console.error('[WhatsApp Credit] Refund failed:', rErr.message));
     }
-
-    return response.data;
-  } catch (error) {
     console.error(`[WhatsApp Service] Template Error:`, error.response?.data || error.message);
 
-    // If it's a pre-check credit error, rethrow it
     if (error.code === "INSUFFICIENT_WHATSAPP_CREDITS") {
       throw error;
     }
@@ -306,20 +472,19 @@ export const sendWhatsAppMediaTemplate = async (phone, templateName, mediaUrl, m
     throw new Error('WHATSAPP_TOKEN or PHONE_NUMBER_ID is missing.');
   }
 
-  // Pre-send credit check
+  // Atomic pre-send credit reservation
+  let creditReserved = false;
   if (chargeCredit) {
-    if (!organizationId) throw new Error("organizationId is required when chargeCredit is true");
-    const check = await ensureOrganizationHasCredits(organizationId, 1);
-    if (!check.allowed) {
-      const error = new Error(check.message);
-      error.code = "INSUFFICIENT_WHATSAPP_CREDITS";
-      error.responseData = {
-        success: false,
-        code: "INSUFFICIENT_WHATSAPP_CREDITS",
-        message: check.message
-      };
-      throw error;
-    }
+    creditReserved = await reserveCreditAtomically({
+      organizationId,
+      messageType,
+      relatedEntityType,
+      relatedEntityId,
+      createdBy,
+      description: `${messageType || 'Media'} WhatsApp message sent`,
+      metadata: { ...metadata, templateName, phone },
+      io,
+    });
   }
 
   const url = `https://graph.facebook.com/v22.0/${PHONE_NUMBER_ID}/messages`;
@@ -374,38 +539,68 @@ export const sendWhatsAppMediaTemplate = async (phone, templateName, mediaUrl, m
     const response = await axios.post(url, data, config);
     console.log(`[WhatsApp Service] Media Success:`, response.data);
 
-    // Post-success credit deduction
-    if (chargeCredit) {
-      const whatsappMessageId = response.data?.messages?.[0]?.id;
-      await deductCredits({
+    const whatsappMessageId = response.data?.messages?.[0]?.id;
+    await recordPatientWhatsAppLog({
+      organizationId,
+      chargeCredit,
+      messageType,
+      templateName,
+      languageCode,
+      phone,
+      bodyParameters,
+      hasMedia: true,
+      mediaType,
+      mediaFilename: filename,
+      relatedEntityType,
+      relatedEntityId,
+      whatsappMessageId,
+      createdBy,
+      metadata,
+    });
+
+    return response.data;
+  } catch (error) {
+    console.error('[WhatsApp Service] Media Error:', error.response?.data || error.message);
+
+    // Fallback: If template does not support media header component (Error 100), retry as standard template using reserved credit
+    const errObj = error.response?.data?.error;
+    if (errObj && errObj.code === 100 && (errObj.message?.includes("components'][0]") || errObj.message?.includes("header"))) {
+      console.warn(`[WhatsApp Service] Template '${templateName}' does not accept media header component. Retrying as standard template...`);
+      try {
+        return await sendWhatsAppTemplate(phone, templateName, languageCode, bodyParameters, [], {
+          ...options,
+          _creditPreReserved: creditReserved,
+        });
+      } catch (fallbackErr) {
+        if (creditReserved) {
+          await refundCredits({
+            orgId: organizationId,
+            credits: 1,
+            messageType,
+            relatedEntityType,
+            relatedEntityId,
+            createdBy,
+            description: `Refund: failed media fallback ${templateName} to ${phone}`,
+            metadata: { ...metadata, templateName, phone, error: fallbackErr.message },
+          }).catch((rErr) => console.error('[WhatsApp Credit] Refund failed:', rErr.message));
+        }
+        throw fallbackErr;
+      }
+    }
+
+    if (creditReserved) {
+      await refundCredits({
         orgId: organizationId,
         credits: 1,
         messageType,
         relatedEntityType,
         relatedEntityId,
         createdBy,
-        description: `${messageType || 'Media'} WhatsApp message sent`,
-        metadata: {
-          ...metadata,
-          whatsappMessageId,
-          templateName,
-          phone,
-          io
-        }
-      });
+        description: `Refund: failed media template ${templateName} to ${phone}`,
+        metadata: { ...metadata, templateName, phone, error: error.message },
+      }).catch((rErr) => console.error('[WhatsApp Credit] Refund failed:', rErr.message));
     }
 
-  } catch (error) {
-    console.error('[WhatsApp Service] Media Error:', error.response?.data || error.message);
-
-    // Fallback: If template does not support media header component (Error 100), retry as standard template
-    const errObj = error.response?.data?.error;
-    if (errObj && errObj.code === 100 && (errObj.message?.includes("components'][0]") || errObj.message?.includes("header"))) {
-      console.warn(`[WhatsApp Service] Template '${templateName}' does not accept media header component. Retrying as standard template...`);
-      return sendWhatsAppTemplate(phone, templateName, languageCode, bodyParameters, [], options);
-    }
-
-    // If it's a pre-check credit error, rethrow it
     if (error.code === "INSUFFICIENT_WHATSAPP_CREDITS") {
       throw error;
     }

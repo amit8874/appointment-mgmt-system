@@ -5,19 +5,29 @@ import api from '../../services/api';
 import { toast } from 'react-toastify';
 import Pagination from '../../components/common/Pagination';
 
+const normalizePhone10 = (value) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+};
+
 const UserManagementPanel = ({ limits }) => {
   const { user } = useAuth();
   const [users, setUsers] = useState([]);
+  const [doctorAndOwnerPhones, setDoctorAndOwnerPhones] = useState(() => new Set());
+  const [ownerAdminPhones, setOwnerAdminPhones] = useState(() => new Set());
+  const [receptionistPhones, setReceptionistPhones] = useState(() => new Set());
+  const [mobileError, setMobileError] = useState('');
 
   const receptionistCount = users.filter(u => u.role === 'receptionist').length;
   const doctorCount = users.filter(u => u.role === 'doctor').length;
 
-  const isReceptionistFull = receptionistCount >= (limits?.receptionists || 1) && limits?.receptionists !== -1;
-  const isDoctorFull = doctorCount >= (limits?.doctors || 1) && limits?.doctors !== -1;
+  const recepLimit = limits?.receptionists ?? 1;
+  const docLimit = limits?.doctors ?? 1;
+  const isReceptionistFull = recepLimit !== -1 && receptionistCount >= recepLimit;
+  const isDoctorFull = docLimit !== -1 && doctorCount >= docLimit;
 
-  // The button is "Full" if primarily the receptionist limit is reached (per user request)
-  // or if both are capped.
-  const isFull = isReceptionistFull;
+  // Only lock out adding users once both staff roles (Doctors & Receptionists) have reached their plan limits.
+  const isFull = isReceptionistFull && isDoctorFull;
   const [loading, setLoading] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -41,9 +51,54 @@ const UserManagementPanel = ({ limits }) => {
   const fetchUsers = async () => {
     try {
       setLoading(true);
-      const response = await api.get('/users');
+      const [response, doctorsRes] = await Promise.all([
+        api.get('/users'),
+        api.get('/doctors?limit=200').catch(() => null)
+      ]);
       if (response.status === 200) {
-        const allUsers = response.data;
+        const allUsers = response.data || [];
+
+        const docOwnerSet = new Set();
+        const ownerAdminSet = new Set();
+        const recepSet = new Set();
+
+        const addToSet = (targetSet, val) => {
+          const normalized = normalizePhone10(val);
+          if (normalized.length === 10) targetSet.add(normalized);
+        };
+
+        if (user?.role && ['orgadmin', 'admin', 'superadmin', 'doctor'].includes(user.role)) {
+          addToSet(docOwnerSet, user.mobile);
+        }
+        if (user?.role && ['orgadmin', 'admin', 'superadmin'].includes(user.role)) {
+          addToSet(ownerAdminSet, user.mobile);
+        }
+
+        allUsers.forEach((u) => {
+          const r = u.role?.toLowerCase().trim();
+          if (['orgadmin', 'admin', 'superadmin'].includes(r)) {
+            addToSet(docOwnerSet, u.mobile);
+            addToSet(ownerAdminSet, u.mobile);
+          } else if (r === 'doctor') {
+            addToSet(docOwnerSet, u.mobile);
+          } else if (r === 'receptionist') {
+            addToSet(recepSet, u.mobile);
+          }
+        });
+
+        const doctorList = doctorsRes?.data?.doctors || (Array.isArray(doctorsRes?.data) ? doctorsRes.data : []);
+        doctorList.forEach((doc) => addToSet(docOwnerSet, doc.phone));
+
+        if (ownerAdminSet.size === 0) {
+          const orgPhone = user?.organization?.phone || user?.organizationId?.phone;
+          addToSet(docOwnerSet, orgPhone);
+          addToSet(ownerAdminSet, orgPhone);
+        }
+
+        setDoctorAndOwnerPhones(docOwnerSet);
+        setOwnerAdminPhones(ownerAdminSet);
+        setReceptionistPhones(recepSet);
+
         // Filter users to show only doctor, receptionist, and patient roles
         const filteredUsers = allUsers
           .filter(u => ['doctor', 'receptionist', 'patient'].includes(u.role))
@@ -109,6 +164,22 @@ const UserManagementPanel = ({ limits }) => {
     currentPage * itemsPerPage
   );
 
+  const getMobileValidationError = (mobileValue, roleValue) => {
+    const normalized = normalizePhone10(mobileValue);
+    if (normalized.length !== 10) return '';
+
+    if (roleValue === 'receptionist' && doctorAndOwnerPhones.has(normalized)) {
+      return "Mobile number can't be the same for doctor and staff.";
+    }
+    if (roleValue === 'doctor' && ownerAdminPhones.has(normalized)) {
+      return 'This mobile number is already registered with the clinic owner/admin account. Please use a different mobile number.';
+    }
+    if (roleValue === 'doctor' && receptionistPhones.has(normalized)) {
+      return "Mobile number can't be the same for doctor and staff.";
+    }
+    return '';
+  };
+
   // Handle creating/registering user
   const handleRegister = async (e) => {
     e.preventDefault();
@@ -117,8 +188,16 @@ const UserManagementPanel = ({ limits }) => {
       return;
     }
 
+    const conflictMessage = getMobileValidationError(formData.mobile, formData.role);
+    if (conflictMessage) {
+      setMobileError(conflictMessage);
+      toast.error(conflictMessage);
+      return;
+    }
+
     try {
       setLoading(true);
+      setMobileError('');
       const response = await api.post('/auth/create-user', formData);
       toast.success(response.data.message || 'User registered successfully');
       // Store credentials to display in the success panel before hashing makes them unretrievable
@@ -132,7 +211,14 @@ const UserManagementPanel = ({ limits }) => {
       resetForm();
       fetchUsers();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to register user');
+      const errMsg = error.response?.data?.message || 'Failed to register user';
+      if (
+        errMsg.toLowerCase().includes('mobile') ||
+        errMsg.toLowerCase().includes('doctor and staff')
+      ) {
+        setMobileError(errMsg);
+      }
+      toast.error(errMsg);
     } finally {
       setLoading(false);
     }
@@ -143,6 +229,7 @@ const UserManagementPanel = ({ limits }) => {
     setSearchQuery('');
     setSelectedPatient(null);
     setShowPassword(false);
+    setMobileError('');
   };
 
   const handleCopyField = (value, field) => {
@@ -182,7 +269,7 @@ const UserManagementPanel = ({ limits }) => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-700 to-indigo-700 md:pl-10 transition-all">
-            User Management
+            Your Team
           </h1>
           <p className="text-slate-500 text-sm mt-1 font-medium text-slate-400 md:pl-10">Manage Doctors, Receptionists and Patients</p>
         </div>
@@ -209,7 +296,7 @@ const UserManagementPanel = ({ limits }) => {
             <div className="absolute bottom-full right-0 mb-3 px-4 py-3 bg-slate-900 text-white text-xs rounded-2xl opacity-0 group-hover:opacity-100 transition-all duration-300 pointer-events-none z-50 shadow-2xl border border-slate-700 min-w-[200px]">
               <p className="font-black uppercase tracking-widest mb-1 italic text-blue-400">Limit Reached</p>
               <p className="font-medium opacity-90 leading-relaxed">
-                Maximum {limits?.receptionists} Receptionist(s) allowed on your plan.
+                Maximum {limits?.doctors} Doctor(s) and {limits?.receptionists} Receptionist(s) reached on your plan.
               </p>
               <div className="absolute top-full right-8 border-8 border-transparent border-t-slate-900"></div>
             </div>
@@ -252,7 +339,7 @@ const UserManagementPanel = ({ limits }) => {
                           </div>
                           <div>
                             <p className="text-sm font-bold text-slate-700 dark:text-gray-200">{userItem.name}</p>
-                            <p className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">Member since {new Date(userItem.createdAt).toLocaleDateString()}</p>
+                            <p className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">Member since {new Date(userItem.createdAt).toLocaleDateString('en-GB')}</p>
                           </div>
                         </div>
                       </td>
@@ -520,11 +607,20 @@ const UserManagementPanel = ({ limits }) => {
                         required
                         pattern="[0-9]{10}"
                         readOnly={!!selectedPatient}
-                        className={`w-full px-4 py-4 ${selectedPatient ? 'bg-slate-100 dark:bg-gray-800 text-slate-400 cursor-not-allowed' : 'bg-slate-50 dark:bg-gray-700/50'} border border-slate-200 dark:border-gray-600 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium text-slate-800 dark:text-white`}
+                        className={`w-full px-4 py-4 ${selectedPatient ? 'bg-slate-100 dark:bg-gray-800 text-slate-400 cursor-not-allowed' : 'bg-slate-50 dark:bg-gray-700/50'} border ${mobileError ? 'border-red-500 focus:ring-red-500/20 focus:border-red-500' : 'border-slate-200 dark:border-gray-600 focus:ring-blue-500/20 focus:border-blue-500'} rounded-2xl focus:outline-none focus:ring-2 font-medium text-slate-800 dark:text-white`}
                         placeholder="10-digit number"
                         value={formData.mobile}
-                        onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
+                        onChange={(e) => {
+                          const nextMobile = e.target.value;
+                          setFormData({ ...formData, mobile: nextMobile });
+                          setMobileError(getMobileValidationError(nextMobile, formData.role));
+                        }}
                       />
+                      {mobileError && (
+                        <p className="text-xs font-bold text-red-600 dark:text-red-400 mt-1 ml-1">
+                          {mobileError}
+                        </p>
+                      )}
                       {selectedPatient && <p className="text-[9px] text-blue-500 font-bold uppercase tracking-widest mt-1 ml-1">Locked to Patient's Clinical ID</p>}
                     </div>
 

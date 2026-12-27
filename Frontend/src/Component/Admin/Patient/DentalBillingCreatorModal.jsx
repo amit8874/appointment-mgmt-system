@@ -1,12 +1,148 @@
-import React, { useState, useEffect } from 'react';
-import { X, Plus, Trash2, IndianRupee, Calendar } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Plus, Trash2, IndianRupee, Calendar, ChevronDown } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../../context/AuthContext';
 import { billingApi, dentistApi } from '../../../services/api';
 import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import { createPortal } from 'react-dom';
-import { STANDARD_DENTAL_PROCEDURES, sanitizeNumericInput } from './dentalUtils';
+import {
+  STANDARD_DENTAL_PROCEDURES,
+  sanitizeNumericInput,
+  mergeServiceSuggestions,
+  getDeterministicServiceColor,
+} from './dentalUtils';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
+
+const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect }) => {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, bottom: undefined, left: 0, width: 540, maxHeight: 420 });
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const updatePos = () => {
+      if (!triggerRef.current) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      const maxW = Math.max(260, window.innerWidth - 24);
+      const width = Math.min(Math.max(rect.width, 540), maxW);
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const openUpward = spaceBelow < 260 && spaceAbove > spaceBelow;
+      const availableSpace = openUpward ? spaceAbove : spaceBelow;
+      const maxHeight = Math.min(440, Math.max(200, availableSpace - 44));
+      const left = Math.min(Math.max(12, rect.right - width), window.innerWidth - width - 12);
+      const top = openUpward ? undefined : Math.max(12, rect.bottom + 6);
+      const bottom = openUpward ? Math.max(12, window.innerHeight - rect.top + 6) : undefined;
+      setCoords({ top, bottom, left, width, maxHeight });
+    };
+    updatePos();
+    const handleOutside = (e) => {
+      if (triggerRef.current?.contains(e.target)) return;
+      if (menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [open]);
+
+  const currentMatch = presets.find(
+    (p) => p.name.toLowerCase() === String(selectedName || '').trim().toLowerCase()
+  );
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="border border-slate-300 hover:border-indigo-400 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 outline-none bg-white cursor-pointer shadow-2xs max-w-[230px] flex items-center justify-between gap-2"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          {(currentMatch?.color || currentMatch?.name) && (
+            <span
+              className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
+              style={{ backgroundColor: currentMatch.color || getDeterministicServiceColor(currentMatch.name) }}
+            />
+          )}
+          <span className="truncate">
+            {currentMatch
+              ? currentMatch.name.replace(/ Treatment| Placement| Surgery/g, '')
+              : 'Select from Presets...'}
+          </span>
+        </span>
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
+              ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
+              left: `${coords.left}px`,
+              width: `${coords.width}px`,
+            }}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 z-[10060] overflow-hidden"
+          >
+            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+              <span className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                Dental & Clinic Services
+              </span>
+              <span className="text-[11px] font-semibold text-slate-500">
+                {presets.length} services
+              </span>
+            </div>
+            <div
+              style={{ maxHeight: `${coords.maxHeight}px` }}
+              className={`overflow-y-auto p-1.5 ${
+                coords.width >= 480 ? 'grid grid-cols-1 sm:grid-cols-2 gap-1.5' : 'space-y-1'
+              }`}
+            >
+              {presets.map((proc) => (
+                <button
+                  key={proc.name}
+                  type="button"
+                  onClick={() => {
+                    onSelect(proc.name);
+                    setOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-100 hover:border-indigo-200 bg-white hover:bg-indigo-50 text-left text-[13px] font-bold text-slate-800 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-4 h-4 rounded-[4px] border border-black/15 shrink-0"
+                      style={{ backgroundColor: proc.color || getDeterministicServiceColor(proc.name) }}
+                    />
+                    <span className="truncate">
+                      {proc.name.replace(/ Treatment| Placement| Surgery/g, '')}
+                    </span>
+                  </span>
+                  {proc.defaultCost > 0 && (
+                    <span className="text-xs font-bold text-indigo-600 shrink-0 tabular-nums">
+                      ₹{Number(proc.defaultCost).toLocaleString('en-IN')}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
 
 const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments = [], onClose, onComplete }) => {
   const { user } = useAuth();
@@ -27,19 +163,16 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
       }
     };
     fetchCustomProcedures();
+    window.addEventListener('clinicServicesUpdated', fetchCustomProcedures);
+    return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
   }, [patientData?.assignedDoctorId]);
 
-  // Merge custom procedures and standard presets, prioritizing custom default prices
-  const mergedPresets = STANDARD_DENTAL_PROCEDURES.map(p => ({ ...p }));
-  customProcedures.forEach(cp => {
-    const existingIndex = mergedPresets.findIndex(sp => sp.name.toLowerCase() === cp.name.toLowerCase());
-    if (existingIndex !== -1) {
-      mergedPresets[existingIndex].defaultCost = cp.defaultCost;
-    } else {
-      mergedPresets.push({ name: cp.name, defaultCost: cp.defaultCost });
-    }
-  });
-  const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
+  // Merge custom procedures and standard presets, prioritizing current org default prices
+  const mergedPresets = React.useMemo(
+    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, customProcedures),
+    [customProcedures]
+  );
+  const [billDate, setBillDate] = useState(() => getLocalTodayYMD());
   const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
   const [customNumbers, setCustomNumbers] = useState({ billId: '', invoiceNumber: '', receiptNumber: '' });
   const [overallDiscount, setOverallDiscount] = useState('');
@@ -109,6 +242,14 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
         cur.status = d === 0 && sub > 0 ? 'Paid' : ((parseFloat(cur.paidAmount) || 0) > 0 ? 'Partial' : (sub > 0 ? 'Pending' : cur.status));
       } else {
         cur[field] = value;
+        if (field === 'description' && (cur.price === '' || cur.price === undefined)) {
+          const match = mergedPresets.find(
+            (p) => p.name.toLowerCase() === String(value || '').trim().toLowerCase()
+          );
+          if (match && match.defaultCost > 0) {
+            cur.price = match.defaultCost;
+          }
+        }
         // Calculate item subtotal
         const qty = parseFloat(field === 'qty' ? value : cur.qty) || 0;
         const price = parseFloat(field === 'price' ? value : cur.price) || 0;
@@ -475,8 +616,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
               <label className="text-[10px] font-black text-indigo-700 uppercase tracking-widest flex items-center gap-1">
                 <Calendar className="w-3 h-3 text-indigo-600" /> Invoice / Bill Date
               </label>
-              <input 
-                type="date"
+              <DateInput 
                 value={billDate}
                 onChange={e => setBillDate(e.target.value)}
                 className="mt-1 w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1 text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500 shadow-2xs"
@@ -507,7 +647,12 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
             </div>
 
             <div className="space-y-3.5">
-              {items.map((item, idx) => (
+              {items.map((item, idx) => {
+                const matchedProc = mergedPresets.find(
+                  (p) => p.name.toLowerCase() === String(item.description || '').trim().toLowerCase()
+                );
+                const serviceColor = matchedProc?.color || '';
+                return (
                 <div key={idx} className="bg-slate-50/80 p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-3 relative hover:border-indigo-200 transition-colors">
                   {/* TOP ROW: Procedure Label + Presets Selector + Delete Button */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -524,18 +669,11 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                       {/* Preset selector */}
                       <div className="flex items-center gap-1.5">
                         <span className="text-[10px] font-bold text-indigo-600 whitespace-nowrap hidden sm:inline">Presets:</span>
-                        <select
-                          onChange={(e) => handlePresetSelect(idx, e.target.value)}
-                          className="border border-slate-300 hover:border-indigo-400 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 outline-none bg-white cursor-pointer shadow-2xs max-w-[220px]"
-                          defaultValue=""
-                        >
-                          <option value="" disabled>Select from Presets...</option>
-                          {mergedPresets.map(proc => (
-                            <option key={proc.name} value={proc.name}>
-                              {proc.name.replace(/ Treatment| Placement| Surgery/g, '')}
-                            </option>
-                          ))}
-                        </select>
+                        <BillingPresetDropdown
+                          presets={mergedPresets}
+                          selectedName={item.description}
+                          onSelect={(val) => handlePresetSelect(idx, val)}
+                        />
                       </div>
 
                       {/* Remove Button */}
@@ -553,16 +691,17 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                   </div>
 
                   {/* FULL WIDTH BIG TEXT INPUT FOR PROCEDURE DESCRIPTION */}
-                  <div>
-                    <input
-                      type="text"
-                      placeholder="Type procedure name, cap specification, tooth #, or custom treatment description..."
-                      required
-                      value={item.description}
-                      onChange={(e) => handleItemChange(idx, 'description', e.target.value)}
-                      className="w-full border border-slate-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none bg-white shadow-inner placeholder:text-slate-400 transition-all leading-normal"
-                    />
-                  </div>
+                  <ServiceSuggestionInput
+                    value={item.description}
+                    services={mergedPresets}
+                    required
+                    minDropdownWidth={620}
+                    placeholder="Type procedure name, cap specification, tooth #, or custom treatment description..."
+                    onChange={(val) => handleItemChange(idx, 'description', val)}
+                    onSelectService={(srv) => handlePresetSelect(idx, srv.name)}
+                    dropdownHeader="Dental & Clinic Services"
+                    className="w-full border border-slate-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none bg-white shadow-inner placeholder:text-slate-400 transition-all leading-normal"
+                  />
 
                   {/* FINANCIALS & PER-TREATMENT PAYMENT DETAILS */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2.5 pt-2 border-t border-slate-200/80 items-end">
@@ -684,7 +823,8 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -908,10 +1048,10 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
               date: generatedBill.date || new Date().toISOString(),
               patientName: generatedBill.patientName,
               patientId: generatedBill.patientId || 'N/A',
-              patientPhone: generatedBill.patientPhone || patient?.mobile || patient?.phone,
-              patientAddress: generatedBill.patientAddress || patient?.address,
-              gender: patient?.gender,
-              age: patient?.age,
+              patientPhone: generatedBill.patientPhone || patientData?.mobile || patientData?.phone,
+              patientAddress: generatedBill.patientAddress || patientData?.address,
+              gender: patientData?.gender,
+              age: patientData?.age,
               doctorName: generatedBill.doctorName || 'N/A',
               doctorId: generatedBill.doctorId,
               doctorStamp: generatedBill.doctorStamp,

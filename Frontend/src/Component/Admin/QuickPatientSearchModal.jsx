@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, X, User, Phone, CalendarPlus, Wallet, ArrowRight, Loader2, Clock } from 'lucide-react';
 import api from '../../services/api';
+import OviaanSourceBadge from '../../components/common/OviaanSourceBadge';
 
 const QuickPatientSearchModal = ({ isOpen, onClose, onSelectPatient, onRebook, onOpenBilling }) => {
   const [query, setQuery] = useState('');
@@ -128,7 +129,10 @@ const QuickPatientSearchModal = ({ isOpen, onClose, onSelectPatient, onRebook, o
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold text-slate-900 dark:text-white truncate">{name}</span>
+                        <span className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-white truncate">
+                          <OviaanSourceBadge record={p} size="xs" />
+                          <span className="truncate">{name}</span>
+                        </span>
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-gray-700 text-slate-600 dark:text-gray-300">
                           {p.patientId}
                         </span>

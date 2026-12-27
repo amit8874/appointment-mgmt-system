@@ -9,6 +9,8 @@ import {
 import { dentalLabApi, patientApi } from '../../../services/api';
 import { toast } from 'react-toastify';
 import { format } from 'date-fns';
+import DateInput from '../../../components/common/DateInput';
+import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const LabWorkDashboard = () => {
   const [activeTab, setActiveTab] = useState('cases'); // 'cases' or 'labs'
@@ -314,8 +316,7 @@ const LabWorkDashboard = () => {
             {/* Start Date */}
             <div className="flex flex-col gap-1.5">
               <label className="text-[10px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-wider">From Date</label>
-              <input
-                type="date"
+              <DateInput
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
@@ -325,8 +326,7 @@ const LabWorkDashboard = () => {
             {/* End Date */}
             <div className="flex flex-col gap-1.5">
               <label className="text-[10px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-wider">To Date</label>
-              <input
-                type="date"
+              <DateInput
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
@@ -929,7 +929,7 @@ const LabWorkDashboard = () => {
                       const newStatus = e.target.value;
                       const updates = { ...editingCase, status: newStatus };
                       if (newStatus === 'Received' && !editingCase.receivedDate) {
-                        updates.receivedDate = new Date().toISOString().split('T')[0];
+                        updates.receivedDate = getLocalTodayYMD();
                       }
                       setEditingCase(updates);
                     }}
@@ -945,19 +945,17 @@ const LabWorkDashboard = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div className="flex flex-col gap-1">
                   <label className="text-[9px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-widest">Sending Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
-                    value={editingCase.sendingDate ? new Date(editingCase.sendingDate).toISOString().split('T')[0] : ''}
+                    value={editingCase.sendingDate ? formatDateToYMD(editingCase.sendingDate) : ''}
                     onChange={(e) => setEditingCase({ ...editingCase, sendingDate: e.target.value })}
                     className="border border-slate-200 dark:border-gray-700 rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-gray-900 outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
                   <label className="text-[9px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-widest">Expected Return Date</label>
-                  <input
-                    type="date"
-                    value={editingCase.expectedReturnDate ? new Date(editingCase.expectedReturnDate).toISOString().split('T')[0] : ''}
+                  <DateInput
+                    value={editingCase.expectedReturnDate ? formatDateToYMD(editingCase.expectedReturnDate) : ''}
                     onChange={(e) => setEditingCase({ ...editingCase, expectedReturnDate: e.target.value })}
                     className="border border-slate-200 dark:border-gray-700 rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-gray-900 outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
                   />
@@ -967,9 +965,8 @@ const LabWorkDashboard = () => {
               {editingCase.status === 'Received' && (
                 <div className="flex flex-col gap-1">
                   <label className="text-[9px] font-bold text-slate-400 dark:text-gray-500 uppercase tracking-widest">Received Date</label>
-                  <input
-                    type="date"
-                    value={editingCase.receivedDate ? new Date(editingCase.receivedDate).toISOString().split('T')[0] : ''}
+                  <DateInput
+                    value={editingCase.receivedDate ? formatDateToYMD(editingCase.receivedDate) : ''}
                     onChange={(e) => setEditingCase({ ...editingCase, receivedDate: e.target.value })}
                     className="border border-slate-200 dark:border-gray-700 rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-gray-900 outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
                   />

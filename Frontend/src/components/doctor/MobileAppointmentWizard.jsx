@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { extractCleanNameAndDesignation } from '../../utils/patientNameUtils';
+import DateInput from '../common/DateInput';
+import PhonePatientSelector from '../common/PhonePatientSelector';
 
 const categorizeSlotsHelper = (slots = []) => {
   const morning = [];
@@ -90,6 +92,8 @@ const MobileAppointmentWizard = ({
   setExistingPatients,
   isCheckingPhone,
   handleUseExistingPatient,
+  handleRegisterNewPatient,
+  onClearLinkedPatient,
   nameSearchResults = [],
   showNameSuggestions,
   handleSelectPatientByName,
@@ -182,7 +186,12 @@ const MobileAppointmentWizard = ({
                 key={`${title}-${idx}`}
                 type="button"
                 disabled={isBooked}
-                onClick={() => setFormData((prev) => ({ ...prev, appointmentTime: slotTime }))}
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    appointmentTime: isSelected ? '' : slotTime,
+                  }))
+                }
                 className={`py-2 px-1.5 rounded-xl text-xs font-semibold border transition-all text-center truncate cursor-pointer ${
                   isSelected
                     ? 'bg-[#5120C8] text-white border-[#5120C8] shadow-sm'
@@ -203,7 +212,7 @@ const MobileAppointmentWizard = ({
   return (
     <div className="md:hidden oviaan-doctor-surface min-h-screen pb-24 flex flex-col">
       {/* Sticky Wizard Header */}
-      <header className="sticky top-0 z-20 bg-[#F7F5FF]/95 backdrop-blur-md border-b border-[#E9E3FF]">
+      <header className="sticky top-0 z-20 pt-[env(safe-area-inset-top)] bg-[#F7F5FF]/95 backdrop-blur-md border-b border-[#E9E3FF]">
         <div className="px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -257,7 +266,12 @@ const MobileAppointmentWizard = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (onClearLinkedPatient) {
+                          onClearLinkedPatient();
+                          return;
+                        }
                         setSelectedExistingId(null);
+                        setExistingPatients([]);
                         setFormData((prev) => ({
                           ...prev,
                           fullName: '',
@@ -382,45 +396,33 @@ const MobileAppointmentWizard = ({
                     Checking existing patient...
                   </p>
                 )}
+                {!isCheckingPhone && existingPatients.length > 1 && !selectedExistingId && (
+                  <p className="text-[11px] text-amber-600 font-semibold mt-1">
+                    Multiple patients share this number — pick one below or register new.
+                  </p>
+                )}
               </div>
 
-              {/* Family / Existing patients on same phone */}
-              {existingPatients.length > 1 && (
-                <div className="bg-[#EDE7FF]/70 border border-[#DFD5FF] rounded-2xl p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-[#5120C8]">
-                      Existing patient(s) on this number:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setExistingPatients([])}
-                      className="text-xs text-slate-500 cursor-pointer"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {existingPatients.map((p) => {
-                      const { cleanFullName, designation } = extractCleanNameAndDesignation(p);
-                      const isCurrent = selectedExistingId === (p.patientId || p._id);
-                      return (
-                        <button
-                          key={p._id}
-                          type="button"
-                          onClick={() => handleUseExistingPatient(p)}
-                          className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer ${
-                            isCurrent
-                              ? 'bg-[#5120C8] text-white border-[#5120C8]'
-                              : 'bg-white text-[#1E1B4B] border-[#DFD5FF]'
-                          }`}
-                        >
-                          {designation} {cleanFullName}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              {/* Family / Existing patients on same phone + Register New option */}
+              <PhonePatientSelector
+                existingPatients={existingPatients}
+                selectedExistingId={selectedExistingId}
+                onSelectPatient={handleUseExistingPatient}
+                onRegisterNewPatient={
+                  handleRegisterNewPatient ||
+                  (() => {
+                    setSelectedExistingId(null);
+                    setFormData((prev) => ({
+                      ...prev,
+                      fullName: '',
+                      age: '',
+                      patientId: generatedPatientId || prev.patientId,
+                    }));
+                  })
+                }
+                onDismiss={() => setExistingPatients([])}
+                variant="mobile"
+              />
 
               {/* Age & Age Type (Optional) */}
               <div className="grid grid-cols-2 gap-3">
@@ -796,10 +798,9 @@ const MobileAppointmentWizard = ({
                   <label htmlFor="mobile-appt-date" className="text-[11px] text-slate-500 font-medium block">
                     Appointment Date ({formatReadableDate(formData.appointmentDate)})
                   </label>
-                  <input
+                  <DateInput
                     id="mobile-appt-date"
                     ref={dateInputRef}
-                    type="date"
                     name="appointmentDate"
                     value={formData.appointmentDate}
                     onChange={handleChange}

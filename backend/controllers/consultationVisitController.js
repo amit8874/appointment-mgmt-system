@@ -1,20 +1,12 @@
 import ConsultationVisit from '../models/ConsultationVisit.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { getIstDateYMD, addDaysToIstYMD } from '../utils/dateUtils.js';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const getLocalTodayStr = () => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
+const getLocalTodayStr = () => getIstDateYMD();
 
-const addDaysToDateStr = (dateStr, days) => {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(y, m - 1, d + days);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-};
+const addDaysToDateStr = (dateStr, days) => addDaysToIstYMD(days, dateStr);
 
 const summarizeVisits = (visits) => {
   let totalVisits = 0;
@@ -371,6 +363,19 @@ export const deleteConsultationVisit = async (req, res) => {
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Consultation visit not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: deleted.organizationId || organizationId,
+      category: 'Expenses',
+      itemType: 'Consultation Visit',
+      title: deleted.doctorName ? `Dr. ${deleted.doctorName}` : 'Consultation Visit',
+      subtitle: [deleted.visitDate ? formatShortDate(deleted.visitDate) : '', deleted.fee ? `₹${deleted.fee}` : ''].filter(Boolean).join(' • '),
+      clientName: deleted.patientName || '',
+      location: 'Consultation Visits',
+      modelName: 'ConsultationVisit',
+      doc: deleted,
+    });
 
     res.json({ success: true, message: 'Consultation visit deleted successfully' });
   } catch (error) {

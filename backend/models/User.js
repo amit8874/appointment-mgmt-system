@@ -31,12 +31,6 @@ const userSchema = new mongoose.Schema({
     minlength: [6, 'Password must be at least 6 characters'],
     trim: true,
   },
-  // Store plain password for super admin viewing (NOT hashed - for admin recovery only)
-  plainPassword: {
-    type: String,
-    select: false, // Don't include in regular queries
-    trim: true,
-  },
   age: {
     type: Number,
     min: [0, 'Age must be positive'],
@@ -129,6 +123,25 @@ const userSchema = new mongoose.Schema({
   },
   otpExpires: {
     type: Date,
+  },
+  clinicalSignature: {
+    mode: { type: String, trim: true }, // 'type' | 'draw' | 'upload'
+    text: { type: String, trim: true },
+    font: { type: String, trim: true },
+    dataUrl: { type: String },
+    signedByName: { type: String, trim: true },
+    updatedAt: { type: Date },
+  },
+  themePreference: {
+    colorMode: { type: String, enum: ['light', 'dark', 'system'], default: 'light' },
+    presetId: { type: String, trim: true, default: 'oviaan' },
+    themeName: { type: String, trim: true, default: 'Oviaan' },
+    accentColor: { type: String, trim: true, default: '#5B1DB1' },
+    isCustom: { type: Boolean, default: false },
+  },
+  newYearCelebration: {
+    celebratedYear: { type: Number, default: null },
+    trashedYear: { type: Number, default: null },
   },
   createdAt: {
     type: Date,

@@ -8,6 +8,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { whatsappCreditsApi } from '../services/api';
 import { toast } from 'react-toastify';
+import MorningReminderSettingCard from '../components/common/MorningReminderSettingCard';
 
 const WhatsAppCredits = () => {
   const { user } = useAuth();
@@ -112,6 +113,16 @@ const WhatsAppCredits = () => {
           </div>
         )}
       </div>
+
+      {/* Automatic 8:30 AM Patient Reminder Control (Disabled by Default) */}
+      <MorningReminderSettingCard
+        enabled={balance?.morningAppointmentReminderEnabled === true}
+        onChange={(nextEnabled) =>
+          setBalance((prev) =>
+            prev ? { ...prev, morningAppointmentReminderEnabled: nextEnabled } : prev
+          )
+        }
+      />
 
       {/* Low Credit Warning */}
       {balance && balance.totalAvailable > 0 && balance.totalAvailable < 50 && (
@@ -345,7 +356,7 @@ const WhatsAppCredits = () => {
                     >
                       <td className="px-6 py-4">
                         <p className="text-sm font-bold text-slate-900 dark:text-white">
-                          {new Date(tx.createdAt).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          {new Date(tx.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                         </p>
                         <p className="text-[10px] font-bold text-slate-400 uppercase">
                           {new Date(tx.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}

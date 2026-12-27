@@ -1,5 +1,6 @@
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
+import { safeTimingCompare } from './securityHelpers.js';
 
 let razorpayInstance = null;
 
@@ -59,6 +60,9 @@ export const verifyPayment = (orderId, paymentId, signature) => {
     if (!process.env.RAZORPAY_KEY_SECRET) {
       throw new Error('Razorpay secret not configured');
     }
+    if (!orderId || !paymentId || !signature) {
+      return false;
+    }
 
     const text = `${orderId}|${paymentId}`;
     const generatedSignature = crypto
@@ -66,7 +70,7 @@ export const verifyPayment = (orderId, paymentId, signature) => {
       .update(text)
       .digest('hex');
 
-    return generatedSignature === signature;
+    return safeTimingCompare(generatedSignature, String(signature));
   } catch (error) {
     console.error('Verify payment error:', error);
     return false;

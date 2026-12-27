@@ -12,6 +12,7 @@ import {
     ArrowRight
 } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { formatDateToYMD, getLocalTodayYMD } from '../../utils/dateUtils';
 
 const DashboardContent = () => {
     const navigate = useNavigate();
@@ -86,8 +87,8 @@ const DashboardContent = () => {
                 const apptResponse = await api.get(`/appointments/patient-appointments/${patientId}`);
                 if (apptResponse.status === 200) {
                     const data = apptResponse.data;
-                    const today = new Date().toISOString().split('T')[0];
-                    const upcoming = data.filter(a => a.status !== 'cancelled' && a.date >= today)
+                    const today = getLocalTodayYMD();
+                    const upcoming = data.filter(a => a.status !== 'cancelled' && (formatDateToYMD(a.date) || '') >= today)
                         .sort((a, b) => new Date(a.date) - new Date(b.date));
                     setAppointments(upcoming);
                 }

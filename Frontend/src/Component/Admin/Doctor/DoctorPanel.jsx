@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import Pagination from "../../../components/common/Pagination";
 import { DoctorCardSkeleton } from "../../../components/Shared/DoctorSkeletons";
 import { getDoctorPhoto } from "../../../utils/doctorUtils";
+import { formatDateDDMMYYYY } from "../../../utils/dateUtils";
 
 // Sub-components
 const InfoCard = ({ title, children, icon: Icon, className = "" }) => (
@@ -515,7 +516,7 @@ const DoctorPanel = ({
                             <div className="ml-3">
                               <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Date of Birth</p>
                               <p className="text-sm text-gray-900 dark:text-white">
-                                {selectedDoctor.dob ? new Date(selectedDoctor.dob).toLocaleDateString() : 'N/A'}
+                                {selectedDoctor.dob ? formatDateDDMMYYYY(selectedDoctor.dob, 'N/A') : 'N/A'}
                               </p>
                             </div>
                           </div>

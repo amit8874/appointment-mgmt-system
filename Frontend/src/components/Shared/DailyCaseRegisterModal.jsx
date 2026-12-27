@@ -2,12 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { X, Calendar, User, Download, Loader2, FileText } from 'lucide-react';
 import { billingApi, centralDoctorApi } from '../../services/api';
 import { toast } from 'react-toastify';
+import DateInput from '../common/DateInput';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 const DailyCaseRegisterModal = ({ isOpen, onClose }) => {
   const [dateMode, setDateMode] = useState('single'); // 'single' or 'range'
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().substring(0, 10));
-  const [startDate, setStartDate] = useState(new Date().toISOString().substring(0, 10));
-  const [endDate, setEndDate] = useState(new Date().toISOString().substring(0, 10));
+  const [selectedDate, setSelectedDate] = useState(getLocalTodayYMD);
+  const [startDate, setStartDate] = useState(getLocalTodayYMD);
+  const [endDate, setEndDate] = useState(getLocalTodayYMD);
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   
   const [doctors, setDoctors] = useState([]);
@@ -169,8 +171,7 @@ const DailyCaseRegisterModal = ({ isOpen, onClose }) => {
               <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Select Date</label>
               <div className="relative">
                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
-                  type="date"
+                <DateInput
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 border border-gray-255 dark:border-gray-650 bg-white dark:bg-gray-750 text-xs font-bold rounded-xl outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 text-gray-700 dark:text-white"
@@ -183,8 +184,7 @@ const DailyCaseRegisterModal = ({ isOpen, onClose }) => {
                 <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Start Date</label>
                 <div className="relative">
                   <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type="date"
+                  <DateInput
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 border border-gray-255 dark:border-gray-650 bg-white dark:bg-gray-750 text-xs font-bold rounded-xl outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 text-gray-700 dark:text-white"
@@ -195,8 +195,7 @@ const DailyCaseRegisterModal = ({ isOpen, onClose }) => {
                 <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">End Date</label>
                 <div className="relative">
                   <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type="date"
+                  <DateInput
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 border border-gray-255 dark:border-gray-650 bg-white dark:bg-gray-750 text-xs font-bold rounded-xl outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 text-gray-700 dark:text-white"

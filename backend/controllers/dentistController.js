@@ -5,7 +5,15 @@ import Appointment from '../models/Appointment.js';
 import Billing from '../models/Billing.js';
 import DentalProcedureMaster from '../models/DentalProcedureMaster.js';
 import mongoose from 'mongoose';
-import { resolveS3UrlIfNeeded, deleteFileFromS3 } from '../services/s3Service.js';
+import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import {
+  getMergedServicesForOrganization,
+  upsertServiceAndOrgPrice,
+  upsertServicesBulk,
+  updateOrganizationService,
+  deleteOrganizationService,
+} from '../utils/serviceCatalogHelper.js';
 
 const resolveDoctorUserId = async (doctorIdStr, tenantId) => {
   if (!doctorIdStr) return null;
@@ -100,65 +108,6 @@ const resolvePatientObjectId = async (patientId, organizationId) => {
   return patient._id;
 };
 
-/**
- * Safely upsert a procedure in DentalProcedureMaster without throwing E11000 duplicate key error
- */
-const upsertCustomProcedureMaster = async (organizationId, doctorId, procedureName, cost) => {
-  if (!procedureName || !procedureName.trim()) return null;
-  const trimmed = procedureName.trim();
-  const nameRegex = new RegExp(`^${trimmed.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}$`, 'i');
-  const defaultCost = Number(cost) || 0;
-
-  try {
-    // 1. Try finding by doctorId and name
-    let doc = await DentalProcedureMaster.findOne({
-      organizationId,
-      doctorId,
-      name: nameRegex
-    });
-
-    if (doc) {
-      doc.defaultCost = defaultCost;
-      doc.name = trimmed;
-      doc.isActive = true;
-      return await doc.save();
-    }
-
-    // 2. Try upserting
-    return await DentalProcedureMaster.findOneAndUpdate(
-      {
-        organizationId,
-        doctorId,
-        name: nameRegex
-      },
-      {
-        organizationId,
-        doctorId,
-        name: trimmed,
-        defaultCost,
-        isActive: true
-      },
-      { upsert: true, new: true }
-    );
-  } catch (err) {
-    if (err.code === 11000) {
-      // Legacy index name_1_organizationId_1 hit: update existing without duplicate error
-      try {
-        return await DentalProcedureMaster.findOneAndUpdate(
-          { organizationId, name: nameRegex },
-          { defaultCost, isActive: true },
-          { new: true }
-        );
-      } catch (innerErr) {
-        console.warn('Could not update procedure master after duplicate key:', innerErr.message);
-      }
-    } else {
-      console.warn('Could not auto-save custom procedure master:', err.message);
-    }
-  }
-  return null;
-};
-
 // ==========================================
 // DENTIST DASHBOARD ENDPOINTS
 // ==========================================
@@ -204,7 +153,7 @@ export const getDentistDashboard = async (req, res) => {
     const todayAppointments = await Appointment.find({
       organizationId,
       date: { $gte: startOfDay, $lte: endOfDay }
-    }).populate('patientId', 'name mobile gender age');
+    }).populate('patientId', 'name mobile gender age isOviaanBooked bookingSource');
 
     // Filter appointments for doctors who are dentists or organizations with dental-specific notes
     // For dashboard simplicity, list all dental appointments or first 10
@@ -218,7 +167,7 @@ export const getDentistDashboard = async (req, res) => {
         { dueAmount: { $gt: 1000 } }
       ]
     })
-      .populate('patientId', 'name patientId mobile')
+      .populate('patientId', 'name patientId mobile isOviaanBooked bookingSource')
       .sort({ dueAmount: -1, priority: 1 })
       .limit(10);
 
@@ -321,10 +270,9 @@ export const createTreatment = async (req, res) => {
 
     await newTreatment.save();
 
-    // Auto-upsert custom procedure price for this doctor
-    const activeDoctorId = newTreatment.doctorId || req.user?._id;
-    if (activeDoctorId && procedure && estimatedCost !== undefined) {
-      await upsertCustomProcedureMaster(organizationId, activeDoctorId, procedure, estimatedCost);
+    // Auto-upsert service in global catalog and save per-organization price
+    if (procedure) {
+      await upsertServiceAndOrgPrice(organizationId, procedure, estimatedCost);
     }
 
     res.status(201).json(newTreatment);
@@ -359,12 +307,11 @@ export const updateTreatment = async (req, res) => {
 
     await treatment.save();
 
-    // Auto-upsert custom procedure price for this doctor on update
+    // Auto-upsert service in global catalog and save per-organization price on update
     const activeProcedure = procedure !== undefined ? procedure : treatment.procedure;
     const activeCost = estimatedCost !== undefined ? estimatedCost : treatment.estimatedCost;
-    const activeDoctorId = await resolveDoctorUserId(req.body.doctorId, organizationId) || treatment.doctorId || req.user?._id;
-    if (activeProcedure && activeCost !== undefined && activeDoctorId) {
-      await upsertCustomProcedureMaster(organizationId, activeDoctorId, activeProcedure, activeCost);
+    if (activeProcedure && activeCost !== undefined) {
+      await upsertServiceAndOrgPrice(organizationId, activeProcedure, activeCost);
     }
 
     res.json(treatment);
@@ -384,6 +331,19 @@ export const deleteTreatment = async (req, res) => {
     if (!treatment) {
       return res.status(404).json({ message: 'Dental treatment record not found' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: treatment.organizationId || organizationId,
+      category: 'Dental & Lab',
+      itemType: 'Dental Treatment',
+      title: treatment.treatmentName || treatment.procedure || `Tooth ${treatment.toothNumber || ''}`.trim() || 'Dental Treatment',
+      subtitle: [treatment.toothNumber ? `Tooth #${treatment.toothNumber}` : '', treatment.cost ? `₹${treatment.cost}` : ''].filter(Boolean).join(' • '),
+      patientId: treatment.patientId || null,
+      location: 'Dental Treatments',
+      modelName: 'DentalTreatment',
+      doc: treatment,
+    });
 
     res.json({ message: 'Dental treatment plan deleted successfully' });
   } catch (error) {
@@ -526,15 +486,20 @@ export const deleteDentalImage = async (req, res) => {
       return res.status(404).json({ message: 'Dental image record not found' });
     }
 
-    // Permanently remove image file from S3 if key is present
     const keyToDelete = image.s3Key || image.publicId;
-    if (keyToDelete) {
-      try {
-        await deleteFileFromS3(keyToDelete);
-      } catch (s3Err) {
-        console.warn(`[deleteDentalImage] Could not delete file from S3 (${keyToDelete}):`, s3Err.message);
-      }
-    }
+    await moveToTrash({
+      req,
+      organizationId: image.organizationId || organizationId,
+      category: 'Dental & Lab',
+      itemType: 'Dental Image',
+      title: image.imageType || 'Dental Image',
+      subtitle: formatShortDate(image.date || image.createdAt),
+      patientId: image.patientId || null,
+      location: 'Dental Images',
+      modelName: 'DentalImage',
+      doc: image,
+      s3KeysToDeleteOnPurge: keyToDelete ? [keyToDelete] : [],
+    });
 
     res.json({ message: 'Dental image deleted successfully' });
   } catch (error) {
@@ -547,34 +512,11 @@ export const deleteDentalImage = async (req, res) => {
 // CUSTOM PROCEDURES MASTER ENDPOINTS
 // ==========================================
 
-// Get custom procedures master list for organization
+// Get merged global + current organization procedures master list
 export const getCustomProcedures = async (req, res) => {
   try {
     const organizationId = req.tenantId;
-    const doctorIdQuery = req.query.doctorId;
-    const doctorId = await resolveDoctorUserId(doctorIdQuery, organizationId) || req.user?._id;
-
-    const procedures = await DentalProcedureMaster.find({ 
-      organizationId,
-      isActive: true,
-      $or: [
-        { doctorId },
-        { doctorId: null },
-        { doctorId: { $exists: false } }
-      ]
-    }).sort({ name: 1 });
-
-    // Merge in memory to prioritize the doctor's custom price over organization defaults
-    const mergedMap = {};
-    procedures.forEach(p => {
-      const key = p.name.toLowerCase();
-      const existing = mergedMap[key];
-      if (!existing || (!existing.doctorId && p.doctorId)) {
-        mergedMap[key] = p;
-      }
-    });
-
-    const mergedProcedures = Object.values(mergedMap).sort((a, b) => a.name.localeCompare(b.name));
+    const mergedProcedures = await getMergedServicesForOrganization(organizationId);
     res.json(mergedProcedures);
   } catch (error) {
     console.error('Error fetching custom dental procedures:', error);
@@ -582,25 +524,102 @@ export const getCustomProcedures = async (req, res) => {
   }
 };
 
-// Create or update a custom procedure master entry for this doctor
+// Create or update a service globally + per-organization price/color/description override
 export const createCustomProcedure = async (req, res) => {
   try {
     const organizationId = req.tenantId;
-    const doctorId = req.user?._id;
-    const { name, defaultCost } = req.body;
+    const { name, defaultCost, color, description } = req.body;
 
     if (!name || !name.trim()) {
       return res.status(400).json({ message: 'Procedure name is required' });
     }
 
     const trimmedName = name.trim();
+    const hasMeta =
+      (typeof color === 'string' && color.trim().length > 0) ||
+      (typeof description === 'string' && description.trim().length > 0);
+    const updatedProcedure = await upsertServiceAndOrgPrice(
+      organizationId,
+      trimmedName,
+      defaultCost,
+      {
+        allowZeroOverwrite: hasMeta,
+        color: typeof color === 'string' ? color : undefined,
+        description: typeof description === 'string' ? description : undefined,
+      }
+    );
 
-    // Upsert (update or insert) safely for this doctor and organization
-    const updatedProcedure = await upsertCustomProcedureMaster(organizationId, doctorId, trimmedName, defaultCost);
-
-    res.status(200).json(updatedProcedure);
+    res.status(200).json(
+      updatedProcedure || {
+        name: trimmedName,
+        defaultCost: Number(defaultCost) || 0,
+        color: color || '',
+        description: description || '',
+      }
+    );
   } catch (error) {
     console.error('Error saving custom dental procedure:', error);
     res.status(500).json({ message: 'Error saving custom dental procedure', error: error.message });
+  }
+};
+
+// Update an organization's service (price, color, description, name)
+export const updateCustomProcedure = async (req, res) => {
+  try {
+    const organizationId = req.tenantId;
+    const { id } = req.params;
+    const { name, defaultCost, color, description, previousName } = req.body;
+
+    const updated = await updateOrganizationService(organizationId, id, {
+      name,
+      defaultCost,
+      color,
+      description,
+      previousName,
+    });
+
+    if (!updated) {
+      return res.status(404).json({ message: 'Service not found or name missing' });
+    }
+
+    res.status(200).json(updated);
+  } catch (error) {
+    console.error('Error updating custom dental procedure:', error);
+    res.status(500).json({ message: 'Error updating custom dental procedure', error: error.message });
+  }
+};
+
+// Remove/hide a service for this organization only
+export const deleteCustomProcedure = async (req, res) => {
+  try {
+    const organizationId = req.tenantId;
+    const { id } = req.params;
+    const serviceName = req.query?.name || req.body?.name || '';
+
+    const result = await deleteOrganizationService(organizationId, id, serviceName);
+    if (result?.protected) {
+      return res.status(400).json({ message: result.message || 'Consultation Fee cannot be deleted.' });
+    }
+    if (!result?.deleted) {
+      return res.status(404).json({ message: 'Service not found' });
+    }
+
+    res.status(200).json({ message: 'Service removed from clinic' });
+  } catch (error) {
+    console.error('Error deleting custom dental procedure:', error);
+    res.status(500).json({ message: 'Error deleting custom dental procedure', error: error.message });
+  }
+};
+
+// Bulk sync services globally + per-organization price overrides
+export const syncCustomProceduresBulk = async (req, res) => {
+  try {
+    const organizationId = req.tenantId;
+    const { procedures = [] } = req.body;
+    const saved = await upsertServicesBulk(organizationId, procedures);
+    res.status(200).json({ success: true, count: saved.length });
+  } catch (error) {
+    console.error('Error bulk syncing dental procedures:', error);
+    res.status(500).json({ message: 'Error syncing dental procedures', error: error.message });
   }
 };

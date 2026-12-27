@@ -30,13 +30,28 @@ export const checkSubscription = async (req, res, next) => {
 
     const subscription = await Subscription.findOne({ organizationId: orgId });
 
-    // Check if organization or subscription is in trial
-    if (organization.status === 'trial' || organization.isTrialActive || subscription?.status === 'trial') {
-      const trialEndDate = organization.trialEndDate || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
-      const gracePeriod = new Date(trialEndDate.getTime() + 7 * 24 * 60 * 60 * 1000); // 7 day grace period
+    // Check if organization or subscription is actively in trial (and not already expired/cancelled/active paid)
+    const isTrialCandidate = subscription
+      ? subscription.status === 'trial'
+      : (organization.status === 'trial' || organization.isTrialActive);
+
+    if (isTrialCandidate && organization.status !== 'inactive' && organization.status !== 'suspended') {
+      const resolvedTrialEnd =
+        organization.trialEndDate ||
+        subscription?.trialEndDate ||
+        (organization.createdAt
+          ? new Date(new Date(organization.createdAt).getTime() + 14 * 24 * 60 * 60 * 1000)
+          : null);
+
+      if (!resolvedTrialEnd || Number.isNaN(new Date(resolvedTrialEnd).getTime())) {
+        return debugResponse(403, 'TRIAL_EXPIRED', 'Trial period has expired. Please subscribe to continue.');
+      }
+
+      const gracePeriod = new Date(new Date(resolvedTrialEnd).getTime() + 7 * 24 * 60 * 60 * 1000); // 7 day grace period
       if (new Date() > gracePeriod) {
         return debugResponse(403, 'TRIAL_EXPIRED', 'Trial period has expired. Please subscribe to continue.', `gracePeriod=${gracePeriod}`);
       }
+      if (subscription) req.subscription = subscription;
       return next();
     }
 

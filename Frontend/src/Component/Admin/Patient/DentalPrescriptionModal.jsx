@@ -28,9 +28,19 @@ import { toast } from 'react-toastify';
 import { format, addDays } from 'date-fns';
 import { useAuth } from '../../../context/AuthContext';
 import { medicalRecordApi, appointmentApi, patientApi, centralDoctorApi, dentistApi } from '../../../services/api';
-import { getUpperArchTeeth, getLowerArchTeeth, getToothDisplayName, getToothLabel } from './dentalUtils';
+import {
+  getUpperArchTeeth,
+  getLowerArchTeeth,
+  getToothDisplayName,
+  getToothLabel,
+  STANDARD_DENTAL_PROCEDURES,
+  mergeServiceSuggestions,
+  getDeterministicServiceColor,
+} from './dentalUtils';
 import DentalMedicineAutocomplete, { CLINIC_PAD_MEDICINES, saveDoctorCustomMedicine } from './DentalMedicineAutocomplete';
 import RealisticDentalOdontogram from './RealisticDentalOdontogram';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
+import DateInput from '../../../components/common/DateInput';
 
 // Common dental medicines presets
 const COMMON_DENTAL_MEDS = [
@@ -119,9 +129,24 @@ const DentalPrescriptionModal = ({
   const [amountPaid, setAmountPaid] = useState('');
   const [amountDue, setAmountDue] = useState('');
   const [patientTreatmentsList, setPatientTreatmentsList] = useState([]);
+  const [customProcedures, setCustomProcedures] = useState([]);
 
-  // Fetch patient's existing dental treatments for instant recommendations
+  const fetchCustomProcedures = () => {
+    dentistApi.getCustomProcedures()
+      .then((res) => setCustomProcedures(Array.isArray(res) ? res : []))
+      .catch((err) => console.warn('Could not fetch global/org services in dental prescription:', err));
+  };
+
+  const mergedServices = React.useMemo(
+    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, customProcedures),
+    [customProcedures]
+  );
+
+  // Fetch patient's existing dental treatments & shared services catalog
   useEffect(() => {
+    if (!isOpen) return;
+    fetchCustomProcedures();
+    window.addEventListener('clinicServicesUpdated', fetchCustomProcedures);
     const pId = patient?._id || patient?.patientId || patient?.id;
     if (pId) {
       dentistApi.getPatientTreatments(pId)
@@ -132,7 +157,8 @@ const DentalPrescriptionModal = ({
           console.warn("Could not fetch patient treatments for prescription fee suggestions:", err);
         });
     }
-  }, [patient]);
+    return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
+  }, [patient, isOpen]);
 
   // Recalculate totals helper
   const recalculateTotals = (cVal, xVal, pVal, dVal, dType, paidVal) => {
@@ -333,20 +359,12 @@ const DentalPrescriptionModal = ({
     }
   }, [editData]);
 
-  // Tooth Click in Odontogram (Multi-Tooth Selection & Procedure Prompts)
+  // Tooth Click in Odontogram (Multi-Tooth Selection & Multi-Procedure Support)
   const handleToothClick = (toothId) => {
     const sId = String(toothId);
     setActiveSelectedTeethIds(prev => {
       const exists = prev.includes(sId);
-      const next = exists ? prev.filter(id => id !== sId) : [...prev, sId];
-      if (!exists) {
-        const existingRecord = selectedTeeth.find(t => String(t.toothId) === sId);
-        if (existingRecord) {
-          setToothProcedureText(existingRecord.procedure || existingRecord.condition || 'Full mouth cleaning');
-          setToothProcedureNotes(existingRecord.notes || '');
-        }
-      }
-      return next;
+      return exists ? prev.filter(id => id !== sId) : [...prev, sId];
     });
   };
 
@@ -380,23 +398,54 @@ const DentalPrescriptionModal = ({
     const procedure = (toothProcedureText || 'Full mouth cleaning').trim();
     const notes = (toothProcedureNotes || '').trim();
 
-    const selectedSet = new Set(activeSelectedTeethIds.map(String));
-    const retained = selectedTeeth.filter(t => !selectedSet.has(String(t.toothId)));
+    const existingKeys = new Set(
+      selectedTeeth.map(t =>
+        `${String(t.toothId)}:::${String(t.procedure || t.condition || '').trim().toLowerCase()}:::${String(t.notes || '').trim().toLowerCase()}`
+      )
+    );
 
-    const newlyAdded = activeSelectedTeethIds.map(id => ({
-      toothId: String(id),
-      procedure,
-      condition: procedure,
-      notes
-    }));
+    const newlyAdded = [];
+    activeSelectedTeethIds.forEach(id => {
+      const sId = String(id);
+      const key = `${sId}:::${procedure.toLowerCase()}:::${notes.toLowerCase()}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        newlyAdded.push({
+          toothId: sId,
+          procedure,
+          condition: procedure,
+          notes
+        });
+      }
+    });
 
-    setSelectedTeeth([...retained, ...newlyAdded]);
+    if (newlyAdded.length === 0) {
+      toast.info('This service is already added for the selected tooth/teeth');
+    } else {
+      setSelectedTeeth(prev => [...prev, ...newlyAdded]);
+    }
     setActiveSelectedTeethIds([]);
+    setToothProcedureText('');
+    setToothProcedureNotes('');
   };
 
-  const handleRemoveTeethGroup = (teethIdsToRemove) => {
+  const handleRemoveTeethGroup = (teethIdsToRemove, targetProc, targetRawNotes = '') => {
     const removeSet = new Set((Array.isArray(teethIdsToRemove) ? teethIdsToRemove : [teethIdsToRemove]).map(String));
-    setSelectedTeeth(selectedTeeth.filter(t => !removeSet.has(String(t.toothId))));
+    if (!targetProc) {
+      setSelectedTeeth(prev => prev.filter(t => !removeSet.has(String(t.toothId))));
+      return;
+    }
+    const normProc = String(targetProc).trim().toLowerCase();
+    const normNotes = String(targetRawNotes || '').trim().toLowerCase();
+    setSelectedTeeth(prev =>
+      prev.filter(t => {
+        const tId = String(t.toothId);
+        if (!removeSet.has(tId)) return true;
+        const tProc = String(t.procedure || t.condition || 'Procedure').trim().toLowerCase();
+        const tNotes = String(t.notes || '').trim().toLowerCase();
+        return !(tProc === normProc && tNotes === normNotes);
+      })
+    );
   };
 
   // Medicine table handlers
@@ -482,6 +531,31 @@ const DentalPrescriptionModal = ({
         });
       } catch (e) {
         console.warn("Could not auto-save doctor custom medicine:", e);
+      }
+
+      // Auto-save any custom dental services/procedures globally & update org price
+      try {
+        const servicesToSync = [];
+        if (procedureName && procedureName.trim()) {
+          const parsedProcFee = parseFloat(procedureFees);
+          servicesToSync.push({
+            name: procedureName.trim(),
+            defaultCost: !isNaN(parsedProcFee) && parsedProcFee > 0 ? parsedProcFee : undefined,
+          });
+        }
+        (selectedTeeth || []).forEach((t) => {
+          const proc = String(t?.procedure || t?.condition || '').trim();
+          if (proc) {
+            servicesToSync.push({ name: proc });
+          }
+        });
+        if (servicesToSync.length > 0) {
+          dentistApi.syncCustomProceduresBulk(servicesToSync)
+            .then(() => fetchCustomProcedures())
+            .catch((syncErr) => console.warn('Could not sync dental services from prescription:', syncErr));
+        }
+      } catch (e) {
+        console.warn('Could not queue dental services sync:', e);
       }
 
       const subtotalForDiscount = (parseFloat(consultationFees) || 0) + (parseFloat(xrayFees) || 0) + (parseFloat(procedureFees) || 0);
@@ -615,31 +689,31 @@ const DentalPrescriptionModal = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[9999] flex flex-col p-0 bg-black/90 backdrop-blur-md overflow-hidden">
-        {/* Main Dialog Window - Full Desktop Edge-to-Edge */}
+      <div className="fixed inset-0 z-[9999] flex flex-col p-0 bg-black/50 backdrop-blur-sm overflow-hidden">
+        {/* Main Dialog Window - Pure White Background & Dark Black Text */}
         <motion.div
           initial={{ opacity: 0, scale: 0.99 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.99 }}
           transition={{ duration: 0.2 }}
-          className="bg-[#0A0D14] w-full h-full text-slate-100 shadow-2xl overflow-hidden flex flex-col rounded-none border-0"
+          className="bg-white w-full h-full text-black shadow-2xl overflow-hidden flex flex-col rounded-none border-0"
         >
           {/* Top Header Bar */}
-          <div className="px-6 py-4 sm:px-8 sm:py-4 border-b border-slate-800/80 bg-gradient-to-r from-slate-950 via-[#0E131F] to-slate-950 flex items-center justify-between gap-4 sticky top-0 z-30 shrink-0">
+          <div className="px-6 py-4 sm:px-8 sm:py-4 border-b border-slate-300 bg-white flex items-center justify-between gap-4 sticky top-0 z-30 shrink-0">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-teal-500/15 border border-teal-500/30 text-teal-400 flex items-center justify-center shadow-inner">
+              <div className="w-10 h-10 rounded-2xl bg-slate-100 border border-slate-300 text-black flex items-center justify-center">
                 <ClipboardCheck size={20} />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-base sm:text-lg font-black tracking-tight text-white flex items-center gap-2">
+                  <h2 className="text-base sm:text-lg font-black tracking-tight text-black flex items-center gap-2">
                     Oviaan — Dental Examination
                   </h2>
-                  <span className="text-[10px] font-black uppercase tracking-wider bg-teal-500/20 text-teal-300 border border-teal-500/30 px-2 py-0.5 rounded-full">
+                  <span className="text-[10px] font-black uppercase tracking-wider bg-black text-white px-2.5 py-0.5 rounded-full">
                     Dental EMR
                   </span>
                 </div>
-                <p className="text-xs text-slate-400 font-bold mt-0.5">Suggested digital form layout</p>
+                <p className="text-xs text-black font-bold mt-0.5">Suggested digital form layout</p>
               </div>
             </div>
 
@@ -648,7 +722,7 @@ const DentalPrescriptionModal = ({
                 <button
                   type="button"
                   onClick={onSwitchToGeneral}
-                  className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-700 hover:border-slate-600 bg-slate-900/60 text-slate-300 hover:text-white text-xs font-bold transition-all"
+                  className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-400 hover:border-black bg-white text-black hover:bg-slate-100 text-xs font-bold transition-all cursor-pointer"
                   title="Switch back to standard multi-specialty prescription modal"
                 >
                   <RotateCcw size={13} />
@@ -658,7 +732,7 @@ const DentalPrescriptionModal = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-2xl bg-white hover:bg-slate-100 border border-slate-400 text-black flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -666,67 +740,66 @@ const DentalPrescriptionModal = ({
           </div>
 
           {/* Form Scrollable Content */}
-          <div className="flex-1 p-5 sm:p-8 lg:p-10 space-y-8 overflow-y-auto custom-scrollbar w-full">
+          <div className="flex-1 p-5 sm:p-8 lg:p-10 space-y-8 overflow-y-auto custom-scrollbar w-full bg-white text-black">
             {/* ============================================================== */}
             {/* 1. PATIENT INFORMATION */}
             {/* ============================================================== */}
             <div className="space-y-4">
-              <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">1</span>
+              <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">1</span>
                 Patient information
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Patient name</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Patient name</label>
                   <input
                     type="text"
                     value={patientName}
                     onChange={(e) => setPatientName(e.target.value)}
                     placeholder="Enter patient name"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Patient ID</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Patient ID</label>
                   <input
                     type="text"
                     value={patientIdDisplay}
                     onChange={(e) => setPatientIdDisplay(e.target.value)}
                     placeholder="From Oviaan"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-300 outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Age / Sex</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Age / Sex</label>
                   <input
                     type="text"
                     value={ageSex}
                     onChange={(e) => setAgeSex(e.target.value)}
                     placeholder="Enter details"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-400">Examination date</label>
+                    <label className="text-xs font-bold text-black">Examination date</label>
                     {examinationDate && (
-                      <span className="text-[11px] font-bold text-teal-400 bg-teal-950/60 border border-teal-500/30 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-black bg-slate-100 border border-slate-400 px-2 py-0.5 rounded-md">
                         {formatDateDMY(examinationDate)}
                       </span>
                     )}
                   </div>
-                  <input
-                    type="date"
+                  <DateInput
                     value={examinationDate}
                     onChange={(e) => setExaminationDate(e.target.value)}
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black outline-none transition-colors"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1 font-semibold">
-                    Format: <span className="text-teal-300 font-bold">{formatDateDMY(examinationDate)}</span> (Day/Month/Year)
+                  <p className="text-[10px] text-black mt-1 font-bold">
+                    Format: <span className="text-black font-black">{formatDateDMY(examinationDate)}</span> (Day/Month/Year)
                   </p>
                 </div>
               </div>
@@ -735,24 +808,24 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 2. CHIEF COMPLAINT AND HISTORY */}
             {/* ============================================================== */}
-            <div className="space-y-4 pt-2 border-t border-slate-800/80">
-              <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">2</span>
+            <div className="space-y-4 pt-2 border-t border-slate-300">
+              <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">2</span>
                 Chief complaint and history
               </h3>
 
               <div className="space-y-3">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-400">Chief complaint</label>
-                    <span className="text-[10px] text-slate-500 font-bold">Quick suggestions:</span>
+                    <label className="text-xs font-bold text-black">Chief complaint</label>
+                    <span className="text-[10px] text-black font-bold">Quick suggestions:</span>
                   </div>
                   <input
                     type="text"
                     value={chiefComplaint}
                     onChange={(e) => setChiefComplaint(e.target.value)}
                     placeholder="e.g. Tooth pain, swelling, bleeding gums"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors mb-2"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors mb-2"
                   />
                   {/* Quick dental complaint chips */}
                   <div className="flex flex-wrap gap-1.5">
@@ -769,7 +842,7 @@ const DentalPrescriptionModal = ({
                         key={chip}
                         type="button"
                         onClick={() => setChiefComplaint(prev => prev ? `${prev}, ${chip}` : chip)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
                         + {chip}
                       </button>
@@ -778,14 +851,14 @@ const DentalPrescriptionModal = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Duration</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Duration</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={duration}
                       onChange={(e) => setDuration(e.target.value)}
                       placeholder="e.g. 7 days"
-                      className="flex-1 bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2 text-sm font-semibold text-white outline-none transition-colors"
+                      className="flex-1 bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                     />
                     <div className="flex items-center gap-1">
                       {['2 days', '5 days', '1 week', '2 weeks'].map(d => (
@@ -793,8 +866,8 @@ const DentalPrescriptionModal = ({
                           key={d}
                           type="button"
                           onClick={() => setDuration(d)}
-                          className={`text-[10px] font-bold px-2.5 py-2 rounded-xl border transition-colors ${
-                            duration === d ? 'bg-teal-500/20 border-teal-500 text-teal-300' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                          className={`text-[10px] font-bold px-2.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                            duration === d ? 'bg-black border-black text-white' : 'bg-white border-slate-400 text-black hover:bg-slate-100'
                           }`}
                         >
                           {d}
@@ -805,13 +878,13 @@ const DentalPrescriptionModal = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Medical History</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Medical History</label>
                   <textarea
                     rows={2}
                     value={medicalHistory}
                     onChange={(e) => setMedicalHistory(e.target.value)}
                     placeholder="General medical conditions, systemic illness, drug allergies"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                   <div className="flex flex-wrap gap-1.5 mt-1.5">
                     {['No systemic illness', 'Hypertension', 'Diabetic', 'Penicillin Allergy', 'Asthma', 'Cardiac Condition', 'Thyroid Disorder'].map((alert) => (
@@ -819,7 +892,7 @@ const DentalPrescriptionModal = ({
                         key={alert}
                         type="button"
                         onClick={() => setMedicalHistory(prev => prev ? `${prev}, ${alert}` : alert)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
                         + {alert}
                       </button>
@@ -828,13 +901,13 @@ const DentalPrescriptionModal = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1.5">Dental History</label>
+                  <label className="block text-xs font-bold text-black mb-1.5">Dental History</label>
                   <textarea
                     rows={2}
                     value={dentalHistory}
                     onChange={(e) => setDentalHistory(e.target.value)}
                     placeholder="Previous dental treatments, restorations, extractions, RCT"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                   <div className="flex flex-wrap gap-1.5 mt-1.5">
                     {['No prior dental issues', 'Previous RCT done', 'Previous Extraction', 'Past Dental Surgery', 'Crown/Bridge Restoration', 'Bleeding gums history'].map((alert) => (
@@ -842,7 +915,7 @@ const DentalPrescriptionModal = ({
                         key={alert}
                         type="button"
                         onClick={() => setDentalHistory(prev => prev ? `${prev}, ${alert}` : alert)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
                         + {alert}
                       </button>
@@ -851,13 +924,13 @@ const DentalPrescriptionModal = ({
                 </div>
 
                 {/* K/C/O - Medication , Under Medication Section */}
-                <div className="p-4 bg-slate-900/90 rounded-2xl border border-indigo-500/30 space-y-3 mt-3">
+                <div className="p-4 bg-white rounded-2xl border border-slate-400 space-y-3 mt-3">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-black text-indigo-300 uppercase tracking-wider flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-indigo-400"></span>
+                    <label className="text-xs font-black text-black uppercase tracking-wider flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-black"></span>
                       K/C/O - Medication , Under Medication
                     </label>
-                    <span className="text-[10px] text-slate-400 font-bold">Quick prefill chips:</span>
+                    <span className="text-[10px] text-black font-bold">Quick prefill chips:</span>
                   </div>
 
                   <textarea
@@ -865,7 +938,7 @@ const DentalPrescriptionModal = ({
                     value={kcoMedication}
                     onChange={(e) => setKcoMedication(e.target.value)}
                     placeholder="Enter ongoing medication details, dosage, or medical conditions in text format (e.g. Under Medication: Tab Telmisartan 40mg OD, Tab Metformin 500mg BD)"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
 
                   {/* Chips for Medication, Under Medication, and Common K/C/O Conditions */}
@@ -892,7 +965,7 @@ const DentalPrescriptionModal = ({
                             return `${prev.trim()}, ${chip.text}`;
                           });
                         }}
-                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-950 border border-indigo-900/60 text-indigo-300 hover:text-white hover:bg-indigo-900/60 hover:border-indigo-400 transition-colors shadow-2xs"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors shadow-2xs cursor-pointer"
                       >
                         + {chip.label}
                       </button>
@@ -905,16 +978,16 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 3. ORAL EXAMINATION (Text Bar + Options Below) */}
             {/* ============================================================== */}
-            <div className="space-y-3 pt-2 border-t border-slate-800/80">
+            <div className="space-y-3 pt-2 border-t border-slate-300">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">3</span>
+                  <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">3</span>
                     Oral examination
                   </h3>
-                  <p className="text-xs text-slate-400 mt-0.5 font-semibold">Write findings in text bar or click quick recommendation options below.</p>
+                  <p className="text-xs text-black mt-0.5 font-bold">Write findings in text bar or click quick recommendation options below.</p>
                 </div>
-                <span className="text-[10px] text-slate-500 font-bold">Quick suggestions:</span>
+                <span className="text-[10px] text-black font-bold">Quick suggestions:</span>
               </div>
 
               {/* Text Bar */}
@@ -923,7 +996,7 @@ const DentalPrescriptionModal = ({
                 value={oralExamText}
                 onChange={(e) => setOralExamText(e.target.value)}
                 placeholder="Enter oral examination findings (e.g. Stains (Moderate), Calculus (Subgingival), Deep caries #16)"
-                className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
               />
 
               {/* Options shown below the text bar */}
@@ -952,7 +1025,7 @@ const DentalPrescriptionModal = ({
                     key={opt}
                     type="button"
                     onClick={() => setOralExamText(prev => prev ? `${prev}, ${opt}` : opt)}
-                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors cursor-pointer"
+                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                   >
                     + {opt}
                   </button>
@@ -963,14 +1036,14 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 4. TOOTH CHART (ODONTOGRAM & PROCEDURE SELECTOR) */}
             {/* ============================================================== */}
-            <div className="space-y-4 pt-2 border-t border-slate-800/80">
+            <div className="space-y-4 pt-2 border-t border-slate-300">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">4</span>
+                  <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">4</span>
                     Tooth chart (odontogram)
                   </h3>
-                  <p className="text-xs text-slate-400 mt-0.5 font-semibold">Select tooth or multiple teeth to specify the procedure being performed.</p>
+                  <p className="text-xs text-black mt-0.5 font-bold">Select tooth or multiple teeth to specify the procedure being performed.</p>
                 </div>
 
                 {/* Quick Multi-Teeth Batch Selectors */}
@@ -978,21 +1051,21 @@ const DentalPrescriptionModal = ({
                   <button
                     type="button"
                     onClick={handleSelectAllTeeth}
-                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 hover:bg-teal-500/30 transition-colors cursor-pointer"
+                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-black border border-black text-white hover:bg-neutral-800 transition-colors cursor-pointer"
                   >
                     + Full Mouth (All Teeth)
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectUpperArch}
-                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     Upper Arch
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectLowerArch}
-                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                    className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     Lower Arch
                   </button>
@@ -1000,7 +1073,7 @@ const DentalPrescriptionModal = ({
                     <button
                       type="button"
                       onClick={() => setSelectedTeeth([])}
-                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-rose-950/30 border border-rose-900/50 text-rose-400 hover:text-rose-300 transition-colors cursor-pointer ml-1"
+                      className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-400 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer ml-1"
                     >
                       Clear
                     </button>
@@ -1018,88 +1091,121 @@ const DentalPrescriptionModal = ({
                 onBatchSelect={(newIds) => {
                   setActiveSelectedTeethIds(newIds.map(String));
                 }}
-                theme="dark"
+                theme="light"
               />
 
               {/* Tooth Procedure Action Prompt (Shown when 1 or more teeth are selected) */}
               {activeSelectedTeethIds.length > 0 && (
-                <div className="p-4 bg-gradient-to-r from-teal-950/50 via-slate-900 to-indigo-950/50 rounded-2xl border-2 border-teal-500/50 space-y-3.5 shadow-xl animate-in fade-in zoom-in-95">
+                <div className="p-4 bg-white rounded-2xl border-2 border-black space-y-3.5 shadow-lg animate-in fade-in zoom-in-95">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-black text-teal-300 uppercase tracking-wide flex items-center gap-1.5">
-                        <Sparkles size={14} className="text-teal-400" />
+                      <span className="text-xs font-black text-black uppercase tracking-wide flex items-center gap-1.5">
+                        <Sparkles size={14} className="text-black" />
                         What are you doing on {activeSelectedTeethIds.length === 32 ? 'Full Mouth (All 32 Teeth)' : activeSelectedTeethIds.length === 1 ? `Tooth #${activeSelectedTeethIds[0]}` : `Selected Teeth (${activeSelectedTeethIds.length})`}?
                       </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-500/20 text-teal-300 border border-teal-500/40">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-black text-white">
                         {activeSelectedTeethIds.length === 32 ? 'All Teeth Selected' : `Teeth #${activeSelectedTeethIds.join(', #')}`}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={handleClearTeethSelection}
-                      className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                      className="text-black hover:bg-slate-100 p-1 rounded-lg transition-colors cursor-pointer"
                       title="Close"
                     >
                       <X size={15} />
                     </button>
                   </div>
 
+                  {/* Show any services already added to the currently selected teeth */}
+                  {(() => {
+                    const activeSet = new Set(activeSelectedTeethIds.map(String));
+                    const existingOnSelected = selectedTeeth.filter(t => activeSet.has(String(t.toothId)));
+                    if (existingOnSelected.length === 0) return null;
+                    return (
+                      <div className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-[11px] text-slate-800 flex flex-wrap items-center gap-1.5">
+                        <span className="font-black uppercase text-[10px] text-slate-600 mr-1">Already added:</span>
+                        {existingOnSelected.map((ex, eIdx) => (
+                          <span key={eIdx} className="px-2 py-0.5 bg-white border border-slate-300 rounded-md font-bold text-black">
+                            #{ex.toothId}: {ex.procedure || ex.condition}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
                   {/* Free-typing Text Bar */}
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
+                    <label className="text-[11px] font-bold text-black flex items-center justify-between">
                       <span>Procedure / Action being performed:</span>
-                      <span className="text-[10px] text-slate-500">Type freely or click recommendation below</span>
+                      <span className="text-[10px] text-black">Type freely or click recommendation below</span>
                     </label>
-                    <input
-                      type="text"
+                    <ServiceSuggestionInput
                       value={toothProcedureText}
-                      onChange={(e) => setToothProcedureText(e.target.value)}
+                      services={mergedServices}
+                      onChange={(val) => setToothProcedureText(val)}
+                      onSelectService={(srv) => setToothProcedureText(srv.name)}
                       placeholder="e.g. Full mouth cleaning, Root Canal Treatment, Composite filling..."
-                      className="w-full bg-[#121824] border border-teal-500/60 focus:border-teal-400 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none shadow-inner"
+                      dropdownHeader="Dental & Clinic Services"
+                      className="w-full bg-white border border-black focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none"
                     />
                   </div>
 
                   {/* Comprehensive Recommendations / Procedures ("show all type") */}
                   <div className="space-y-1.5">
-                    <span className="text-[10px] font-extrabold uppercase text-slate-400 tracking-wider">
+                    <span className="text-[10px] font-extrabold uppercase text-black tracking-wider">
                       Procedure Recommendations:
                     </span>
                     <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto custom-scrollbar p-0.5">
-                      {[
-                        'Full Mouth Cleaning',
-                        'Scaling & Polishing',
-                        'Root Canal Treatment (RCT)',
-                        'Composite Tooth Restoration',
-                        'Biomechanical Preparation (BMP)',
-                        'Canal Obturation',
-                        'Painless Tooth Extraction',
-                        'Surgical Extraction / Impaction',
-                        'Crown Preparation',
-                        'Crown & Bridge Fitting',
-                        'Zirconia Crown',
-                        'Cavity / Deep Caries Filling',
-                        'Bleaching / Teeth Whitening',
-                        'GIC Restoration',
-                        'Dental Implant Placement',
-                        'Post & Core Buildup',
-                        'Gingival Curettage / Flap Surgery',
-                        'Temporary Dressing',
-                        'Topical Fluoride Application',
-                        'Tooth Sensitivity Treatment',
-                        'Orthodontic Wire Adjustment',
-                        'Missing Tooth'
-                      ].map(proc => (
+                      {Array.from(
+                        new Map(
+                          [
+                            ...mergedServices.map((srv) => ({
+                              name: srv.name,
+                              color: srv.color || getDeterministicServiceColor(srv.name),
+                            })),
+                            ...[
+                              'Full Mouth Cleaning',
+                              'Scaling & Polishing',
+                              'Root Canal Treatment (RCT)',
+                              'Composite Tooth Restoration',
+                              'Biomechanical Preparation (BMP)',
+                              'Canal Obturation',
+                              'Painless Tooth Extraction',
+                              'Surgical Extraction / Impaction',
+                              'Crown Preparation',
+                              'Crown & Bridge Fitting',
+                              'Zirconia Crown',
+                              'Cavity / Deep Caries Filling',
+                              'Bleaching / Teeth Whitening',
+                              'GIC Restoration',
+                              'Dental Implant Placement',
+                              'Post & Core Buildup',
+                              'Gingival Curettage / Flap Surgery',
+                              'Temporary Dressing',
+                              'Topical Fluoride Application',
+                              'Tooth Sensitivity Treatment',
+                              'Orthodontic Wire Adjustment',
+                              'Missing Tooth'
+                            ].map((name) => ({ name, color: getDeterministicServiceColor(name) })),
+                          ].map((entry) => [entry.name.toLowerCase(), entry])
+                        ).values()
+                      ).map((procObj) => (
                         <button
-                          key={proc}
+                          key={procObj.name}
                           type="button"
-                          onClick={() => setToothProcedureText(proc)}
-                          className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
-                            toothProcedureText === proc
-                              ? 'bg-teal-500 border-teal-500 text-black font-black shadow-sm'
-                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-teal-300 hover:border-teal-500/40'
+                          onClick={() => setToothProcedureText(procObj.name)}
+                          className={`inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                            toothProcedureText === procObj.name
+                              ? 'bg-black border-black text-white font-black shadow-sm'
+                              : 'bg-white border-slate-400 text-black hover:bg-slate-100 hover:border-black'
                           }`}
                         >
-                          + {proc}
+                          <span
+                            className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                            style={{ backgroundColor: procObj.color }}
+                          />
+                          <span>+ {procObj.name}</span>
                         </button>
                       ))}
                     </div>
@@ -1112,20 +1218,20 @@ const DentalPrescriptionModal = ({
                       value={toothProcedureNotes}
                       onChange={(e) => setToothProcedureNotes(e.target.value)}
                       placeholder="Optional details / notes (e.g. Supragingival calculus removed, Class II mesio-occlusal)"
-                      className="flex-1 bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                      className="flex-1 bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                     />
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={handleSaveTeethProcedure}
-                        className="px-5 py-2 bg-teal-500 hover:bg-teal-400 text-black font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-colors cursor-pointer flex items-center gap-1.5"
+                        className="px-5 py-2 bg-black hover:bg-neutral-800 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-colors cursor-pointer flex items-center gap-1.5"
                       >
                         <Check size={14} strokeWidth={3} /> Save Procedure
                       </button>
                       <button
                         type="button"
                         onClick={handleClearTeethSelection}
-                        className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                        className="px-3.5 py-2 bg-white border border-slate-400 hover:bg-slate-100 text-black font-bold text-xs rounded-xl transition-colors cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1138,13 +1244,13 @@ const DentalPrescriptionModal = ({
               {selectedTeeth.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">
-                      Recorded Procedures in Treatment Plan ({selectedTeeth.length} teeth):
+                    <span className="text-[10px] font-black uppercase text-black tracking-wider">
+                      Recorded Procedures in Treatment Plan ({new Set(selectedTeeth.map(t => String(t.toothId))).size} teeth • {selectedTeeth.length} {selectedTeeth.length === 1 ? 'service' : 'services'}):
                     </span>
                     <button
                       type="button"
                       onClick={() => setSelectedTeeth([])}
-                      className="text-[10px] font-bold text-rose-400 hover:text-rose-300 cursor-pointer"
+                      className="text-[10px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
                     >
                       Clear All
                     </button>
@@ -1154,13 +1260,17 @@ const DentalPrescriptionModal = ({
                       const groups = new Map();
                       selectedTeeth.forEach(t => {
                         const proc = t.procedure || t.condition || 'Procedure';
-                        const notes = t.notes ? ` (${t.notes})` : '';
+                        const rawNotes = t.notes || '';
+                        const notes = rawNotes ? ` (${rawNotes})` : '';
                         const key = `${proc}:::${notes}`;
-                        if (!groups.has(key)) groups.set(key, { proc, notes, teeth: [] });
-                        groups.get(key).teeth.push(String(t.toothId));
+                        if (!groups.has(key)) groups.set(key, { proc, rawNotes, notes, teeth: [] });
+                        const tId = String(t.toothId);
+                        if (!groups.get(key).teeth.includes(tId)) {
+                          groups.get(key).teeth.push(tId);
+                        }
                       });
 
-                      return Array.from(groups.values()).map(({ proc, notes, teeth }, gIdx) => {
+                      return Array.from(groups.values()).map(({ proc, rawNotes, notes, teeth }, gIdx) => {
                         const isFullMouth = teeth.length >= 28;
                         const label = isFullMouth
                           ? 'Full Mouth (All Teeth)'
@@ -1171,17 +1281,17 @@ const DentalPrescriptionModal = ({
                         return (
                           <div
                             key={gIdx}
-                            className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-teal-500/40 text-xs font-bold text-teal-300 shadow-sm"
+                            className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-black text-xs font-bold text-black shadow-sm"
                           >
                             <span>
-                              <span className="text-white">{label}:</span>{' '}
-                              <span className="text-teal-400">{proc}</span>
-                              {notes && <span className="text-slate-400 font-normal"> {notes}</span>}
+                              <span className="text-black font-black">{label}:</span>{' '}
+                              <span className="text-black font-bold">{proc}</span>
+                              {notes && <span className="text-black font-medium"> {notes}</span>}
                             </span>
                             <button
                               type="button"
-                              onClick={() => handleRemoveTeethGroup(teeth)}
-                              className="text-slate-500 hover:text-rose-400 ml-1 p-0.5 rounded transition-colors cursor-pointer"
+                              onClick={() => handleRemoveTeethGroup(teeth, proc, rawNotes)}
+                              className="text-black hover:text-rose-700 ml-1 p-0.5 rounded transition-colors cursor-pointer"
                               title="Remove"
                             >
                               <X size={13} />
@@ -1198,9 +1308,9 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 5. DIAGNOSIS AND TREATMENT PLAN */}
             {/* ============================================================== */}
-            <div className="space-y-4 pt-2 border-t border-slate-800/80">
-              <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">5</span>
+            <div className="space-y-4 pt-2 border-t border-slate-300">
+              <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">5</span>
                 Diagnosis and treatment plan
               </h3>
 
@@ -1208,15 +1318,15 @@ const DentalPrescriptionModal = ({
                 {/* Diagnosis */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-400">Diagnosis</label>
-                    <span className="text-[10px] text-slate-500 font-bold">Quick suggestions:</span>
+                    <label className="text-xs font-bold text-black">Diagnosis</label>
+                    <span className="text-[10px] text-black font-bold">Quick suggestions:</span>
                   </div>
                   <input
                     type="text"
                     value={diagnosis}
                     onChange={(e) => setDiagnosis(e.target.value)}
                     placeholder="Enter or select diagnosis"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors mb-2"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors mb-2"
                   />
                   <div className="flex flex-wrap gap-1.5">
                     {[
@@ -1233,7 +1343,7 @@ const DentalPrescriptionModal = ({
                         key={d}
                         type="button"
                         onClick={() => setDiagnosis(prev => prev ? `${prev}, ${d}` : d)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
                         + {d}
                       </button>
@@ -1244,34 +1354,52 @@ const DentalPrescriptionModal = ({
                 {/* Treatment planned */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-400">Treatment planned</label>
-                    <span className="text-[10px] text-slate-500 font-bold">Quick suggestions:</span>
+                    <label className="text-xs font-bold text-black">Treatment planned</label>
+                    <span className="text-[10px] text-black font-bold">Quick suggestions:</span>
                   </div>
-                  <input
-                    type="text"
+                  <ServiceSuggestionInput
                     value={treatmentPlanned}
-                    onChange={(e) => setTreatmentPlanned(e.target.value)}
+                    services={mergedServices}
+                    appendMode={true}
+                    onChange={(val) => setTreatmentPlanned(val)}
+                    onSelectService={(_srv, nextVal) => setTreatmentPlanned(nextVal)}
                     placeholder="Enter proposed treatment"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors mb-2"
+                    dropdownHeader="Planned Treatment Services"
+                    wrapperClassName="mb-2"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                   />
                   <div className="flex flex-wrap gap-1.5">
-                    {[
-                      'Root Canal Treatment (RCT)',
-                      'Composite Tooth Restoration',
-                      'Painless Tooth Extraction',
-                      'Scaling & Polishing',
-                      'Zirconia / Ceramic Crown',
-                      'Crown & Bridge',
-                      'Complete Denture',
-                      'Orthodontic Treatment'
-                    ].map(tp => (
+                    {Array.from(
+                      new Map(
+                        [
+                          ...mergedServices.map((srv) => ({
+                            name: srv.name,
+                            color: srv.color || getDeterministicServiceColor(srv.name),
+                          })),
+                          ...[
+                            'Root Canal Treatment (RCT)',
+                            'Composite Tooth Restoration',
+                            'Painless Tooth Extraction',
+                            'Scaling & Polishing',
+                            'Zirconia / Ceramic Crown',
+                            'Crown & Bridge',
+                            'Complete Denture',
+                            'Orthodontic Treatment'
+                          ].map((name) => ({ name, color: getDeterministicServiceColor(name) })),
+                        ].map((entry) => [entry.name.toLowerCase(), entry])
+                      ).values()
+                    ).map((tpObj) => (
                       <button
-                        key={tp}
+                        key={tpObj.name}
                         type="button"
-                        onClick={() => setTreatmentPlanned(prev => prev ? `${prev}, ${tp}` : tp)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        onClick={() => setTreatmentPlanned(prev => prev ? `${prev}, ${tpObj.name}` : tpObj.name)}
+                        className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
-                        + {tp}
+                        <span
+                          className="w-2.5 h-2.5 rounded-[3px] border border-black/15 shrink-0"
+                          style={{ backgroundColor: tpObj.color }}
+                        />
+                        <span>+ {tpObj.name}</span>
                       </button>
                     ))}
                   </div>
@@ -1280,15 +1408,15 @@ const DentalPrescriptionModal = ({
                 {/* Treatment performed today */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-400">Treatment performed today</label>
-                    <span className="text-[10px] text-slate-500 font-bold">Quick suggestions:</span>
+                    <label className="text-xs font-bold text-black">Treatment performed today</label>
+                    <span className="text-[10px] text-black font-bold">Quick suggestions:</span>
                   </div>
                   <input
                     type="text"
                     value={treatmentPerformedToday}
                     onChange={(e) => setTreatmentPerformedToday(e.target.value)}
                     placeholder="Enter completed procedure"
-                    className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors mb-2"
+                    className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors mb-2"
                   />
                   <div className="flex flex-wrap gap-1.5">
                     {[
@@ -1305,7 +1433,7 @@ const DentalPrescriptionModal = ({
                         key={p}
                         type="button"
                         onClick={() => setTreatmentPerformedToday(prev => prev ? `${prev}, ${p}` : p)}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                        className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                       >
                         + {p}
                       </button>
@@ -1318,21 +1446,21 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 6. PRESCRIPTION AND FOLLOW-UP */}
             {/* ============================================================== */}
-            <div className="space-y-4 pt-2 border-t border-slate-800/80">
+            <div className="space-y-4 pt-2 border-t border-slate-300">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xs">6</span>
+                  <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">6</span>
                     Prescription and follow-up
                   </h3>
-                  <p className="text-xs text-slate-400 mt-1 font-semibold">Medicines and dosage</p>
+                  <p className="text-xs text-black mt-1 font-bold">Medicines and dosage</p>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handleAddMedicationRow}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-300 rounded-xl text-xs font-black transition-colors"
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-black hover:bg-neutral-800 text-white rounded-xl text-xs font-black transition-colors cursor-pointer"
                   >
                     <Plus size={14} /> Add Medicine
                   </button>
@@ -1340,10 +1468,10 @@ const DentalPrescriptionModal = ({
               </div>
 
               {/* 1-Click Dental Presets + Repeat Last Rx */}
-              <div className="p-3 bg-[#121824] rounded-2xl border border-slate-800 space-y-2">
+              <div className="p-3.5 bg-white rounded-2xl border border-slate-400 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider flex items-center gap-1.5">
-                    <Star size={11} className="text-teal-400 fill-teal-400" />
+                  <span className="text-[10px] font-black uppercase text-black tracking-wider flex items-center gap-1.5">
+                    <Star size={11} className="text-black fill-black" />
                     Quick Presets & Doctor's Clinic Pad:
                   </span>
                   <button
@@ -1379,7 +1507,7 @@ const DentalPrescriptionModal = ({
                         toast.info('Could not load previous prescription.');
                       }
                     }}
-                    className="text-xs font-bold px-3 py-1 rounded-xl bg-teal-600 hover:bg-teal-700 text-white transition-colors flex items-center gap-1.5 shadow-sm"
+                    className="text-xs font-bold px-3 py-1 rounded-xl bg-black hover:bg-neutral-800 text-white transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     ↻ Repeat Last Rx
                   </button>
@@ -1395,7 +1523,7 @@ const DentalPrescriptionModal = ({
                       ]);
                       toast.info("Applied Clinic Kit: Caremox AG Plus + Yenfenac SP + Roben DSR");
                     }}
-                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 border border-teal-500/40 text-teal-300 hover:bg-teal-500/20 transition-colors flex items-center gap-1.5 shadow-sm"
+                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     ★ Clinic Kit (Caremox + Yenfenac SP + Roben DSR)
                   </button>
@@ -1410,7 +1538,7 @@ const DentalPrescriptionModal = ({
                       ]);
                       toast.info("Applied Clinic Gum & Sensitivity Kit");
                     }}
-                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20 transition-colors flex items-center gap-1.5 shadow-sm"
+                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     ★ Gum & Sensitivity (Densoform + Olsept + Denseal)
                   </button>
@@ -1426,7 +1554,7 @@ const DentalPrescriptionModal = ({
                       ]);
                       toast.info("Applied Severe Infection / Surgical set");
                     }}
-                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700 transition-colors"
+                    className="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                   >
                     ⚡ Severe Infection (Augmentin + Ketorolac + Pan-D)
                   </button>
@@ -1438,7 +1566,7 @@ const DentalPrescriptionModal = ({
                 {medications.map((med, idx) => (
                   <div
                     key={idx}
-                    className="p-3 bg-[#121824] rounded-2xl border border-slate-800 space-y-2 hover:border-slate-700 transition-colors"
+                    className="p-3.5 bg-white rounded-2xl border border-slate-400 space-y-2 hover:border-black transition-colors"
                   >
                     <div className="grid grid-cols-12 gap-2 items-center">
                       <div className="col-span-12 sm:col-span-6 relative z-20">
@@ -1455,7 +1583,7 @@ const DentalPrescriptionModal = ({
                         <select
                           value={med.form}
                           onChange={(e) => handleMedicationChange(idx, 'form', e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-200 outline-none"
+                          className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-2.5 py-2 text-xs font-bold text-black outline-none"
                         >
                           <option value="Tab">Tab</option>
                           <option value="Cap">Cap</option>
@@ -1473,7 +1601,7 @@ const DentalPrescriptionModal = ({
                           value={med.duration}
                           onChange={(e) => handleMedicationChange(idx, 'duration', e.target.value)}
                           placeholder="Duration (5 days)"
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-2.5 py-2 text-xs font-bold text-white outline-none"
+                          className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-2.5 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                         />
                       </div>
 
@@ -1481,7 +1609,7 @@ const DentalPrescriptionModal = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveMedication(idx)}
-                          className="w-8 h-8 rounded-xl bg-slate-900 hover:bg-rose-950/40 text-slate-500 hover:text-rose-400 flex items-center justify-center transition-colors"
+                          className="w-8 h-8 rounded-xl bg-white border border-slate-300 hover:bg-rose-50 hover:border-rose-400 text-black hover:text-rose-700 flex items-center justify-center transition-colors cursor-pointer"
                           title="Remove Medicine"
                         >
                           <Trash2 size={14} />
@@ -1493,7 +1621,7 @@ const DentalPrescriptionModal = ({
                       <select
                         value={med.frequency || ''}
                         onChange={(e) => handleMedicationChange(idx, 'frequency', e.target.value)}
-                        className="w-36 bg-slate-900 border border-slate-800/80 focus:border-teal-500 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-slate-300 outline-none"
+                        className="w-36 bg-white border border-slate-400 focus:border-black rounded-xl px-2.5 py-1 text-[11px] font-bold text-black outline-none"
                       >
                         <option value="">No Frequency</option>
                         <option value="1-0-1">1-0-1 (Twice daily)</option>
@@ -1509,7 +1637,7 @@ const DentalPrescriptionModal = ({
                         value={med.instructions}
                         onChange={(e) => handleMedicationChange(idx, 'instructions', e.target.value)}
                         placeholder="Instructions (e.g. After Food, rinse for 1 min, do not chew...)"
-                        className="flex-1 bg-slate-900 border border-slate-800/80 focus:border-teal-500 rounded-xl px-3 py-1 text-[11px] font-semibold text-slate-300 outline-none"
+                        className="flex-1 bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-1 text-[11px] font-bold text-black placeholder:text-neutral-600 outline-none"
                       />
                     </div>
                   </div>
@@ -1518,13 +1646,13 @@ const DentalPrescriptionModal = ({
 
               {/* Advice */}
               <div className="space-y-2 pt-2">
-                <label className="block text-xs font-bold text-slate-400">Advice / Instructions</label>
+                <label className="block text-xs font-bold text-black">Advice / Instructions</label>
                 <textarea
                   rows={2}
                   value={advice}
                   onChange={(e) => setAdvice(e.target.value)}
                   placeholder="Instructions and advice (e.g. Warm saline rinses, soft diet, avoid hard/sticky food, do not spit vigorously)"
-                  className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white outline-none transition-colors"
+                  className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"
                 />
                 <div className="flex flex-wrap gap-1.5">
                   {[
@@ -1539,7 +1667,7 @@ const DentalPrescriptionModal = ({
                       key={adv}
                       type="button"
                       onClick={() => setAdvice(prev => prev ? `${prev}, ${adv}` : adv)}
-                      className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/50 transition-colors"
+                      className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                     >
                       + {adv}
                     </button>
@@ -1548,33 +1676,32 @@ const DentalPrescriptionModal = ({
               </div>
 
               {/* Next Appointment Date & Doctor's Notes */}
-              <div className="p-4 bg-gradient-to-r from-teal-950/30 via-slate-900 to-indigo-950/30 rounded-2xl border border-teal-500/30 space-y-3">
+              <div className="p-4 bg-white rounded-2xl border border-slate-400 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-black text-teal-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <Calendar size={14} className="text-teal-400" />
+                  <label className="text-xs font-black text-black uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar size={14} className="text-black" />
                     Next Visit Date & Doctor's Notes
                   </label>
                   <div className="flex items-center gap-2">
                     {nextAppointmentDate && (
-                      <span className="text-[11px] font-bold text-teal-300 bg-teal-900/60 border border-teal-500/40 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-black bg-slate-100 border border-slate-400 px-2 py-0.5 rounded-md">
                         {formatDateDMY(nextAppointmentDate)}
                       </span>
                     )}
-                    <span className="text-[10px] font-bold text-slate-400">Quick selection:</span>
+                    <span className="text-[10px] font-bold text-black">Quick selection:</span>
                   </div>
                 </div>
 
                 <div className="space-y-3">
                   <div>
-                    <input
-                      type="date"
+                    <DateInput
                       value={nextAppointmentDate}
                       onChange={(e) => setNextAppointmentDate(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2.5 text-sm font-bold text-white outline-none"
+                      className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2.5 text-sm font-bold text-black outline-none"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
-                      <p className="text-[10px] text-teal-300/90 font-bold">
-                        Follow-Up Date: <span className="text-teal-200">{formatDateDMY(nextAppointmentDate) || 'Not scheduled'}</span> (Day/Month/Year)
+                      <p className="text-[10px] text-black font-bold">
+                        Follow-Up Date: <span className="text-black font-black">{formatDateDMY(nextAppointmentDate) || 'Not scheduled'}</span> (Day/Month/Year)
                       </p>
                       <div className="flex items-center gap-1.5">
                         {[
@@ -1587,7 +1714,7 @@ const DentalPrescriptionModal = ({
                             key={label}
                             type="button"
                             onClick={() => setNextAppointmentDate(format(addDays(new Date(), days), 'yyyy-MM-dd'))}
-                            className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/40 transition-colors"
+                            className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                           >
                             {label}
                           </button>
@@ -1597,17 +1724,17 @@ const DentalPrescriptionModal = ({
                   </div>
 
                   {/* Doctor Notes below Next Visit Date */}
-                  <div className="pt-2 border-t border-slate-800/80">
-                    <label className="block text-xs font-bold text-teal-300 mb-1.5 flex items-center justify-between">
+                  <div className="pt-2 border-t border-slate-300">
+                    <label className="block text-xs font-bold text-black mb-1.5 flex items-center justify-between">
                       <span>Doctor's Notes (Next Visit / Procedure Instructions)</span>
-                      <span className="text-[10px] text-slate-400 font-normal">Prints below Next Visit Date on prescription</span>
+                      <span className="text-[10px] text-black font-semibold">Prints below Next Visit Date on prescription</span>
                     </label>
                     <textarea
                       rows={2}
                       value={nextAppointmentNotes}
                       onChange={(e) => setNextAppointmentNotes(e.target.value)}
                       placeholder="Write doctor's notes, planned procedure, or instructions for next visit (e.g. Canal Obturation / Crown Cementation)..."
-                      className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2 text-sm font-semibold text-white outline-none placeholder:text-slate-600 transition-colors"
+                      className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2 text-sm font-bold text-black outline-none placeholder:text-neutral-600 transition-colors"
                     />
                   </div>
                 </div>
@@ -1616,17 +1743,17 @@ const DentalPrescriptionModal = ({
               {/* Optional Additional Footer Note (prints in plain black text below red footer notice strip) */}
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold text-slate-400">
+                  <label className="block text-xs font-bold text-black">
                     Additional Footer Note (Optional)
                   </label>
-                  <span className="text-[10px] text-slate-500 font-normal">Prints in plain black text directly below footer notice strip</span>
+                  <span className="text-[10px] text-black font-semibold">Prints in plain black text directly below footer notice strip</span>
                 </div>
                 <input
                   type="text"
                   value={customFooterText}
                   onChange={(e) => setCustomFooterText(e.target.value)}
                   placeholder="Optional custom footer text (leave empty to use clinic template default)"
-                  className="w-full bg-[#121824] border border-slate-800 focus:border-teal-500 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-300 outline-none placeholder:text-slate-600 transition-colors"
+                  className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3.5 py-2 text-xs font-bold text-black outline-none placeholder:text-neutral-600 transition-colors"
                 />
               </div>
             </div>
@@ -1634,27 +1761,27 @@ const DentalPrescriptionModal = ({
             {/* ============================================================== */}
             {/* 7. TREATMENT CHARGES & PAYMENT SUMMARY (PRINTABLE ON PRESCRIPTION) */}
             {/* ============================================================== */}
-            <div className="space-y-4 pt-3 border-t border-slate-800/80">
+            <div className="space-y-4 pt-3 border-t border-slate-300">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-black text-slate-200 tracking-wide uppercase flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-xs">7</span>
+                  <h3 className="text-sm font-black text-black tracking-wide uppercase flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-black text-white flex items-center justify-center text-xs">7</span>
                     Treatment Charges & Payment Summary
                   </h3>
-                  <p className="text-xs text-slate-400 mt-0.5 font-semibold">
+                  <p className="text-xs text-black mt-0.5 font-bold">
                     Prints on prescription below Notes & above footer for patient estimation & billing receipt
                   </p>
                 </div>
 
                 <div className="flex items-center gap-3">
-                  <label className="flex items-center gap-2 cursor-pointer bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl hover:border-slate-700 transition-colors">
+                  <label className="flex items-center gap-2 cursor-pointer bg-white border border-slate-400 px-3 py-1.5 rounded-xl hover:border-black transition-colors">
                     <input
                       type="checkbox"
                       checked={includeFeeTable}
                       onChange={(e) => setIncludeFeeTable(e.target.checked)}
-                      className="w-4 h-4 rounded text-teal-500 focus:ring-teal-400 border-slate-700 bg-slate-950 cursor-pointer"
+                      className="w-4 h-4 rounded text-black focus:ring-black border-black bg-white cursor-pointer"
                     />
-                    <span className="text-xs font-bold text-slate-200">
+                    <span className="text-xs font-bold text-black">
                       Include on Prescription
                     </span>
                   </label>
@@ -1662,17 +1789,17 @@ const DentalPrescriptionModal = ({
               </div>
 
               {includeFeeTable && (
-                <div className="space-y-4 bg-[#121824] p-4 sm:p-5 rounded-2xl border border-slate-800">
+                <div className="space-y-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-400">
                   {/* Top Mode Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-300">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={isBlankFeeTable}
                         onChange={(e) => setIsBlankFeeTable(e.target.checked)}
-                        className="w-4 h-4 rounded text-teal-500 focus:ring-teal-400 border-slate-700 bg-slate-950 cursor-pointer"
+                        className="w-4 h-4 rounded text-black focus:ring-black border-black bg-white cursor-pointer"
                       />
-                      <span className="text-xs font-medium text-slate-300">
+                      <span className="text-xs font-bold text-black">
                         Print blank boxes for manual handwriting (doctor writes with pen on paper)
                       </span>
                     </label>
@@ -1690,7 +1817,7 @@ const DentalPrescriptionModal = ({
                           setAmountPaid('');
                           setAmountDue('');
                         }}
-                        className="text-[11px] font-bold text-rose-400 hover:text-rose-300 cursor-pointer"
+                        className="text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
                       >
                         Reset / Clear Amounts
                       </button>
@@ -1702,54 +1829,75 @@ const DentalPrescriptionModal = ({
                     {/* Left Column: Form Inputs & Recommendations (7 cols) */}
                     <div className="lg:col-span-7 space-y-3.5">
                       {/* Consultation Fees */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold text-slate-300">Consultation Fees (₹)</label>
-                          <div className="flex items-center gap-1.5">
-                            {[
-                              { label: 'Free (₹0)', val: '0' },
-                              { label: '₹200', val: '200' },
-                              { label: '₹300', val: '300' },
-                              { label: '₹500', val: '500' }
-                            ].map(btn => (
-                              <button
-                                key={btn.val}
-                                type="button"
-                                onClick={() => handleConsultationChange(btn.val)}
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border transition-colors cursor-pointer ${
-                                  consultationFees === btn.val
-                                    ? 'bg-teal-500 border-teal-500 text-black'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                {btn.label}
-                              </button>
-                            ))}
+                      {(() => {
+                        const consultSvc = mergedServices.find(
+                          (s) => s.name.toLowerCase() === 'consultation fee' || s.name.toLowerCase() === 'consultant fee'
+                        );
+                        const clinicConsultFee = Number(consultSvc?.defaultCost || 0);
+                        const quickBtns = [
+                          { label: 'Free (₹0)', val: '0' },
+                          { label: '₹200', val: '200' },
+                          { label: '₹300', val: '300' },
+                          { label: '₹500', val: '500' },
+                        ];
+                        if (clinicConsultFee > 0 && !quickBtns.some((b) => Number(b.val) === clinicConsultFee)) {
+                          quickBtns.push({ label: `Clinic (₹${clinicConsultFee})`, val: String(clinicConsultFee) });
+                        }
+                        return (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between flex-wrap gap-1.5">
+                              <label className="text-xs font-bold text-black inline-flex items-center gap-1.5">
+                                {consultSvc?.color && (
+                                  <span
+                                    className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
+                                    style={{ backgroundColor: consultSvc.color }}
+                                    title="Consultation Fee color"
+                                  />
+                                )}
+                                <span>Consultation Fees (₹)</span>
+                              </label>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {quickBtns.map(btn => (
+                                  <button
+                                    key={btn.val}
+                                    type="button"
+                                    onClick={() => handleConsultationChange(btn.val)}
+                                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-lg border transition-colors cursor-pointer ${
+                                      consultationFees === btn.val
+                                        ? 'bg-black border-black text-white'
+                                        : 'bg-white border-slate-400 text-black hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {btn.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <input
+                              type="number"
+                              value={consultationFees}
+                              onChange={(e) => handleConsultationChange(e.target.value)}
+                              placeholder="e.g. 500"
+                              className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-sm font-bold text-black placeholder:text-neutral-600 outline-none"
+                            />
                           </div>
-                        </div>
-                        <input
-                          type="number"
-                          value={consultationFees}
-                          onChange={(e) => handleConsultationChange(e.target.value)}
-                          placeholder="e.g. 500"
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-sm font-semibold text-white outline-none"
-                        />
-                      </div>
+                        );
+                      })()}
 
                       {/* Digital X-ray */}
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between flex-wrap gap-2">
                           <div className="flex items-center gap-2.5">
-                            <label className="text-xs font-bold text-slate-300">Digital X-ray (₹)</label>
+                            <label className="text-xs font-bold text-black">Digital X-ray (₹)</label>
                             {/* Option 1: If required | Option 2: Required */}
-                            <div className="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-400">
                               <button
                                 type="button"
                                 onClick={() => setXrayRequiredType('if-required')}
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                   xrayRequiredType === 'if-required'
-                                    ? 'bg-teal-500 text-black shadow-xs font-black'
-                                    : 'text-slate-400 hover:text-white'
+                                    ? 'bg-black text-white shadow-xs font-black'
+                                    : 'text-black hover:bg-white'
                                 }`}
                               >
                                 If required
@@ -1759,8 +1907,8 @@ const DentalPrescriptionModal = ({
                                 onClick={() => setXrayRequiredType('required')}
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                   xrayRequiredType === 'required'
-                                    ? 'bg-teal-500 text-black shadow-xs font-black'
-                                    : 'text-slate-400 hover:text-white'
+                                    ? 'bg-black text-white shadow-xs font-black'
+                                    : 'text-black hover:bg-white'
                                 }`}
                               >
                                 Required
@@ -1781,8 +1929,8 @@ const DentalPrescriptionModal = ({
                                 onClick={() => handleXrayChange(btn.val)}
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border transition-colors cursor-pointer ${
                                   xrayFees === btn.val
-                                    ? 'bg-teal-500 border-teal-500 text-black'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                                    ? 'bg-black border-black text-white'
+                                    : 'bg-white border-slate-400 text-black hover:bg-slate-100'
                                 }`}
                               >
                                 {btn.label}
@@ -1795,25 +1943,44 @@ const DentalPrescriptionModal = ({
                           value={xrayFees}
                           onChange={(e) => handleXrayChange(e.target.value)}
                           placeholder="Leave blank if not applicable (will not show on print)"
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-sm font-semibold text-white outline-none"
+                          className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-sm font-bold text-black placeholder:text-neutral-600 outline-none"
                         />
                       </div>
 
                       {/* Procedures Fees & Procedure Selection */}
-                      <div className="space-y-2 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
-                        <label className="text-xs font-bold text-teal-300 flex items-center justify-between">
+                      <div className="space-y-2 p-3 rounded-xl bg-white border border-slate-400">
+                        <label className="text-xs font-bold text-black flex items-center justify-between">
                           <span>Procedures & Treatment Charges</span>
-                          <span className="text-[10px] text-slate-400 font-normal">Type freely or tap recommendation below</span>
+                          <span className="text-[10px] text-black font-semibold">Type freely or tap recommendation below</span>
                         </label>
 
                         <div className="grid grid-cols-12 gap-2">
                           <div className="col-span-8">
-                            <input
-                              type="text"
+                            <ServiceSuggestionInput
                               value={procedureName}
-                              onChange={(e) => setProcedureName(e.target.value)}
+                              services={mergedServices}
+                              onChange={(val) => {
+                                setProcedureName(val);
+                                if (!procedureFees) {
+                                  const match = mergedServices.find(
+                                    (s) => s.name.toLowerCase() === val.trim().toLowerCase()
+                                  );
+                                  if (match && match.defaultCost > 0) {
+                                    const feeStr = String(match.defaultCost);
+                                    setProcedureFees(feeStr);
+                                    recalculateTotals(consultationFees, xrayFees, feeStr, discount, discountType, amountPaid);
+                                  }
+                                }
+                              }}
+                              onSelectService={(srv) =>
+                                handleSelectProcedureRecommendation(
+                                  srv.name,
+                                  srv.defaultCost > 0 ? String(srv.defaultCost) : ''
+                                )
+                              }
                               placeholder="Procedure name (e.g. Full mouth scaling, RCT...)"
-                              className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
+                              dropdownHeader="Dental & Clinic Services"
+                              className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                             />
                           </div>
                           <div className="col-span-4">
@@ -1822,14 +1989,14 @@ const DentalPrescriptionModal = ({
                               value={procedureFees}
                               onChange={(e) => handleProcedureFeeChange(e.target.value)}
                               placeholder="Fee (₹)"
-                              className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+                              className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                             />
                           </div>
                         </div>
 
                         {/* Smart Recommendations based on user input & planned treatments */}
-                        <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                          <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">
+                        <div className="space-y-1.5 pt-1 border-t border-slate-300">
+                          <span className="text-[10px] font-black uppercase text-black tracking-wider">
                             Quick Recommendations & Treatments:
                           </span>
                           <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto custom-scrollbar p-0.5">
@@ -1838,7 +2005,7 @@ const DentalPrescriptionModal = ({
                               <button
                                 type="button"
                                 onClick={() => handleSelectProcedureRecommendation(treatmentPerformedToday, procedureFees || '1000')}
-                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-emerald-950/40 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/60 transition-colors flex items-center gap-1 cursor-pointer"
+                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-500 text-black hover:bg-emerald-100 transition-colors flex items-center gap-1 cursor-pointer"
                               >
                                 ★ Done Today: {treatmentPerformedToday}
                               </button>
@@ -1849,7 +2016,7 @@ const DentalPrescriptionModal = ({
                               <button
                                 type="button"
                                 onClick={() => handleSelectProcedureRecommendation(treatmentPlanned, procedureFees || '3000')}
-                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-teal-950/40 border border-teal-500/50 text-teal-300 hover:bg-teal-900/60 transition-colors flex items-center gap-1 cursor-pointer"
+                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 border border-black text-black hover:bg-slate-200 transition-colors flex items-center gap-1 cursor-pointer"
                               >
                                 📋 Planned: {treatmentPlanned}
                               </button>
@@ -1863,7 +2030,7 @@ const DentalPrescriptionModal = ({
                                   key={proc}
                                   type="button"
                                   onClick={() => handleSelectProcedureRecommendation(proc)}
-                                  className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-cyan-950/40 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 transition-colors cursor-pointer"
+                                  className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-400 text-black hover:bg-slate-200 transition-colors cursor-pointer"
                                 >
                                   🦷 Odontogram: {proc}
                                 </button>
@@ -1879,30 +2046,27 @@ const DentalPrescriptionModal = ({
                                   item.procedure || item.procedureName,
                                   item.estimatedCost || item.netAmount || ''
                                 )}
-                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-indigo-950/40 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-900/60 transition-colors cursor-pointer"
+                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-400 text-black hover:bg-slate-200 transition-colors cursor-pointer"
                               >
                                 📑 Active Plan: {item.procedure || item.procedureName} {item.estimatedCost ? `(₹${item.estimatedCost})` : ''}
                               </button>
                             ))}
 
-                            {/* Common Procedures Presets */}
-                            {[
-                              { name: 'Full Mouth Scaling', cost: '1000' },
-                              { name: 'Root Canal Treatment (RCT)', cost: '3000' },
-                              { name: 'Composite Tooth Restoration', cost: '1200' },
-                              { name: 'Painless Tooth Extraction', cost: '1000' },
-                              { name: 'Zirconia Crown', cost: '4500' },
-                              { name: 'Cavity / Deep Caries Filling', cost: '800' },
-                              { name: 'Bleaching / Teeth Whitening', cost: '3500' },
-                              { name: 'Crown & Bridge Fitting', cost: '5000' }
-                            ].map(p => (
+                            {/* Common & Saved Global/Clinic Services Presets */}
+                            {mergedServices.map(p => (
                               <button
                                 key={p.name}
                                 type="button"
-                                onClick={() => handleSelectProcedureRecommendation(p.name, p.cost)}
-                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 hover:text-teal-300 hover:border-teal-500/40 transition-colors cursor-pointer"
+                                onClick={() => handleSelectProcedureRecommendation(p.name, p.defaultCost > 0 ? String(p.defaultCost) : '')}
+                                className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-400 text-black hover:bg-black hover:text-white transition-colors cursor-pointer"
                               >
-                                + {p.name} (₹{p.cost})
+                                {p.color && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-[3px] shrink-0 border border-black/15"
+                                    style={{ backgroundColor: p.color }}
+                                  />
+                                )}
+                                <span>+ {p.name} {p.defaultCost > 0 ? `(₹${p.defaultCost})` : ''}</span>
                               </button>
                             ))}
                           </div>
@@ -1910,7 +2074,7 @@ const DentalPrescriptionModal = ({
 
                         {/* Quick Procedure Fee Adders */}
                         <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                          <span className="text-[9px] font-bold text-slate-400">Quick Fee:</span>
+                          <span className="text-[9px] font-bold text-black">Quick Fee:</span>
                           {['500', '1000', '1500', '2000', '3000', '5000'].map(val => (
                             <button
                               key={val}
@@ -1920,7 +2084,7 @@ const DentalPrescriptionModal = ({
                                 const n = current + parseFloat(val);
                                 handleProcedureFeeChange(n.toString());
                               }}
-                              className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                              className="text-[9px] font-bold px-2 py-0.5 rounded bg-white border border-slate-400 hover:bg-black hover:text-white text-black transition-colors cursor-pointer"
                             >
                               +₹{val}
                             </button>
@@ -1933,16 +2097,16 @@ const DentalPrescriptionModal = ({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between flex-wrap gap-1">
                             <div className="flex items-center gap-2">
-                              <label className="text-xs font-bold text-slate-300">Discount</label>
+                              <label className="text-xs font-bold text-black">Discount</label>
                               {/* ₹ vs % Toggle */}
-                              <div className="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-400">
                                 <button
                                   type="button"
                                   onClick={() => handleDiscountTypeChange('fixed')}
                                   className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                     discountType === 'fixed'
-                                      ? 'bg-teal-500 text-black shadow-xs font-black'
-                                      : 'text-slate-400 hover:text-white'
+                                      ? 'bg-black text-white shadow-xs font-black'
+                                      : 'text-black hover:bg-white'
                                   }`}
                                 >
                                   ₹ (Rs)
@@ -1952,8 +2116,8 @@ const DentalPrescriptionModal = ({
                                   onClick={() => handleDiscountTypeChange('percentage')}
                                   className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                     discountType === 'percentage'
-                                      ? 'bg-teal-500 text-black shadow-xs font-black'
-                                      : 'text-slate-400 hover:text-white'
+                                      ? 'bg-black text-white shadow-xs font-black'
+                                      : 'text-black hover:bg-white'
                                   }`}
                                 >
                                   % (Percent)
@@ -1969,8 +2133,8 @@ const DentalPrescriptionModal = ({
                                     onClick={() => handleDiscountChange(d)}
                                     className={`text-[9px] font-bold px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
                                       discount === d
-                                        ? 'bg-teal-500 border-teal-500 text-black'
-                                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                                        ? 'bg-black border-black text-white'
+                                        : 'bg-white border-slate-400 text-black hover:bg-slate-100'
                                     }`}
                                   >
                                     {d}%
@@ -1984,8 +2148,8 @@ const DentalPrescriptionModal = ({
                                     onClick={() => handleDiscountChange(d)}
                                     className={`text-[9px] font-bold px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
                                       discount === d
-                                        ? 'bg-teal-500 border-teal-500 text-black'
-                                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                                        ? 'bg-black border-black text-white'
+                                        : 'bg-white border-slate-400 text-black hover:bg-slate-100'
                                     }`}
                                   >
                                     ₹{d}
@@ -2000,10 +2164,10 @@ const DentalPrescriptionModal = ({
                               value={discount}
                               onChange={(e) => handleDiscountChange(e.target.value)}
                               placeholder={discountType === 'percentage' ? 'e.g. 10 (%)' : 'e.g. 200 (₹)'}
-                              className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
+                              className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                             />
                             {discountType === 'percentage' && discount && (
-                              <div className="text-[10px] text-teal-400 font-bold mt-1">
+                              <div className="text-[10px] text-black font-bold mt-1">
                                 {(() => {
                                   const sub = (parseFloat(consultationFees) || 0) + (parseFloat(xrayFees) || 0) + (parseFloat(procedureFees) || 0);
                                   const amt = ((sub * parseFloat(discount)) / 100);
@@ -2016,13 +2180,13 @@ const DentalPrescriptionModal = ({
 
                         <div className="space-y-1">
                           <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-slate-300">Amount Paid (₹)</label>
+                            <label className="text-xs font-bold text-black">Amount Paid (₹)</label>
                             <div className="flex items-center gap-1">
                               {totalAmount && (
                                 <button
                                   type="button"
                                   onClick={() => handleAmountPaidChange(totalAmount)}
-                                  className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-900 cursor-pointer"
+                                  className="text-[9px] font-bold px-2 py-0.5 rounded bg-black text-white hover:bg-neutral-800 cursor-pointer"
                                 >
                                   Paid Full
                                 </button>
@@ -2030,7 +2194,7 @@ const DentalPrescriptionModal = ({
                               <button
                                 type="button"
                                 onClick={() => handleAmountPaidChange('0')}
-                                className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                                className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white border border-slate-400 text-black hover:bg-slate-100 cursor-pointer"
                               >
                                 ₹0
                               </button>
@@ -2041,33 +2205,33 @@ const DentalPrescriptionModal = ({
                             value={amountPaid}
                             onChange={(e) => handleAmountPaidChange(e.target.value)}
                             placeholder="Amount received today"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
+                            className="w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none"
                           />
                         </div>
                       </div>
 
                       {/* Total Amount & Balance Due Auto-calculated */}
-                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800">
-                        <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
-                          <div className="text-[10px] font-bold uppercase text-slate-400">Total Amount (₹)</div>
+                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-300">
+                        <div className="p-2.5 rounded-xl bg-white border border-slate-400 space-y-1">
+                          <div className="text-[10px] font-bold uppercase text-black">Total Amount (₹)</div>
                           <input
                             type="number"
                             value={totalAmount}
                             onChange={(e) => handleTotalAmountChange(e.target.value)}
                             placeholder="0"
-                            className="w-full bg-transparent font-black text-base text-white outline-none"
+                            className="w-full bg-transparent font-black text-base text-black outline-none"
                           />
                         </div>
 
                         <div className={`p-2.5 rounded-xl border space-y-1 ${
                           parseFloat(amountDue) > 0 
-                            ? 'bg-rose-950/30 border-rose-900/50 text-rose-300' 
-                            : 'bg-emerald-950/30 border-emerald-900/50 text-emerald-300'
+                            ? 'bg-rose-50 border-rose-400 text-black' 
+                            : 'bg-emerald-50 border-emerald-400 text-black'
                         }`}>
-                          <div className="text-[10px] font-bold uppercase">
+                          <div className="text-[10px] font-bold uppercase text-black">
                             {parseFloat(amountDue) > 0 ? 'Amount Due (₹)' : 'Balance Status'}
                           </div>
-                          <div className="font-black text-base">
+                          <div className="font-black text-base text-black">
                             {amountDue !== '' ? `₹${amountDue}` : '₹0'}
                           </div>
                         </div>
@@ -2076,74 +2240,74 @@ const DentalPrescriptionModal = ({
 
                     {/* Right Column: Live Prescription Table Preview (5 cols) */}
                     <div className="lg:col-span-5 flex flex-col justify-start">
-                      <div className="p-4 rounded-xl bg-white text-slate-900 shadow-md border border-slate-300 space-y-2">
-                        <div className="flex items-center justify-between pb-1 border-b border-slate-200">
-                          <span className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                      <div className="p-4 rounded-xl bg-white text-black shadow-md border border-slate-400 space-y-2">
+                        <div className="flex items-center justify-between pb-1 border-b border-slate-300">
+                          <span className="text-[10px] font-black uppercase text-black tracking-wider">
                             Printable Prescription Preview:
                           </span>
-                          <span className="text-[9px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded">
+                          <span className="text-[9px] font-bold text-black bg-slate-100 border border-slate-300 px-2 py-0.5 rounded">
                             {isBlankFeeTable ? 'Blank Grid Mode' : 'Calculated Mode'}
                           </span>
                         </div>
 
                         {/* If doctor hasn't written in any part and not blank mode */}
                         {!isBlankFeeTable && !consultationFees && !xrayFees && !procedureFees && !procedureName && !totalAmount && !amountPaid && !discount ? (
-                          <div className="py-6 px-3 text-center bg-slate-50 rounded-lg border border-dashed border-slate-300 space-y-1.5">
-                            <Receipt className="w-8 h-8 mx-auto text-slate-400 stroke-1" />
-                            <p className="text-xs font-bold text-slate-700">No fees entered yet</p>
-                            <p className="text-[11px] text-slate-500 leading-tight">
+                          <div className="py-6 px-3 text-center bg-slate-50 rounded-lg border border-dashed border-slate-400 space-y-1.5">
+                            <Receipt className="w-8 h-8 mx-auto text-black stroke-1.5" />
+                            <p className="text-xs font-bold text-black">No fees entered yet</p>
+                            <p className="text-[11px] text-black font-medium leading-tight">
                               The fee table will not be printed on prescription, download, or WhatsApp unless you enter fees on the left or choose "Print blank boxes".
                             </p>
                           </div>
                         ) : (
                           <>
                             {/* The dynamic table showing only filled sections */}
-                            <table className="w-full border-collapse border border-slate-800 text-[11px] leading-tight bg-white">
+                            <table className="w-full border-collapse border border-black text-[11px] leading-tight bg-white">
                               <tbody>
                                 {(consultationFees || isBlankFeeTable) && (
-                                  <tr className="border-b border-slate-800">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-semibold text-slate-900 w-[64%]">
+                                  <tr className="border-b border-black">
+                                    <td className="py-1 px-2 border-r border-black font-semibold text-black w-[64%]">
                                       Consultation Fees
                                     </td>
-                                    <td className="py-1 px-2 text-right font-bold text-slate-900 w-[36%] min-w-[65px]">
+                                    <td className="py-1 px-2 text-right font-bold text-black w-[36%] min-w-[65px]">
                                       {isBlankFeeTable ? '' : consultationFees ? `₹${consultationFees}` : ''}
                                     </td>
                                   </tr>
                                 )}
 
                                 {(xrayFees || isBlankFeeTable) && (
-                                  <tr className="border-b border-slate-800">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-semibold text-slate-900">
+                                  <tr className="border-b border-black">
+                                    <td className="py-1 px-2 border-r border-black font-semibold text-black">
                                       {xrayRequiredType === 'required' ? 'Digital X-ray (Required)' : 'Digital X-ray (If required)'}
                                     </td>
-                                    <td className="py-1 px-2 text-right font-bold text-slate-900">
+                                    <td className="py-1 px-2 text-right font-bold text-black">
                                       {isBlankFeeTable ? '' : xrayFees ? `₹${xrayFees}` : ''}
                                     </td>
                                   </tr>
                                 )}
 
                                 {(procedureFees || procedureName || isBlankFeeTable) && (
-                                  <tr className="border-b border-slate-800">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-semibold text-slate-900">
+                                  <tr className="border-b border-black">
+                                    <td className="py-1 px-2 border-r border-black font-semibold text-black">
                                       <div>Procedures Fees</div>
                                       {procedureName && !isBlankFeeTable && (
-                                        <div className="text-[9px] font-normal text-slate-600 truncate max-w-[150px]">
+                                        <div className="text-[9px] font-medium text-black truncate max-w-[150px]">
                                           ({procedureName})
                                         </div>
                                       )}
                                     </td>
-                                    <td className="py-1 px-2 text-right font-bold text-slate-900">
+                                    <td className="py-1 px-2 text-right font-bold text-black">
                                       {isBlankFeeTable ? '' : procedureFees ? `₹${procedureFees}` : ''}
                                     </td>
                                   </tr>
                                 )}
 
                                 {discount && parseFloat(discount) > 0 && !isBlankFeeTable && (
-                                  <tr className="border-b border-slate-800 bg-emerald-50/50">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-semibold text-emerald-800">
+                                  <tr className="border-b border-black bg-emerald-50">
+                                    <td className="py-1 px-2 border-r border-black font-semibold text-black">
                                       {discountType === 'percentage' ? `Discount (${discount}%)` : 'Discount'}
                                     </td>
-                                    <td className="py-1 px-2 text-right font-bold text-emerald-800">
+                                    <td className="py-1 px-2 text-right font-bold text-black">
                                       {(() => {
                                         const sub = (parseFloat(consultationFees) || 0) + (parseFloat(xrayFees) || 0) + (parseFloat(procedureFees) || 0);
                                         const amt = discountType === 'percentage' ? (sub * parseFloat(discount)) / 100 : parseFloat(discount);
@@ -2154,22 +2318,22 @@ const DentalPrescriptionModal = ({
                                 )}
 
                                 {(totalAmount || consultationFees || xrayFees || procedureFees || isBlankFeeTable) && (
-                                  <tr className="border-b border-slate-800 bg-slate-50">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-bold text-slate-900">
+                                  <tr className="border-b border-black bg-slate-100">
+                                    <td className="py-1 px-2 border-r border-black font-bold text-black">
                                       Total Amount
                                     </td>
-                                    <td className="py-1 px-2 text-right font-black text-slate-900">
+                                    <td className="py-1 px-2 text-right font-black text-black">
                                       {isBlankFeeTable ? '' : totalAmount ? `₹${totalAmount}` : ''}
                                     </td>
                                   </tr>
                                 )}
 
                                 {(amountPaid || isBlankFeeTable) && (
-                                  <tr className="border-b border-slate-800">
-                                    <td className="py-1 px-2 border-r border-slate-800 font-semibold text-slate-900">
+                                  <tr className="border-b border-black">
+                                    <td className="py-1 px-2 border-r border-black font-semibold text-black">
                                       Amount Paid
                                     </td>
-                                    <td className="py-1 px-2 text-right font-bold text-slate-900">
+                                    <td className="py-1 px-2 text-right font-bold text-black">
                                       {isBlankFeeTable ? '' : amountPaid ? `₹${amountPaid}` : ''}
                                     </td>
                                   </tr>
@@ -2177,10 +2341,10 @@ const DentalPrescriptionModal = ({
 
                                 {(amountDue || totalAmount || amountPaid || isBlankFeeTable) && (
                                   <tr>
-                                    <td className="py-1 px-2 border-r border-slate-800 font-bold text-slate-900">
+                                    <td className="py-1 px-2 border-r border-black font-bold text-black">
                                       Amount Due
                                     </td>
-                                    <td className="py-1 px-2 text-right font-black text-slate-900">
+                                    <td className="py-1 px-2 text-right font-black text-black">
                                       {isBlankFeeTable ? '' : amountDue ? `₹${amountDue}` : ''}
                                     </td>
                                   </tr>
@@ -2188,7 +2352,7 @@ const DentalPrescriptionModal = ({
                               </tbody>
                             </table>
 
-                            <p className="text-[10px] text-slate-500 italic pt-1 text-center">
+                            <p className="text-[10px] text-black font-medium italic pt-1 text-center">
                               Only sections with entered values appear on prescription print.
                             </p>
                           </>
@@ -2202,9 +2366,9 @@ const DentalPrescriptionModal = ({
           </div>
 
           {/* Bottom Action Footer Bar */}
-          <div className="px-6 py-4 sm:px-8 sm:py-4 border-t border-slate-800/80 bg-slate-950 flex flex-col sm:flex-row items-center justify-between gap-3 sticky bottom-0 z-30 shrink-0">
-            <div className="text-xs text-slate-400 font-semibold flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-teal-400 animate-pulse"></span>
+          <div className="px-6 py-4 sm:px-8 sm:py-4 border-t border-slate-300 bg-white flex flex-col sm:flex-row items-center justify-between gap-3 sticky bottom-0 z-30 shrink-0">
+            <div className="text-xs text-black font-bold flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-black"></span>
               Dental Form calibrated for letterhead prescription printing
             </div>
 
@@ -2213,7 +2377,7 @@ const DentalPrescriptionModal = ({
                 type="button"
                 onClick={() => handleSaveRecord(false)}
                 disabled={isSaving}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white text-xs font-black uppercase tracking-wider transition-all disabled:opacity-50 cursor-pointer shadow"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-white hover:bg-slate-100 border border-black text-black text-xs font-black uppercase tracking-wider transition-all disabled:opacity-50 cursor-pointer shadow"
               >
                 <Save size={16} />
                 <span>Save Record</span>
@@ -2223,7 +2387,7 @@ const DentalPrescriptionModal = ({
                 type="button"
                 onClick={() => handleSaveRecord(true)}
                 disabled={isSaving}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-teal-500 to-indigo-600 hover:from-teal-400 hover:to-indigo-500 text-black font-black text-xs uppercase tracking-wider transition-all shadow-lg hover:shadow-teal-500/25 disabled:opacity-50 cursor-pointer"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-black hover:bg-neutral-800 text-white font-black text-xs uppercase tracking-wider transition-all shadow-lg disabled:opacity-50 cursor-pointer"
               >
                 <Printer size={16} />
                 <span>Print / PDF</span>

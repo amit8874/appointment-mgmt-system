@@ -145,7 +145,7 @@ const PharmacyDashboard = () => {
                 <div key={i} className="p-3 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-gray-700/30 transition-colors">
                   <div>
                     <p className="text-xs text-slate-800 dark:text-white font-bold">Batch: {batch.batchNo}</p>
-                    <p className="text-[10px] text-slate-500">Exp: {new Date(batch.expiryDate).toLocaleDateString()}</p>
+                    <p className="text-[10px] text-slate-500">Exp: {new Date(batch.expiryDate).toLocaleDateString('en-GB')}</p>
                   </div>
                   <div className="text-right">
                     <p className="text-xs font-bold text-slate-600">Qty: {batch.stockQuantity}</p>

@@ -8,6 +8,8 @@ import { dentalLabApi, commonApi } from '../../../services/api';
 import { toast } from 'react-toastify';
 import { format } from 'date-fns';
 import { TEETH_DEFS } from './dentalUtils';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const LabWorkTab = ({ patientId, patientData, appointments = [] }) => {
   const [loading, setLoading] = useState(true);
@@ -37,7 +39,7 @@ const LabWorkTab = ({ patientId, patientData, appointments = [] }) => {
     laboratoryId: '',
     laboratoryName: '',
     caseId: '',
-    sendingDate: new Date().toISOString().split('T')[0],
+    sendingDate: getLocalTodayYMD(),
     expectedReturnDate: '',
     status: 'Draft',
     notes: '',
@@ -254,7 +256,7 @@ const LabWorkTab = ({ patientId, patientData, appointments = [] }) => {
           laboratoryId: labs[0]?._id || '',
           laboratoryName: labs[0]?.name || '',
           caseId: '',
-          sendingDate: new Date().toISOString().split('T')[0],
+          sendingDate: getLocalTodayYMD(),
           expectedReturnDate: '',
           status: 'Draft',
           notes: '',
@@ -858,8 +860,7 @@ const LabWorkTab = ({ patientId, patientData, appointments = [] }) => {
                     <div className="grid grid-cols-2 gap-3">
                       <div className="flex flex-col gap-1">
                         <label className="text-[9px] font-black text-amber-900 dark:text-amber-450 uppercase tracking-widest">Sending Date</label>
-                        <input
-                          type="date"
+                        <DateInput
                           required
                           value={newCase.sendingDate}
                           onChange={(e) => setNewCase({ ...newCase, sendingDate: e.target.value })}
@@ -868,8 +869,7 @@ const LabWorkTab = ({ patientId, patientData, appointments = [] }) => {
                       </div>
                       <div className="flex flex-col gap-1">
                         <label className="text-[9px] font-black text-amber-900 dark:text-amber-450 uppercase tracking-widest">Expected Return Date</label>
-                        <input
-                          type="date"
+                        <DateInput
                           value={newCase.expectedReturnDate}
                           onChange={(e) => setNewCase({ ...newCase, expectedReturnDate: e.target.value })}
                           className="border border-amber-300 rounded-xl px-4 py-2 text-xs font-black text-amber-950 dark:text-amber-100 bg-white dark:bg-gray-900 outline-none focus:ring-2 focus:ring-amber-500"

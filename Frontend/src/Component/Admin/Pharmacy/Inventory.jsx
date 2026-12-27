@@ -181,7 +181,7 @@ const Inventory = ({ onAddMedicine, onEditMedicine, onAddStock }) => {
                       </span>
                       {med.expiryDate && (
                         <span className="text-[9px] text-slate-500 font-bold text-center">
-                          Exp: {new Date(med.expiryDate).toLocaleDateString()}
+                          Exp: {new Date(med.expiryDate).toLocaleDateString('en-GB')}
                         </span>
                       )}
                     </div>
@@ -281,7 +281,7 @@ const Inventory = ({ onAddMedicine, onEditMedicine, onAddStock }) => {
                       <div key={idx} className="bg-slate-50 dark:bg-gray-900/50 p-2.5 rounded-lg border border-slate-100 dark:border-gray-700 flex justify-between items-center text-xs">
                         <div>
                           <span className="font-bold text-slate-700 dark:text-slate-200">Batch: {b.batchNo}</span>
-                          <span className="text-[10px] text-slate-400 ml-2">Exp: {b.expiryDate ? new Date(b.expiryDate).toLocaleDateString() : 'N/A'}</span>
+                          <span className="text-[10px] text-slate-400 ml-2">Exp: {b.expiryDate ? new Date(b.expiryDate).toLocaleDateString('en-GB') : 'N/A'}</span>
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Sale: ₹{b.sellingPrice}</span>

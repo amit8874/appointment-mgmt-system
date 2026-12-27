@@ -8,6 +8,14 @@ import { generateInvoicePDF } from '../services/pdfService.js';
 
 const router = express.Router();
 
+// Block all dev test endpoints in production builds
+router.use((req, res, next) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ message: 'Forbidden. Dev routes are disabled in production.' });
+  }
+  next();
+});
+
 // Memory storage for Drive upload tests
 const upload = multer({ 
   storage: multer.memoryStorage(),

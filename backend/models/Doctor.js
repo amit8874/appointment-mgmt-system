@@ -348,4 +348,47 @@ doctorSchema.index({ organizationId: 1 });
 doctorSchema.index({ organizationId: 1, specialization: 1 });
 doctorSchema.index({ organizationId: 1, status: 1 });
 
+doctorSchema.add({
+  clinicalSignature: {
+    mode: { type: String, trim: true },
+    text: { type: String, trim: true },
+    font: { type: String, trim: true },
+    dataUrl: { type: String },
+    signedByName: { type: String, trim: true },
+    updatedAt: { type: Date },
+  },
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+  customRole: {
+    type: String,
+    default: 'Doctor',
+    trim: true,
+  },
+  notes: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  extraDetails: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {},
+  },
+  permissions: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
+  serviceAccessMode: {
+    type: String,
+    enum: ['inherit', 'all', 'specific'],
+    default: 'inherit',
+  },
+  allowedServices: {
+    type: [String],
+    default: [],
+  },
+});
+
 export default mongoose.model('Doctor', doctorSchema);

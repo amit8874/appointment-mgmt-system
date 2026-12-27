@@ -1,13 +1,13 @@
 import { DoctorScreenHeader, DoctorStatusBadge } from '../../components/doctor/OviaanDoctorUI';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { User as UserIcon, Building2, Settings, Activity, CreditCard, LayoutDashboard, ChevronRight, Upload, LogOut, CheckCircle, AlertCircle, Info, MapPin, MessageSquare, ArrowLeft, Lock, Bell, HelpCircle, User } from 'lucide-react';
+import { User as UserIcon, Building2, Settings, Activity, CreditCard, LayoutDashboard, ChevronRight, Upload, LogOut, CheckCircle, AlertCircle, Info, MapPin, MessageSquare, ArrowLeft, Lock, Bell, HelpCircle, User, Link2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { getUserById, updateUser as updateUserData, updatePassword } from '../../api/userApi';
 import organizationApi from '../../api/organizationApi';
 import subscriptionApi from '../../api/subscriptionApi';
-import { analyticsApi, commonApi, centralDoctorApi } from '../../services/api';
+import { analyticsApi, commonApi, centralDoctorApi, getServerUrl } from '../../services/api';
 
 // Sub-components
               
@@ -21,9 +21,10 @@ import PrescriptionTemplateTab from './Profile/PrescriptionTemplateTab';
 import DoctorPublicProfileTab from './Profile/DoctorPublicProfileTab';
 import ClinicProfileTab from './Profile/ClinicProfileTab';
 import MyClinicsTab from './Profile/MyClinicsTab';
-import { Stethoscope, Sparkles } from 'lucide-react';
+import ConnectedAppsTab from './Profile/ConnectedAppsTab';
+import { Stethoscope, Sparkles, Palette } from 'lucide-react';
 
-const ProfilePage = () => {
+const ProfilePage = ({ embedded = false, onBackToDashboard = null }) => {
     const { user, logout, updateUser } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
@@ -60,8 +61,7 @@ const ProfilePage = () => {
     const getImageUrl = (path) => {
         if (!path) return null;
         if (path.startsWith('data:') || path.startsWith('http')) return path; 
-        const baseUrl = import.meta.env.VITE_API_URL || '';
-        const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+        const serverUrl = getServerUrl();
         const cleanPath = path.startsWith('/') ? path : `/${path}`;
         return `${serverUrl}${cleanPath}`;
     };
@@ -166,17 +166,50 @@ const ProfilePage = () => {
     useEffect(() => {
         fetchData();
         
-        // Handle tab from URL
+        // Handle tab from URL (ignore dashboard outer ?tab=Admin%20Profile when embedded)
         const params = new URLSearchParams(location.search);
+        const profileTab = params.get('profileTab');
         const tab = params.get('tab');
-        if (tab) {
+        if (profileTab) {
+            setActiveTab(profileTab);
+            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                setMobileSectionOpen(true);
+            }
+        } else if (!embedded && tab && tab !== 'Admin Profile') {
             setActiveTab(tab);
         }
-    }, [user?.id, user?._id, location.search]);
+
+        const gcalResult = params.get('gcal');
+        if (gcalResult) {
+            const synced = Number(params.get('synced') || 0);
+            if (gcalResult === 'connected') {
+                setActiveTab('connected-apps');
+                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setMobileSectionOpen(true);
+                }
+                showNotification(
+                    synced > 0
+                        ? `Google Calendar connected! Synced ${synced} upcoming appointment${synced === 1 ? '' : 's'}.`
+                        : 'Google Calendar connected successfully!',
+                    'success'
+                );
+            } else if (gcalResult === 'denied') {
+                showNotification('Google Calendar authorization was cancelled.', 'error');
+            } else {
+                showNotification('Failed to connect Google Calendar. Please try again.', 'error');
+            }
+            params.delete('gcal');
+            params.delete('synced');
+            const remaining = params.toString();
+            const nextUrl = `${location.pathname}${remaining ? `?${remaining}` : ''}`;
+            window.history.replaceState({}, '', nextUrl);
+        }
+    }, [user?.id, user?._id, location.search, embedded]);
 
     const handleUpdateProfile = async (formData) => {
         setActionLoading(true);
         try {
+            const targetUserId = user?.id || user?._id;
             const updateData = {
                 name: `${formData.firstName} ${formData.lastName}`,
                 email: formData.email,
@@ -187,7 +220,7 @@ const ProfilePage = () => {
                 country: formData.country,
                 postalCode: formData.postalCode,
             };
-            await updateUserData(user.id, updateData);
+            await updateUserData(targetUserId, updateData);
             setProfile(prev => ({ ...prev, ...formData }));
             showNotification('Personal information updated successfully');
         } catch (error) {
@@ -243,7 +276,8 @@ const ProfilePage = () => {
         }
         setActionLoading(true);
         try {
-            await updatePassword({
+            const targetUserId = user?._id || user?.id;
+            await updatePassword(targetUserId, {
                 currentPassword: passwordData.currentPassword,
                 newPassword: passwordData.newPassword
             });
@@ -311,6 +345,7 @@ const ProfilePage = () => {
             list.push({ id: 'clinic', label: 'Clinic Info', icon: Building2 });
             list.push({ id: 'my-clinics', label: 'My Clinics', icon: Building2 });
             list.push({ id: 'clinic-profile', label: 'Clinic Profile', icon: Sparkles });
+            list.push({ id: 'connected-apps', label: 'Connected Apps', icon: Link2 });
             list.push({ id: 'prescription', label: 'Prescription Template', icon: Activity });
             list.push({ id: 'billing', label: 'Billing & Subscription', icon: CreditCard });
             list.push({ id: 'whatsapp', label: 'WhatsApp Credits', icon: MessageSquare });
@@ -340,15 +375,23 @@ const ProfilePage = () => {
 
     const doctorDisplayName = `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || user?.name || organization.name || 'Doctor';
 
+    const handleBackNavigation = () => {
+        if (typeof onBackToDashboard === 'function') {
+            onBackToDashboard();
+            return;
+        }
+        navigate(getDashboardPath());
+    };
+
     return (
-        <div className="min-h-screen oviaan-doctor-surface md:bg-slate-50 pb-24 md:pb-20 w-full max-w-full overflow-x-hidden">
+        <div className={`${embedded ? 'min-h-full pb-12' : 'min-h-screen pb-24 md:pb-20'} oviaan-doctor-surface md:bg-slate-50 oviaan-themed-page w-full max-w-full overflow-x-hidden`}>
             {/* Mobile Purple-Theme Profile Header */}
             <div className="md:hidden">
               <DoctorScreenHeader
                 title={mobileSectionOpen ? (tabs.find((t) => t.id === activeTab)?.label || 'Settings') : 'Profile'}
                 onBack={() => {
                   if (mobileSectionOpen) setMobileSectionOpen(false);
-                  else navigate(getDashboardPath());
+                  else handleBackNavigation();
                 }}
                 rightSlot={
                   <button
@@ -416,6 +459,25 @@ const ProfilePage = () => {
                       <ChevronRight size={17} className="text-slate-400" />
                     </button>
 
+                    {['admin', 'orgadmin', 'superadmin'].includes(String(user?.role || '').toLowerCase()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openMobileTab('personal');
+                          setTimeout(() => {
+                            window.dispatchEvent(new CustomEvent('oviaan:open-theme-editor'));
+                          }, 80);
+                        }}
+                        className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><Palette size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Theme &amp; Appearance</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
                     {tabs.some((t) => t.id === 'my-clinics') && (
                       <button type="button" onClick={() => openMobileTab('my-clinics')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
                         <div className="flex items-center gap-3">
@@ -431,6 +493,16 @@ const ProfilePage = () => {
                         <div className="flex items-center gap-3">
                           <div className="w-9 h-9 rounded-xl bg-[#EDE7FF] text-[#5120C8] flex items-center justify-center"><Sparkles size={17} /></div>
                           <span className="text-sm font-semibold text-[#1E1B4B]">Clinic Profile</span>
+                        </div>
+                        <ChevronRight size={17} className="text-slate-400" />
+                      </button>
+                    )}
+
+                    {tabs.some((t) => t.id === 'connected-apps') && (
+                      <button type="button" onClick={() => openMobileTab('connected-apps')} className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-[#F7F5FF] cursor-pointer">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2563EB] flex items-center justify-center"><Link2 size={17} /></div>
+                          <span className="text-sm font-semibold text-[#1E1B4B]">Connected Apps</span>
                         </div>
                         <ChevronRight size={17} className="text-slate-400" />
                       </button>
@@ -546,8 +618,8 @@ const ProfilePage = () => {
                     <div className="flex items-center gap-3 sm:gap-6 w-full md:w-auto min-w-0">
                         {/* Back Navigation Button */}
                         <button
-                            onClick={() => navigate(getDashboardPath())}
-                            className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-600 hover:text-indigo-600 transition-all text-xs font-black uppercase tracking-wider active:scale-95 shadow-sm shrink-0"
+                            onClick={handleBackNavigation}
+                            className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-600 hover:text-indigo-600 transition-all text-xs font-black uppercase tracking-wider active:scale-95 shadow-sm shrink-0 cursor-pointer"
                         >
                             <LayoutDashboard size={14} className="text-indigo-600" />
                             Back
@@ -657,7 +729,16 @@ const ProfilePage = () => {
                                 {activeTab === 'clinic' && (
                                     <ClinicInfoTab 
                                         organization={organization} 
-                                        onUpdate={handleUpdateOrganization} 
+                                        onUpdate={handleUpdateOrganization}
+                                        onMorningReminderChange={(enabled) =>
+                                            setOrganization((prev) => ({
+                                                ...prev,
+                                                settings: {
+                                                    ...(prev?.settings || {}),
+                                                    morningAppointmentReminderEnabled: enabled,
+                                                },
+                                            }))
+                                        }
                                         loading={actionLoading} 
                                     />
                                 )}
@@ -671,6 +752,13 @@ const ProfilePage = () => {
                                         organization={organization} 
                                         onUpdate={handleUpdateOrganization} 
                                         loading={actionLoading} 
+                                    />
+                                )}
+                                {activeTab === 'connected-apps' && (
+                                    <ConnectedAppsTab
+                                        user={user}
+                                        organization={organization}
+                                        onOrganizationChange={setOrganization}
                                     />
                                 )}
                                 {activeTab === 'prescription' && (

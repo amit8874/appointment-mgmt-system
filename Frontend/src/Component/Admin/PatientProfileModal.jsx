@@ -1,5 +1,6 @@
 import React from 'react';
 import { X, UserCircle } from 'lucide-react';
+import OviaanSourceBadge from '../../components/common/OviaanSourceBadge';
 
 const PatientProfileModal = ({
   selectedPatient,
@@ -30,7 +31,10 @@ const PatientProfileModal = ({
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Name</label>
-              <p className="text-lg font-semibold text-gray-900 dark:text-gray-100">{selectedPatient.name || selectedPatient.fullName}</p>
+              <p className="text-lg font-semibold text-gray-900 dark:text-gray-100 inline-flex items-center gap-1.5">
+                <OviaanSourceBadge record={selectedPatient} size="sm" />
+                <span>{selectedPatient.name || selectedPatient.fullName}</span>
+              </p>
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Age</label>

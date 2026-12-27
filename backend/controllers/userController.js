@@ -12,41 +12,102 @@ import { parseUA } from '../utils/uaParser.js';
 import { generatePatientId } from '../utils/idGenerator.js';
 import { syncPatientDataToDependents } from '../utils/patientSync.js';
 import { resolveOrganizationUrls } from '../utils/fileUrlResolver.js';
+import { normalizeMobileLast10, hasDoctorOrOwnerPhoneInOrg } from '../utils/phoneUtils.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { resolveMemberAndPermissions } from '../utils/teamPermissionsHelper.js';
+import { getJwtSecret, resolveSessionExpiresIn } from '../utils/jwtConfig.js';
+import { createUserSession } from '../utils/otpHelper.js';
+
+const ALLOWED_PATIENT_SELF_FIELDS = new Set([
+  'firstName', 'lastName', 'fullName', 'age', 'dob', 'gender', 'email',
+  'bloodGroup', 'address', 'city', 'state', 'country', 'allergies',
+  'currentMedications', 'medicalHistory', 'bloodPressure', 'weight', 'height',
+  'profilePicture', 'idProof', 'insuranceDocument', 'emergencyContact', 'emergencyPhone'
+]);
+
+const ALLOWED_PATIENT_STAFF_FIELDS = new Set([
+  ...ALLOWED_PATIENT_SELF_FIELDS,
+  'mobile', 'notes', 'status', 'medicalAlert', 'customFields'
+]);
+
+const sanitizeUserResponse = (userDoc) => {
+  const obj = typeof userDoc?.toObject === 'function' ? userDoc.toObject() : { ...userDoc };
+  delete obj.password;
+  delete obj.plainPassword;
+  delete obj.previousPasswordHashes;
+  delete obj.verificationOtp;
+  delete obj.otpExpires;
+  return obj;
+};
 
 // Update patient profile (requires auth)
 export const updatePatientProfile = async (req, res) => {
   try {
-    const paitentId = req.params.id;
-    const updateData = req.body;
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const patientIdParam = req.params.id;
+    const isStaff = ['admin', 'orgadmin', 'superadmin', 'receptionist', 'doctor'].includes(req.user.role);
+    const isPatientSelf = req.user.role === 'patient';
+
+    if (!isStaff && !isPatientSelf) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
+    const existingPatient = await Patient.findOne({ _id: patientIdParam, organizationId: req.tenantId });
+    if (!existingPatient) return res.status(404).json({ message: 'Patient not found' });
+
+    if (isPatientSelf) {
+      const userMobile = normalizeMobileLast10(req.user.mobile || '');
+      const patientMobile = normalizeMobileLast10(existingPatient.mobile || '');
+      const linkedSelf = existingPatient.userId && String(existingPatient.userId) === String(req.user._id);
+      if (!linkedSelf && (!userMobile || userMobile !== patientMobile)) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
+    }
+
+    const allowedKeys = isStaff ? ALLOWED_PATIENT_STAFF_FIELDS : ALLOWED_PATIENT_SELF_FIELDS;
+    const sanitizedUpdate = {};
+    for (const [key, value] of Object.entries(req.body || {})) {
+      if (allowedKeys.has(key) && value !== undefined) {
+        sanitizedUpdate[key] = value;
+      }
+    }
 
     const updatePatient = await Patient.findOneAndUpdate(
-      { _id: paitentId, organizationId: req.tenantId },
-      updateData,
+      { _id: patientIdParam, organizationId: req.tenantId },
+      { $set: sanitizedUpdate },
       { new: true, runValidators: true }
     );
     if (!updatePatient) return res.status(404).json({ message: 'Patient not found' });
 
     // Propagate changes to dependent collections (Billing and Appointments)
-    await syncPatientDataToDependents(req.tenantId, updatePatient.patientId, updatePatient._id, updateData);
+    await syncPatientDataToDependents(req.tenantId, updatePatient.patientId, updatePatient._id, sanitizedUpdate);
 
     res.json(updatePatient);
   } catch (error) {
     console.error(error);
-    res.status(400).json({ message: error.message })
+    res.status(400).json({ message: error.message });
   }
 };
 
 // Get all users (requires auth and tenant)
 export const getAllUsers = async (req, res) => {
   try {
+    const role = req.user?.role;
+    if (!req.user || !['superadmin', 'orgadmin', 'admin', 'doctor', 'receptionist'].includes(role)) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
+    const safeProjection = '-password -previousPasswordHashes -verificationOtp -otpExpires';
     let users;
 
-    // For superadmin, return all users (no tenant filter)
-    if (req.user && req.user.role === 'superadmin') {
-      users = await User.find().select('-password');
+    if (role === 'superadmin') {
+      const filter = req.tenantId ? { organizationId: req.tenantId } : {};
+      users = await User.find(filter).select(safeProjection);
     } else {
-      // For other users, filter by organization
-      users = await User.find({ organizationId: req.tenantId }).select('-password');
+      users = await User.find({ organizationId: req.tenantId }).select(safeProjection);
     }
 
     res.json(users);
@@ -140,9 +201,24 @@ export const checkSession = async (req, res) => {
         planName: sub?.planName || (org.planType === 'PAID' ? 'Active Plan' : 'Free Trial'),
         clinicType: org.clinicType,
         specialist: org.specialist,
-        enabledModules: org.enabledModules
+        enabledModules: org.enabledModules,
+        themePreference: org.themePreference || undefined
       };
+      if (org.themePreference) {
+        userObj.themePreference = org.themePreference;
+      }
     }
+
+    const resolvedTeamAuth = await resolveMemberAndPermissions(
+      userObj,
+      userObj.organizationId?._id || userObj.organizationId || activeOrgId || null
+    );
+    userObj.permissions = resolvedTeamAuth.permissions;
+    userObj.serviceAccess = resolvedTeamAuth.serviceAccess;
+    userObj.newYearCelebration = {
+      celebratedYear: userObj.newYearCelebration?.celebratedYear ?? null,
+      trashedYear: userObj.newYearCelebration?.trashedYear ?? null,
+    };
 
     res.json({ message: 'Session is valid', user: userObj });
   } catch (error) {
@@ -154,10 +230,26 @@ export const checkSession = async (req, res) => {
 // Get single user (requires auth)
 export const getUser = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id).select('-password');
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const user = await User.findById(req.params.id).select('-password -previousPasswordHashes -verificationOtp -otpExpires');
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    const userObj = user.toObject();
+    const isSelf = String(req.user._id) === String(user._id);
+    const isSuperAdmin = req.user.role === 'superadmin';
+    const isClinicStaffInSameTenant =
+      ['orgadmin', 'admin', 'doctor', 'receptionist'].includes(req.user.role) &&
+      req.tenantId &&
+      user.organizationId &&
+      String(user.organizationId) === String(req.tenantId);
+
+    if (!isSelf && !isSuperAdmin && !isClinicStaffInSameTenant) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
+    const userObj = sanitizeUserResponse(user);
 
     // Override organizationId dynamically with switched tenant context
     const activeOrgId = req.tenantId || user.organizationId;
@@ -181,22 +273,33 @@ export const getUser = async (req, res) => {
   }
 };
 
-// Create new user (signup) - Only for patients and receptionists
+// Create new user (public signup) - Patient accounts only
 export const signup = async (req, res) => {
   try {
     const { name, mobile, password, age, role, organizationId: bodyOrgId } = req.body;
 
-    // 1. Initial Normalization & Validation
+    // 1. Initial Normalization & Validation — block self-assigning privileged/staff roles
     const normalizedRole = String(role || 'patient').toLowerCase().trim();
-    if (['admin', 'superadmin', 'orgadmin'].includes(normalizedRole)) {
-      return res.status(403).json({ message: 'Admin accounts cannot be created through signup.' });
+    if (normalizedRole !== 'patient') {
+      return res.status(403).json({ message: 'Staff and admin accounts must be created by a clinic administrator.' });
     }
 
     const trimmedName = String(name || '').trim();
     const rawMobile = String(mobile || '').trim();
     const trimmedPassword = String(password || '').trim();
     const ageNum = age !== undefined ? Number(age) : undefined;
-    const targetOrgId = bodyOrgId || req.tenantId;
+    const requestedOrgId = req.tenantId || bodyOrgId || null;
+    let targetOrgId = null;
+    if (requestedOrgId) {
+      if (!mongoose.Types.ObjectId.isValid(requestedOrgId)) {
+        return res.status(400).json({ message: 'Invalid organization identifier' });
+      }
+      const orgExists = await Organization.exists({ _id: requestedOrgId });
+      if (!orgExists) {
+        return res.status(404).json({ message: 'Organization not found' });
+      }
+      targetOrgId = requestedOrgId;
+    }
 
     if (!trimmedName || !rawMobile || !trimmedPassword) {
       return res.status(400).json({ message: 'Name, mobile, and password are required' });
@@ -224,7 +327,20 @@ export const signup = async (req, res) => {
     // Here we check globally first to see if they're trying to use a number already taken.
     const existingUser = await User.findOne({ mobile: normalizedMobile, organizationId: targetOrgId });
     if (existingUser) {
+      if (normalizedRole === 'receptionist' && ['orgadmin', 'admin', 'superadmin', 'doctor'].includes(existingUser.role)) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
       return res.status(400).json({ message: 'A user with this mobile number is already registered in this organization.' });
+    }
+
+    if (normalizedRole === 'receptionist' && targetOrgId) {
+      const hasConflict = await hasDoctorOrOwnerPhoneInOrg({
+        organizationId: targetOrgId,
+        mobileLast10: normalizedMobile
+      });
+      if (hasConflict) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
     }
 
     // 3. Create User record
@@ -297,12 +413,18 @@ export const signup = async (req, res) => {
 
     console.log(`[Signup] Successfully created user ${newUser._id}`);
 
-    // 6. Generate JWT and Respond
+    // 6. Generate JWT, create active Session, and Respond
     const token = jwt.sign(
       { id: newUser._id, role: newUser.role, organizationId: newUser.organizationId },
-      process.env.JWT_SECRET || 'your-secret-key',
+      getJwtSecret(),
       { expiresIn: '24h' }
     );
+    await createUserSession({
+      req,
+      userId: newUser._id,
+      organizationId: newUser.organizationId || null,
+      token,
+    });
 
     res.status(201).json({
       message: 'User created successfully',
@@ -338,7 +460,7 @@ export const signup = async (req, res) => {
 // Login user (Unified: supporting email or mobile)
 export const login = async (req, res) => {
   try {
-    const { identifier, password, role } = req.body; // 'identifier' can be email or mobile
+    const { identifier, password, role, rememberMe = false } = req.body; // 'identifier' can be email or mobile
 
     if (!identifier || !password) {
       return res.status(400).json({ message: 'Email/Mobile and password are required' });
@@ -377,19 +499,14 @@ export const login = async (req, res) => {
       roleFilter = { role: 'patient' };
     }
 
-    // 3. Find User
-    const user = await User.findOne({ ...query, ...roleFilter }).populate('organizationId');
-    
+    // 3. Find User (scope mobile patient logins to req.tenantId when available)
+    const tenantScope = !isEmail && req.tenantId && normalizedRole === 'patient'
+      ? { organizationId: req.tenantId }
+      : {};
+    const user = await User.findOne({ ...query, ...roleFilter, ...tenantScope }).populate('organizationId');
+
     if (!user) {
-      // If we didn't find a matching role, check if user exists at all with any role
-      // to give a better error message (consistent with current UI)
-      const anyUser = await User.findOne(query);
-      if (anyUser) {
-         return res.status(401).json({ 
-           message: `Access denied. This account is registered as ${anyUser.role}.` 
-         });
-      }
-      return res.status(401).json({ message: `Invalid ${isEmail ? 'email' : 'mobile number'} or password.` });
+      return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
     // 3. Verify Role
@@ -408,35 +525,27 @@ export const login = async (req, res) => {
     }
 
     if (!roleMatch) {
-      console.log(`[Login] Role mismatch: User is ${user.role}, tried to login as ${normalizedRole}`);
-      return res.status(401).json({ message: `Access denied. This account is registered as ${user.role}.` });
+      return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
     // 4. Verify Password
     const isMatch = await bcrypt.compare(trimmedPassword, user.password);
     if (!isMatch) {
-      // Logic for old password check
-      if (user.previousPasswordHashes?.length > 0) {
-        for (const oldHash of user.previousPasswordHashes) {
-          if (await bcrypt.compare(trimmedPassword, oldHash)) {
-            const daysAgo = user.passwordLastChanged ?
-              Math.floor((new Date() - new Date(user.passwordLastChanged)) / (1000 * 60 * 60 * 24)) : 'some';
-            return res.status(401).json({
-              message: `Your password was changed ${daysAgo} days ago. Please use your current password.`,
-              isOldPassword: true
-            });
-          }
-        }
-      }
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
-    // 5. Success - Generate Token & Respond
+    // 5. Success - Generate Token, create Session & Respond
     const token = jwt.sign(
       { id: user._id, role: user.role, organizationId: user.organizationId?._id || user.organizationId || null },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '24h' }
+      getJwtSecret(),
+      { expiresIn: resolveSessionExpiresIn(Boolean(rememberMe)) }
     );
+    await createUserSession({
+      req,
+      userId: user._id,
+      organizationId: user.organizationId?._id || user.organizationId || null,
+      token,
+    });
 
     // Fetch patient info if it's a patient
     let patientId = null;
@@ -453,6 +562,10 @@ export const login = async (req, res) => {
     }
 
     const resolvedOrg = user.organizationId ? await resolveOrganizationUrls(user.organizationId) : null;
+    const resolvedTeamAuth = await resolveMemberAndPermissions(
+      user,
+      user.organizationId?._id || user.organizationId || null
+    );
     // Filter sensitive data
     const userResponse = {
       id: user._id,
@@ -463,7 +576,15 @@ export const login = async (req, res) => {
       patientId: patientId, // The PATXXXX string
       patientProfileId: patientProfileId, // The MongoDB ObjectId
       organizationId: user.organizationId?._id || user.organizationId,
+      themePreference: resolvedOrg ? (resolvedOrg.themePreference || undefined) : (user.themePreference || undefined),
+      newYearCelebration: {
+        celebratedYear: user.newYearCelebration?.celebratedYear ?? null,
+        trashedYear: user.newYearCelebration?.trashedYear ?? null,
+      },
+      permissions: resolvedTeamAuth.permissions,
+      serviceAccess: resolvedTeamAuth.serviceAccess,
       organization: resolvedOrg ? {
+        id: resolvedOrg._id,
         name: resolvedOrg.name,
         slug: resolvedOrg.slug,
         status: resolvedOrg.status,
@@ -474,7 +595,8 @@ export const login = async (req, res) => {
         website: resolvedOrg.website || '',
         clinicType: resolvedOrg.clinicType,
         specialist: resolvedOrg.specialist,
-        enabledModules: resolvedOrg.enabledModules
+        enabledModules: resolvedOrg.enabledModules,
+        themePreference: resolvedOrg.themePreference || undefined
       } : null
     };
 
@@ -493,7 +615,7 @@ export const login = async (req, res) => {
 // Admin login (email + password)
 export const adminLogin = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, rememberMe = false } = req.body;
 
     // Validate required fields
     if (!email || !email.trim()) {
@@ -549,27 +671,23 @@ export const adminLogin = async (req, res) => {
     // Generate JWT token - include organizationId for context
     const token = jwt.sign(
       { id: user._id, role: user.role, organizationId: user.organizationId?._id || user.organizationId || null },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '24h' }
+      getJwtSecret(),
+      { expiresIn: resolveSessionExpiresIn(Boolean(rememberMe)) }
     );
 
     // Create a new session tracking record
-    try {
-      await Session.create({
-        userId: user._id,
-        organizationId: user.organizationId?._id || user.organizationId || null,
-        token: token,
-        userAgent: req.get('User-Agent') || 'Unknown',
-        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-        deviceInfo: parseUA(req.get('User-Agent')),
-        lastActive: new Date()
-      });
-    } catch (sessionError) {
-      console.error('Failed to create session record:', sessionError);
-      // Don't block login if session tracking fails
-    }
+    await createUserSession({
+      req,
+      userId: user._id,
+      organizationId: user.organizationId?._id || user.organizationId || null,
+      token,
+    });
 
     const resolvedOrg = user.organizationId ? await resolveOrganizationUrls(user.organizationId) : null;
+    const resolvedTeamAuth = await resolveMemberAndPermissions(
+      user,
+      user.organizationId?._id || user.organizationId || null
+    );
     res.json({
       message: 'Admin login successful',
       token,
@@ -580,7 +698,15 @@ export const adminLogin = async (req, res) => {
         mobile: user.mobile || (user.organizationId?.phone) || null,
         role: user.role,
         organizationId: user.organizationId?._id || user.organizationId,
+        themePreference: resolvedOrg ? (resolvedOrg.themePreference || undefined) : (user.themePreference || undefined),
+        newYearCelebration: {
+          celebratedYear: user.newYearCelebration?.celebratedYear ?? null,
+          trashedYear: user.newYearCelebration?.trashedYear ?? null,
+        },
+        permissions: resolvedTeamAuth.permissions,
+        serviceAccess: resolvedTeamAuth.serviceAccess,
         organization: resolvedOrg ? {
+          id: resolvedOrg._id,
           name: resolvedOrg.name,
           slug: resolvedOrg.slug,
           subdomain: resolvedOrg.subdomain,
@@ -593,7 +719,8 @@ export const adminLogin = async (req, res) => {
           planName: resolvedOrg.subscriptionId?.planName || (resolvedOrg.planType === 'PAID' ? 'Active Plan' : 'Free Trial'),
           clinicType: resolvedOrg.clinicType,
           specialist: resolvedOrg.specialist,
-          enabledModules: resolvedOrg.enabledModules
+          enabledModules: resolvedOrg.enabledModules,
+          themePreference: resolvedOrg.themePreference || undefined
         } : null
       }
     });
@@ -614,7 +741,7 @@ export const adminLogin = async (req, res) => {
 // Super Admin login (email + password) - Only for superadmin role
 export const superAdminLogin = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, rememberMe = false } = req.body;
 
     // Validate required fields
     if (!email || !email.trim()) {
@@ -659,23 +786,17 @@ export const superAdminLogin = async (req, res) => {
     // Generate JWT token
     const token = jwt.sign(
       { id: user._id, role: user.role },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '24h' }
+      getJwtSecret(),
+      { expiresIn: resolveSessionExpiresIn(Boolean(rememberMe)) }
     );
 
     // Create a new session tracking record
-    try {
-      await Session.create({
-        userId: user._id,
-        token: token,
-        userAgent: req.get('User-Agent') || 'Unknown',
-        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-        deviceInfo: parseUA(req.get('User-Agent')),
-        lastActive: new Date()
-      });
-    } catch (sessionError) {
-      console.error('Failed to create session record:', sessionError);
-    }
+    await createUserSession({
+      req,
+      userId: user._id,
+      organizationId: null,
+      token,
+    });
 
     res.json({
       message: 'Super Admin login successful',
@@ -715,49 +836,85 @@ export const updateUserProfile = async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to update this user profile' });
     }
 
-    const {
-      password,
-      plainPassword,
-      passwordLastChanged,
-      previousPasswordHashes,
-      role,
-      organizationId,
-      isVerified,
-      verificationOtp,
-      otpExpires,
-      ...updateData
-    } = req.body;
+    if (!isSelf && !isSuperAdmin && ['orgadmin', 'superadmin'].includes(targetUser.role)) {
+      return res.status(403).json({ message: 'Not authorized to modify this administrator account' });
+    }
 
-    // Filter out undefined values to avoid overwriting with undefined
+    const ALLOWED_USER_PROFILE_FIELDS = new Set([
+      'name', 'age', 'gender', 'bloodGroup', 'address', 'city', 'state', 'country',
+      'profilePicture', 'idProof', 'insuranceDocument', 'themePreference',
+      'newYearCelebration', 'clinicalSignature', 'allergies', 'currentMedications',
+      'medicalHistory', 'bloodPressure', 'weight', 'height', 'dateOfBirth', 'email'
+    ]);
+    if (isSuperAdmin || isSameOrgAdmin) {
+      ALLOWED_USER_PROFILE_FIELDS.add('mobile');
+    }
+
     const filteredUpdateData = {};
-    for (const [key, value] of Object.entries(updateData)) {
-      if (value !== undefined && value !== null && value !== '') {
-        filteredUpdateData[key] = value;
+    for (const [key, value] of Object.entries(req.body || {})) {
+      if (ALLOWED_USER_PROFILE_FIELDS.has(key) && value !== undefined && value !== null && value !== '') {
+        filteredUpdateData[key] = key === 'email' ? String(value).trim().toLowerCase() : value;
       }
     }
 
-    // Only superadmin can change role or organizationId
     if (isSuperAdmin) {
-      if (role !== undefined && role !== '') filteredUpdateData.role = role;
-      if (organizationId !== undefined && organizationId !== '') filteredUpdateData.organizationId = organizationId;
+      if (req.body?.role !== undefined && req.body.role !== '') filteredUpdateData.role = req.body.role;
+      if (req.body?.organizationId !== undefined && req.body.organizationId !== '') {
+        filteredUpdateData.organizationId = req.body.organizationId;
+      }
+    }
+
+    // Persist clinic theme strictly on the active tenant Organization (never bleed across multi-clinic owners)
+    const activeTenantOrgId = req.tenantId || targetUser.organizationId?._id || targetUser.organizationId;
+    const requestedThemePref = filteredUpdateData.themePreference;
+    if (
+      requestedThemePref &&
+      typeof requestedThemePref === 'object' &&
+      activeTenantOrgId &&
+      ['admin', 'orgadmin', 'superadmin'].includes(String(req.user.role || targetUser.role || '').toLowerCase())
+    ) {
+      await Organization.findByIdAndUpdate(
+        activeTenantOrgId,
+        { $set: { themePreference: requestedThemePref } },
+        { new: true }
+      );
+      // Do not overwrite user's home-org themePreference when editing a switched branch organization
+      if (
+        targetUser.organizationId &&
+        targetUser.organizationId.toString() !== activeTenantOrgId.toString()
+      ) {
+        delete filteredUpdateData.themePreference;
+      }
     }
 
     const updatedUser = await User.findByIdAndUpdate(
       req.params.id,
       filteredUpdateData,
       { new: true, runValidators: true }
-    ).populate('organizationId', 'phone email website address name branding prescriptionTemplate');
+    ).populate('organizationId', 'phone email website address name branding prescriptionTemplate themePreference');
     
     if (!updatedUser) return res.status(404).json({ message: 'User not found' });
 
-    // Fallback for mobile
-    const userObj = updatedUser.toObject();
+    const resolvedActiveOrg = activeTenantOrgId
+      ? await Organization.findById(activeTenantOrgId).select('themePreference')
+      : null;
+
+    // Fallback for mobile & strip sensitive fields
+    const userObj = sanitizeUserResponse(updatedUser);
     if ((updatedUser.role === 'orgadmin' || updatedUser.role === 'admin') && !updatedUser.mobile && updatedUser.organizationId) {
       userObj.mobile = updatedUser.organizationId.phone || '';
     }
 
     if (userObj.organizationId) {
       userObj.organizationId = await resolveOrganizationUrls(userObj.organizationId);
+      if (resolvedActiveOrg?.themePreference) {
+        if (typeof userObj.organizationId === 'object') {
+          userObj.organizationId.themePreference = resolvedActiveOrg.themePreference;
+        }
+      }
+    }
+    if (resolvedActiveOrg?.themePreference) {
+      userObj.themePreference = resolvedActiveOrg.themePreference;
     }
     
     // Log the update
@@ -802,8 +959,21 @@ export const updateUserPassword = async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to change this user password' });
     }
 
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
-    if (!isMatch) return res.status(400).json({ message: 'Current password is incorrect' });
+    if (!isSelf && !isSuperAdmin && ['orgadmin', 'superadmin'].includes(user.role)) {
+      return res.status(403).json({ message: 'Not authorized to change this administrator password' });
+    }
+
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      return res.status(400).json({ message: 'New password must be at least 6 characters' });
+    }
+
+    if (!isSuperAdmin) {
+      if (!currentPassword || typeof currentPassword !== 'string') {
+        return res.status(400).json({ message: 'Current password is required' });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.password);
+      if (!isMatch) return res.status(400).json({ message: 'Current password is incorrect' });
+    }
 
     // Store old hash in history (keep last 5)
     if (!user.previousPasswordHashes) user.previousPasswordHashes = [];
@@ -812,9 +982,12 @@ export const updateUserPassword = async (req, res) => {
       user.previousPasswordHashes = user.previousPasswordHashes.slice(0, 5);
     }
 
-    user.password = newPassword; // Let User model pre-save hook handle hashing
+    user.password = newPassword.trim(); // Let User model pre-save hook handle hashing
     user.passwordLastChanged = new Date();
     await user.save();
+
+    // Revoke all active sessions so old tokens cannot persist after password rotation
+    await Session.updateMany({ userId: user._id, isRevoked: false }, { $set: { isRevoked: true } });
 
     // Log the password change
     await AuditLog.create({
@@ -903,8 +1076,11 @@ export const createUser = async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Only administrators can create users.' });
     }
 
-    // 2. Identify Target Organization
-    let organizationId = req.user.organizationId?._id || req.user.organizationId || req.tenantId;
+    // 2. Identify Target Organization (never allow non-superadmin to override tenant via body)
+    let organizationId =
+      req.user.role === 'superadmin'
+        ? (req.body?.organizationId || req.tenantId || req.user.organizationId)
+        : (req.tenantId || req.user.organizationId?._id || req.user.organizationId);
 
     // Fallback for orgadmin who might not have organizationId on their user object yet
     if (!organizationId && (req.user.role === 'orgadmin' || req.user.role === 'admin')) {
@@ -945,21 +1121,62 @@ export const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Password must be at least 6 characters' });
     }
 
-    // 4. Check for conflicts and auto-heal orphans
+    // 4. Prevent doctor/owner and receptionist mobile overlap, and only auto-heal same-role orphans
+    if (targetRole === 'receptionist') {
+      const hasDoctorConflict = await hasDoctorOrOwnerPhoneInOrg({
+        organizationId,
+        mobileLast10: normalizedMobile,
+        requesterUser: req.user
+      });
+      if (hasDoctorConflict) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
+    }
+
+    if (targetRole === 'doctor') {
+      const ReceptionistModel = mongoose.model('Receptionist');
+      const orgReceptionists = await ReceptionistModel.find({ organizationId }).select('phone').lean();
+      const hasRecepPhoneConflict = orgReceptionists.some(
+        (rec) => normalizeMobileLast10(rec.phone) === normalizedMobile
+      );
+      if (hasRecepPhoneConflict) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
+    }
+
     const existingUser = await User.findOne({ mobile: normalizedMobile, organizationId });
     if (existingUser) {
-      if (targetRole === 'receptionist') {
+      const existingRole = existingUser.role?.toLowerCase().trim();
+
+      if (targetRole === 'receptionist' && ['orgadmin', 'admin', 'superadmin', 'doctor'].includes(existingRole)) {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
+      if (targetRole === 'doctor' && existingRole === 'receptionist') {
+        return res.status(400).json({ message: "Mobile number can't be the same for doctor and staff." });
+      }
+      if (['orgadmin', 'admin', 'superadmin'].includes(existingRole)) {
+        return res.status(400).json({ message: 'This mobile number is already registered with the clinic owner/admin account. Please use a different mobile number.' });
+      }
+
+      // Only auto-heal an orphaned User record when its role matches targetRole
+      if (targetRole === 'receptionist' && existingRole === 'receptionist') {
         const ReceptionistModel = mongoose.model('Receptionist');
-        const recepExists = await ReceptionistModel.findOne({ phone: normalizedMobile, organizationId });
+        const orgReceptionists = await ReceptionistModel.find({ organizationId }).select('phone').lean();
+        const recepExists = orgReceptionists.some(
+          (rec) => normalizeMobileLast10(rec.phone) === normalizedMobile
+        );
         if (!recepExists) {
           await User.deleteOne({ _id: existingUser._id });
           console.log(`[AutoHeal] Deleted orphaned receptionist User record for mobile: ${normalizedMobile}`);
         } else {
           return res.status(400).json({ message: 'A user with this mobile number is already registered in this organization.' });
         }
-      } else if (targetRole === 'doctor') {
+      } else if (targetRole === 'doctor' && existingRole === 'doctor') {
         const DoctorModel = mongoose.model('Doctor');
-        const docExists = await DoctorModel.findOne({ phone: normalizedMobile, organizationId });
+        const orgDoctors = await DoctorModel.find({ organizationId }).select('phone').lean();
+        const docExists = orgDoctors.some(
+          (doc) => normalizeMobileLast10(doc.phone) === normalizedMobile
+        );
         if (!docExists) {
           await User.deleteOne({ _id: existingUser._id });
           console.log(`[AutoHeal] Deleted orphaned doctor User record for mobile: ${normalizedMobile}`);
@@ -1112,27 +1329,44 @@ export const deleteUser = async (req, res) => {
     }
 
     // Cascading deletion for specialized profiles
+    const companions = [];
     try {
       if (userToDeleteRole === 'doctor') {
         const Doctor = mongoose.model('Doctor');
-        await Doctor.deleteOne({ $or: [{ doctorId: userId }, { _id: userId }, { mobile: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
+        const deletedDoctor = await Doctor.findOneAndDelete({ $or: [{ doctorId: userId }, { _id: userId }, { mobile: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
+        if (deletedDoctor) companions.push({ modelName: 'Doctor', doc: deletedDoctor });
       } else if (userToDeleteRole === 'receptionist') {
         const Receptionist = mongoose.model('Receptionist');
-        await Receptionist.deleteOne({ $or: [{ receptionistId: userId }, { _id: userId }, { phone: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
+        const deletedRecep = await Receptionist.findOneAndDelete({ $or: [{ receptionistId: userId }, { _id: userId }, { phone: userToDelete.mobile, organizationId: userToDelete.organizationId }] });
+        if (deletedRecep) companions.push({ modelName: 'Receptionist', doc: deletedRecep });
       } else if (userToDeleteRole === 'patient') {
         const Patient = mongoose.model('Patient');
         const patientOr = [{ patientId: userId }, { _id: userId }];
         if (userToDelete.mobile && userToDelete.organizationId) {
           patientOr.push({ mobile: userToDelete.mobile, organizationId: userToDelete.organizationId });
         }
-        await Patient.deleteOne({
+        const deletedPatient = await Patient.findOneAndDelete({
           ...(userToDelete.organizationId ? { organizationId: userToDelete.organizationId } : {}),
           $or: patientOr
         });
+        if (deletedPatient) companions.push({ modelName: 'Patient', doc: deletedPatient });
       }
     } catch (profileDelError) {
       console.warn('[DeleteUser] Associated profile deletion failed or not found:', profileDelError.message);
     }
+
+    await moveToTrash({
+      req,
+      organizationId: userToDelete.organizationId || req.tenantId,
+      category: userToDeleteRole === 'patient' ? 'Patients' : 'Doctors & Staff',
+      itemType: userToDeleteRole ? userToDeleteRole.charAt(0).toUpperCase() + userToDeleteRole.slice(1) : 'User',
+      title: userToDelete.name || userToDelete.email || 'User',
+      subtitle: [userToDelete.email, userToDelete.mobile].filter(Boolean).join(' • '),
+      location: 'Users & Staff',
+      modelName: 'User',
+      doc: userToDelete,
+      companions,
+    });
 
     await User.findByIdAndDelete(userId);
     console.log(`[DeleteUser] Successfully deleted user ${userId} and their associated profile`);
@@ -1185,5 +1419,62 @@ export const revokeSession = async (req, res) => {
   } catch (error) {
     console.error('Error revoking session:', error);
     res.status(500).json({ message: 'Failed to revoke session' });
+  }
+};
+
+// Save per-user New Year celebration / Trash dismissal state (scoped per year)
+export const updateNewYearCelebration = async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const { celebratedYear, trashedYear } = req.body || {};
+    const parseYear = (val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const num = Number(val);
+      return Number.isInteger(num) && num >= 2020 && num <= 2100 ? num : undefined;
+    };
+
+    const nextCelebratedYear = parseYear(celebratedYear);
+    const nextTrashedYear = parseYear(trashedYear);
+
+    const existingCelebrated = user.newYearCelebration?.celebratedYear ?? null;
+    const existingTrashed = user.newYearCelebration?.trashedYear ?? null;
+
+    user.newYearCelebration = {
+      celebratedYear:
+        nextCelebratedYear === undefined
+          ? existingCelebrated
+          : nextCelebratedYear === null
+          ? null
+          : Math.max(existingCelebrated || 0, nextCelebratedYear),
+      trashedYear:
+        nextTrashedYear === undefined
+          ? existingTrashed
+          : nextTrashedYear === null
+          ? null
+          : Math.max(existingTrashed || 0, nextTrashedYear),
+    };
+
+    await user.save();
+
+    return res.json({
+      success: true,
+      newYearCelebration: {
+        celebratedYear: user.newYearCelebration?.celebratedYear ?? null,
+        trashedYear: user.newYearCelebration?.trashedYear ?? null,
+      },
+    });
+  } catch (error) {
+    console.error('Error updating New Year celebration state:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update New Year celebration state' });
   }
 };

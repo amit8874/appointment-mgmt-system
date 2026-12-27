@@ -11,9 +11,13 @@ import CancelledAppointment from '../models/CancelledAppointment.js';
 import AuditLog from '../models/AuditLog.js';
 import Pharmacy from '../models/Pharmacy.js';
 import Notification from '../models/Notification.js';
+import ContactMessage from '../models/ContactMessage.js';
 import { applyPlanWhatsappCredits } from '../services/whatsappCreditService.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
 import { sendPharmacyRegistrationNotification } from '../services/emailService.js';
 import { sendWhatsAppTemplate } from '../services/whatsappService.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
+import { createUserSession } from '../utils/otpHelper.js';
 import {
   activateOviaanAiPlan,
   addOviaanTopupMinutes,
@@ -125,6 +129,9 @@ export const getDashboard = async (req, res) => {
       totalPending,
       totalConfirmed,
       totalCancelled,
+      newSupportRequests,
+      newSetupCallRequests,
+      newTeamChatRequests,
     ] = await Promise.all([
       Organization.countDocuments(parentOrgFilter),
       Organization.countDocuments({ ...parentOrgFilter, status: 'active' }),
@@ -137,6 +144,9 @@ export const getDashboard = async (req, res) => {
       PendingAppointment.countDocuments(),
       ConfirmedAppointment.countDocuments(),
       CancelledAppointment.countDocuments(),
+      ContactMessage.countDocuments({ status: 'new' }),
+      ContactMessage.countDocuments({ status: 'new', requestType: 'setup_call' }),
+      ContactMessage.countDocuments({ status: 'new', requestType: 'team_chat' }),
     ]);
 
     const totalDoctors = totalDoctorsCount;
@@ -299,6 +309,9 @@ export const getDashboard = async (req, res) => {
         revenueThisMonth: currentMonthlyRevenue,
         revenueThisYear: revenueTrendData.reduce((acc, curr) => acc + curr.total, 0) || 0,
         forecastedRevenue,
+        newSupportRequests,
+        newSetupCallRequests,
+        newTeamChatRequests,
       },
       recentOrganizations,
       atRiskOrganizations,
@@ -457,7 +470,7 @@ export const getOrganizationStats = async (req, res) => {
   }
 };
 
-// Get all organizations with owner credentials (including plain password)
+// Get all organizations with owner summary (never expose plaintext passwords)
 export const getOrganizationsWithCredentials = async (req, res) => {
   try {
     await syncAllExistingBranches();
@@ -466,7 +479,7 @@ export const getOrganizationsWithCredentials = async (req, res) => {
     const organizations = await Organization.find(parentOrgFilter)
       .populate({
         path: 'ownerId',
-        select: 'name email plainPassword',
+        select: 'name email mobile passwordLastChanged',
         options: { lean: true }
       })
       .populate('subscriptionId')
@@ -494,7 +507,7 @@ export const getOrganizationsWithCredentials = async (req, res) => {
         ownerId: org.ownerId?._id,
         ownerName: org.ownerId?.name || 'N/A',
         ownerEmail: org.ownerId?.email || 'N/A',
-        ownerPassword: org.ownerId?.plainPassword || 'N/A',
+        passwordStatus: 'Encrypted',
         subscription: org.subscriptionId ? {
           plan: org.subscriptionId.plan,
           planName: org.subscriptionId.planName,
@@ -846,9 +859,16 @@ export const impersonateUser = async (req, res) => {
         isImpersonated: true,
         impersonatorId: req.user.id
       },
-      process.env.JWT_SECRET || 'your-secret-key',
+      getJwtSecret(),
       { expiresIn: '24h' }
     );
+
+    await createUserSession({
+      req,
+      userId: targetUser._id,
+      organizationId: targetUser.organizationId?._id || targetUser.organizationId || null,
+      token,
+    });
 
     // Filter sensitive data for response
     const userResponse = {
@@ -897,7 +917,7 @@ export const impersonateUser = async (req, res) => {
  */
 export const getPharmacies = async (req, res) => {
   try {
-    const pharmacies = await Pharmacy.find().populate('ownerId', 'name email mobile plainPassword');
+    const pharmacies = await Pharmacy.find().populate('ownerId', 'name email mobile passwordLastChanged');
     res.json(pharmacies);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -913,13 +933,12 @@ export const createPharmacy = async (req, res) => {
   try {
     const { name, email, phone, address, commissionRate, ownerName, password } = req.body;
 
-    // 1. Create the Pharmacy Admin User
+    // 1. Create the Pharmacy Admin User (never store plaintext password)
     const pharmacyUser = await User.create({
       name: ownerName,
       email,
       mobile: phone,
       password,
-      plainPassword: password,
       role: 'pharmacy',
     });
 
@@ -1050,12 +1069,11 @@ export const approvePharmacy = async (req, res) => {
       return res.status(404).json({ message: 'Pharmacy not found' });
     }
 
-    // 1. Create the User account
+    // 1. Create the User account (never store plaintext password)
     const user = await User.create({
       name: ownerName || pharmacy.ownerName || 'Pharmacy Owner',
       email,
       password,
-      plainPassword: password,
       role: 'pharmacy',
       mobile: pharmacy.phone
     });
@@ -1081,7 +1099,7 @@ export const approvePharmacy = async (req, res) => {
     res.json({ 
       message: 'Pharmacy approved and account created successfully',
       pharmacy,
-      credentials: { email, password } // In real production, send via email
+      credentials: { email }
     });
   } catch (error) {
     console.error('Pharmacy approval error:', error);
@@ -1263,7 +1281,7 @@ export const manualUpgradePlan = async (req, res) => {
     subscription.amount = 0; // Manual upgrade is free
     subscription.status = 'active';
     subscription.isManualOverride = true;
-    subscription.overrideNote = `Manual upgrade to ${planName} (${years} year(s)) by Super Admin starting from ${calculatedStartDate.toISOString().split('T')[0]}`;
+    subscription.overrideNote = `Manual upgrade to ${planName} (${years} year(s)) by Super Admin starting from ${getIstDateYMD(calculatedStartDate)}`;
     subscription.billingCycle = 'yearly';
     subscription.startDate = calculatedStartDate;
     subscription.endDate = calculatedEndDate;
@@ -1359,7 +1377,7 @@ export const manualUpgradePlan = async (req, res) => {
         ? ` + ${OVIAAN_AI_PLANS[requestedAiPlan]?.name || requestedAiPlan}`
         : '';
     const extraNote = requestedExtraMins > 0 ? ` (+${requestedExtraMins} extra AI mins)` : '';
-    const upgradeMessage = `Your organization plan has been manually upgraded to ${planName}${aiNote}${extraNote} for ${years} year(s). It is now active until ${calculatedEndDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}.`;
+    const upgradeMessage = `Your organization plan has been manually upgraded to ${planName}${aiNote}${extraNote} for ${years} year(s). It is now active until ${calculatedEndDate.toLocaleDateString('en-GB')}.`;
     await Notification.create({
       organizationId: organization._id,
       message: upgradeMessage,
@@ -1391,11 +1409,7 @@ export const manualUpgradePlan = async (req, res) => {
         const sanitizedPhone = adminPhone.replace(/\D/g, '');
         const finalPhone = sanitizedPhone.length === 10 ? `91${sanitizedPhone}` : sanitizedPhone;
         const adminName = organization.ownerId?.name || 'Administrator';
-        const formattedEndDate = calculatedEndDate.toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'long',
-          day: 'numeric'
-        });
+        const formattedEndDate = calculatedEndDate.toLocaleDateString('en-GB');
         const durationText = `${years} year${years > 1 ? 's' : ''}`;
 
         // Variables:

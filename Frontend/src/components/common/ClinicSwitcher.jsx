@@ -4,7 +4,7 @@ import { ChevronDown, Building, RefreshCw, Plus } from 'lucide-react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
 
-const ClinicSwitcher = () => {
+const ClinicSwitcher = ({ compactHeader = false, maxChars = 12 }) => {
   const { user, login } = useAuth();
   const [clinics, setClinics] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -86,23 +86,28 @@ const ClinicSwitcher = () => {
   };
 
   const hasMultipleClinics = clinics.length > 1;
+  const fullClinicName = String(currentClinic.name || '').trim();
+  const displayClinicName =
+    compactHeader && fullClinicName.length > maxChars
+      ? `${fullClinicName.slice(0, maxChars).trimEnd()}...`
+      : fullClinicName;
 
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className={`relative ${compactHeader ? 'max-w-[165px]' : ''}`} ref={dropdownRef}>
       <button
         onClick={() => hasMultipleClinics && setIsOpen(!isOpen)}
         disabled={loading || !hasMultipleClinics}
-        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-gray-800 dark:hover:bg-gray-700/80 rounded-xl transition-all border border-slate-200 dark:border-gray-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm shadow-sm ${!hasMultipleClinics ? 'cursor-default' : 'cursor-pointer'}`}
-        title={hasMultipleClinics ? "Switch Clinic Branch" : "Current Clinic Branch"}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-gray-800 dark:hover:bg-gray-700/80 rounded-xl transition-all border border-slate-200 dark:border-gray-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm shadow-sm ${!hasMultipleClinics ? 'cursor-default' : 'cursor-pointer'}`}
+        title={hasMultipleClinics ? `${fullClinicName} — Switch Clinic Branch` : fullClinicName}
       >
-        <div className="flex items-center gap-2 truncate min-w-0">
+        <div className="flex items-center gap-1.5 truncate min-w-0">
           {loading ? (
             <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
           ) : (
             <Building className="w-4 h-4 text-indigo-600 shrink-0" />
           )}
           <span className="truncate">
-            {currentClinic.name}
+            {displayClinicName}
           </span>
         </div>
         {hasMultipleClinics && (

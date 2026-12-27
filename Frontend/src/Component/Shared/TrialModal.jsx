@@ -612,7 +612,7 @@ const TrialModal = ({ isOpen, onClose }) => {
                         title="Basic"
                         price="599/mo"
                         desc="Perfect for solo doctors & small practices"
-                        features={["1 Doctor Login", "500 Appointments/mo", "1,000 Patient Records", "Cloud Storage"]}
+                        features={["1 Doctor Login", "500 Appointments/mo", "1,000 Patient Records", "Unlimited Cloud Storage"]}
                         onSelect={handleSelectPlan}
                         loading={loading}
                         icon={<Zap className="text-blue-400" size={24} />}
@@ -622,7 +622,7 @@ const TrialModal = ({ isOpen, onClose }) => {
                         title="Standard"
                         price="799/mo"
                         desc="Enhanced features for growing clinics"
-                        features={["Up to 3 Doctors", "2 Receptionists", "2,000 Appointments/mo", "Advanced Analytics"]}
+                        features={["Up to 3 Doctors", "2 Receptionists", "2,000 Appointments/mo", "Unlimited Cloud Storage"]}
                         onSelect={handleSelectPlan}
                         loading={loading}
                         icon={<Star className="text-amber-400" size={24} />}

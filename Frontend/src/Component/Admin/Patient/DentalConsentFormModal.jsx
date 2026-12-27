@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Printer, Shield, Download, FileText } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalConsentFormModal = ({ isOpen, onClose, patientData = {}, initialFormType = 'general' }) => {
   const { user } = useAuth();
@@ -20,7 +22,7 @@ const DentalConsentFormModal = ({ isOpen, onClose, patientData = {}, initialForm
     patientGender: '',
     patientContact: '',
     patientAddress: '',
-    consentDate: new Date().toISOString().split('T')[0],
+    consentDate: getLocalTodayYMD(),
     dentistName: '',
 
     // Extraction specific
@@ -88,7 +90,7 @@ const DentalConsentFormModal = ({ isOpen, onClose, patientData = {}, initialForm
         patientContact: patientData.mobile || patientData.phone || patientData.contactNumber || patientData.contact || '',
         patientAddress: patientData.address || '',
         dentistName: patientData.assignedDoctor || user?.name || '',
-        consentDate: new Date().toISOString().split('T')[0],
+        consentDate: getLocalTodayYMD(),
         teethToRemove: '',
       }));
     }
@@ -266,8 +268,7 @@ const DentalConsentFormModal = ({ isOpen, onClose, patientData = {}, initialForm
                   </div>
                   <div>
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">Date</label>
-                    <input 
-                      type="date" 
+                    <DateInput 
                       value={formData.consentDate}
                       onChange={(e) => handleInputChange('consentDate', e.target.value)}
                       className="w-full px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 bg-white"

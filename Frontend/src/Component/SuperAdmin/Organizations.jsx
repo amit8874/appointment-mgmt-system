@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { superAdminApi } from '../../services/api';
 import { useNavigate } from 'react-router-dom';
 import { StatCardSkeleton, TableSkeleton } from '../../components/Shared/DashboardSkeletons';
+import DateInput from '../../components/common/DateInput';
+import { formatDateToYMD, getLocalTodayYMD } from '../../utils/dateUtils';
 
 const Organizations = () => {
   const [organizations, setOrganizations] = useState([]);
@@ -30,7 +32,7 @@ const Organizations = () => {
   const [selectedPlan, setSelectedPlan] = useState('basic');
   const [selectedDuration, setSelectedDuration] = useState(1);
   const [startDateOption, setStartDateOption] = useState('today');
-  const [customStartDate, setCustomStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [customStartDate, setCustomStartDate] = useState(getLocalTodayYMD());
   const [selectedAiPlan, setSelectedAiPlan] = useState('keep');
   const [aiExtraMinutes, setAiExtraMinutes] = useState('');
   const [isUpdatingAiOnly, setIsUpdatingAiOnly] = useState(false);
@@ -269,8 +271,8 @@ const Organizations = () => {
     };
 
     return {
-      startDateStr: start.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
-      endDateStr: end.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }),
+      startDateStr: start.toLocaleDateString('en-GB'),
+      endDateStr: end.toLocaleDateString('en-GB'),
       planName,
       aiPlanLabel: aiLabelMap[selectedAiPlan] || 'Keep Current',
       extraMins: Math.max(0, Number(aiExtraMinutes) || 0),
@@ -294,11 +296,11 @@ const Organizations = () => {
         dateObj = new Date();
       }
       
-      setNewTrialEndDate(dateObj.toISOString().split('T')[0]);
+      setNewTrialEndDate(formatDateToYMD(dateObj) || getLocalTodayYMD());
     } catch (err) {
       console.error('Date parsing error:', err);
       // Fallback to today if parsing fails
-      setNewTrialEndDate(new Date().toISOString().split('T')[0]);
+      setNewTrialEndDate(getLocalTodayYMD());
     }
     
     setShowTrialModal(true);
@@ -311,7 +313,7 @@ const Organizations = () => {
     setSelectedPlan(['basic', 'pro', 'enterprise'].includes(curPlan) ? curPlan : 'basic');
     setSelectedDuration(1);
     setStartDateOption('today');
-    setCustomStartDate(new Date().toISOString().split('T')[0]);
+    setCustomStartDate(getLocalTodayYMD());
     const curAi = org.aiStatus?.plan;
     setSelectedAiPlan(['ai_basic', 'ai_standard', 'ai_premium'].includes(curAi) ? curAi : 'ai_basic');
     setAiExtraMinutes('');
@@ -383,11 +385,7 @@ const Organizations = () => {
 
   const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
-    });
+    return new Date(dateString).toLocaleDateString('en-GB');
   };
 
   if (loading && organizations.length === 0) {
@@ -853,8 +851,7 @@ const Organizations = () => {
                       New Trial Expiration Date
                     </label>
                     <div className="relative">
-                      <input
-                        type="date"
+                      <DateInput
                         value={newTrialEndDate}
                         onChange={(e) => setNewTrialEndDate(e.target.value)}
                         className="w-full px-5 py-4 bg-gray-50 border-2 border-gray-100 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 transition-all outline-none font-semibold text-gray-900"
@@ -1086,8 +1083,7 @@ const Organizations = () => {
                           </div>
 
                           {startDateOption === 'custom' && (
-                            <input
-                              type="date"
+                            <DateInput
                               value={customStartDate}
                               onChange={(e) => setCustomStartDate(e.target.value)}
                               className="w-full px-3 py-2 bg-gray-50 border-2 border-gray-100 rounded-lg focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 transition-all outline-none font-semibold text-xs text-gray-900"

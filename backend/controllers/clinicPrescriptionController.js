@@ -27,7 +27,10 @@ const extractObjectId = (value) => {
 // GET /api/clinic/prescription-template
 export const getSettings = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization) || extractObjectId(req.tenantId);
+    const organizationId =
+      req.user?.role === 'superadmin'
+        ? (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId))
+        : (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization));
     if (!organizationId) {
       return res.status(400).json({ success: false, message: "Organization ID is required" });
     }
@@ -139,7 +142,10 @@ export const getSettings = async (req, res) => {
 // PUT /api/clinic/prescription-template/settings
 export const updateSettings = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization) || extractObjectId(req.tenantId);
+    const organizationId =
+      req.user?.role === 'superadmin'
+        ? (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId))
+        : (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization));
     if (!organizationId) {
       return res.status(400).json({ success: false, message: "Organization ID is required" });
     }
@@ -250,7 +256,10 @@ export const updateSettings = async (req, res) => {
 // POST /api/clinic/prescription-template/ai-analyze
 export const analyzeTemplateWithAI = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization) || extractObjectId(req.tenantId);
+    const organizationId =
+      req.user?.role === 'superadmin'
+        ? (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId))
+        : (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization));
     if (!organizationId) {
       return res.status(400).json({ success: false, message: "Organization ID is required" });
     }
@@ -310,12 +319,12 @@ export const analyzeTemplateWithAI = async (req, res) => {
     const imgWidth = meta.width || 2480;
     const imgHeight = meta.height || 3508;
 
-    // 2. Perform OCR with Tesseract
+    // 2. Perform OCR with Tesseract (always terminate worker in finally)
     let words = [];
+    let worker = null;
     try {
-      const worker = await createWorker('eng');
+      worker = await createWorker('eng');
       const ret = await worker.recognize(imageBuffer, {}, { blocks: true });
-      await worker.terminate();
 
       if (ret.data?.blocks) {
         for (const b of ret.data.blocks) {
@@ -339,6 +348,10 @@ export const analyzeTemplateWithAI = async (req, res) => {
       }
     } catch (ocrErr) {
       console.warn("[AI Vision Template] OCR Warning:", ocrErr.message);
+    } finally {
+      if (worker) {
+        await worker.terminate().catch(() => {});
+      }
     }
 
     // 3. Algorithmic Pre-Scan of Pad Layout
@@ -499,7 +512,10 @@ Respond STRICTLY in JSON format:
 // POST /api/clinic/prescription-template/upload
 export const uploadTemplate = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization) || extractObjectId(req.tenantId);
+    const organizationId =
+      req.user?.role === 'superadmin'
+        ? (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId))
+        : (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization));
     if (!organizationId) {
       return res.status(400).json({ success: false, message: "Organization ID is required" });
     }
@@ -565,7 +581,10 @@ export const uploadTemplate = async (req, res) => {
 // DELETE /api/clinic/prescription-template
 export const deleteTemplate = async (req, res) => {
   try {
-    const organizationId = extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization) || extractObjectId(req.tenantId);
+    const organizationId =
+      req.user?.role === 'superadmin'
+        ? (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId))
+        : (extractObjectId(req.tenantId) || extractObjectId(req.user?.organizationId) || extractObjectId(req.user?.organization));
     if (!organizationId) {
       return res.status(400).json({ success: false, message: "Organization ID is required" });
     }

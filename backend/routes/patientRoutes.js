@@ -1,6 +1,7 @@
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
+import { requireTeamPermission } from '../utils/teamPermissionsHelper.js';
 import {
   getPatientByPatientId,
   getPatientByMobile,
@@ -16,9 +17,20 @@ import {
   searchAvailablePatients
 } from '../controllers/patientController.js';
 import { bulkImportPatients } from '../controllers/bulkImportController.js';
+import { isAllowedSpreadsheetFile } from '../utils/securityHelpers.js';
 import multer from 'multer';
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (isAllowedSpreadsheetFile(file)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only .xlsx, .xls, or .csv spreadsheet files are allowed.'), false);
+    }
+  },
+});
 
 const router = express.Router();
 
@@ -27,42 +39,42 @@ router.use(authenticateToken);
 router.use(requireTenant);
 
 // New route to get patient by patientId (string) instead of _id (ObjectId)
-router.get('/by-patient-id', getPatientByPatientId);
+router.get('/by-patient-id', requireTeamPermission('patients', 'view'), getPatientByPatientId);
 
 // Search for patients available to have a user account created
-router.get('/search-available', searchAvailablePatients);
+router.get('/search-available', requireTeamPermission('patients', 'view'), searchAvailablePatients);
 
 // Route to generate a new sequential Patient ID
-router.get('/generate-id', getNewPatientId);
+router.get('/generate-id', requireTeamPermission('patients', 'create'), getNewPatientId);
 
 // Get patient by mobile number
-router.get("/by-mobile/:mobile", getPatientByMobile);
+router.get("/by-mobile/:mobile", requireTeamPermission('patients', 'view'), getPatientByMobile);
 
 // Get all patients
-router.get('/', getAllPatients);
+router.get('/', requireTeamPermission('patients', 'view'), getAllPatients);
 
 // Get patient count
-router.get('/count', getPatientCount);
+router.get('/count', requireTeamPermission('patients', 'view'), getPatientCount);
 
 // Get today's registered patient count
-router.get('/stats/today', getTodayPatientStats);
+router.get('/stats/today', requireTeamPermission('patients', 'view'), getTodayPatientStats);
 
 // Create new patient
-router.post('/', createPatient);
+router.post('/', requireTeamPermission('patients', 'create'), createPatient);
 
 // Bulk import patients
-router.post('/bulk-import', upload.single('file'), bulkImportPatients);
+router.post('/bulk-import', requireTeamPermission('patients', 'create'), upload.single('file'), bulkImportPatients);
 
 // Get patient by ID
-router.get('/:id', getPatientById);
+router.get('/:id', requireTeamPermission('patients', 'view'), getPatientById);
 
 // Get patient AI summary
-router.get('/:id/ai-summary', getPatientAISummary);
+router.get('/:id/ai-summary', requireTeamPermission('patients', 'view'), getPatientAISummary);
 
 // Update patient profile
-router.put('/:id', updatePatient);
+router.put('/:id', requireTeamPermission('patients', 'edit'), updatePatient);
 
-// Delete patient by ID
-router.delete('/:id', deletePatient);
+// Delete patient by ID (OFF by default for non-admin staff unless granted; moves to Trash)
+router.delete('/:id', requireTeamPermission('patients', 'delete'), deletePatient);
 
 export default router;

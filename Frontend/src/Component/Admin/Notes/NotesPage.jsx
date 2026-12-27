@@ -8,11 +8,16 @@ import {
 import { toast } from 'react-toastify';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
-import { clinicalNoteApi } from '../../../services/api';
+import { patientNoteApi } from '../../../services/api';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
+import OviaanSourceBadge from '../../../components/common/OviaanSourceBadge';
 
 export default function NotesPage({ onBack, defaultTab = 'today' }) {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const canCreateNote = hasPermission('notes', 'create');
+  const canEditNote = hasPermission('notes', 'edit');
+  const canDeleteNote = hasPermission('notes', 'delete');
 
   const [activeTab, setActiveTab] = useState(defaultTab); // 'today' | 'all'
   const [notes, setNotes] = useState([]);
@@ -35,7 +40,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
     doctorName: user?.role === 'doctor' ? (user?.name || `${user?.firstName || ''} ${user?.lastName || ''}`.trim()) : '',
     noteType: 'appointment',
     priority: 'medium',
-    appointmentDate: new Date().toISOString().split('T')[0],
+    appointmentDate: getLocalTodayYMD(),
     appointmentTime: ''
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -44,7 +49,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
   const fetchNotes = async () => {
     setIsLoading(true);
     try {
-      const res = await clinicalNoteApi.getAllNotes({
+      const res = await patientNoteApi.getAllNotes({
         timeframe: activeTab,
         priority: selectedPriority !== 'all' ? selectedPriority : undefined,
         noteType: selectedType !== 'all' ? selectedType : undefined,
@@ -83,7 +88,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
   const handleDeleteNote = async (noteId) => {
     if (!window.confirm('Are you sure you want to delete this note?')) return;
     try {
-      const res = await clinicalNoteApi.deleteGeneralNote(noteId);
+      const res = await patientNoteApi.deleteGeneralNote(noteId);
       if (res && res.success) {
         toast.success('Note deleted successfully');
         fetchNotes();
@@ -124,7 +129,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
       doctorName: user?.role === 'doctor' ? (user?.name || `${user?.firstName || ''} ${user?.lastName || ''}`.trim()) : '',
       noteType: 'appointment',
       priority: 'medium',
-      appointmentDate: new Date().toISOString().split('T')[0],
+      appointmentDate: getLocalTodayYMD(),
       appointmentTime: ''
     });
     setIsModalOpen(true);
@@ -141,7 +146,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
     setIsSubmitting(true);
     try {
       if (editingNote) {
-        const res = await clinicalNoteApi.updateGeneralNote(editingNote._id, modalForm);
+        const res = await patientNoteApi.updateGeneralNote(editingNote._id, modalForm);
         if (res && res.success) {
           toast.success('Note updated successfully');
           setIsModalOpen(false);
@@ -150,7 +155,10 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
           toast.error(res?.message || 'Failed to update note');
         }
       } else {
-        const res = await clinicalNoteApi.createStandalone(modalForm);
+        const res = await patientNoteApi.createStandalone({
+          ...modalForm,
+          noteSource: 'notes_page',
+        });
         if (res && res.success) {
           toast.success('Note saved successfully');
           setIsModalOpen(false);
@@ -233,11 +241,11 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
             <div className="flex items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white tracking-tight flex items-center gap-2">
                 <FileText className="w-6 h-6 text-indigo-600" />
-                Doctor & Patient Notes
+                Patient &amp; Appointment Notes
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-              Review and record appointment notes, clinical findings, and patient instructions
+              Review and record registration, appointment, reschedule, and general patient notes (Clinical Notes remain inside Patient Profile)
             </p>
           </div>
         </div>
@@ -252,13 +260,15 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
-          <button
-            onClick={handleOpenCreate}
-            className="inline-flex items-center px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs sm:text-sm transition-all shadow-md shadow-indigo-600/20 gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Note</span>
-          </button>
+          {canCreateNote && (
+            <button
+              onClick={handleOpenCreate}
+              className="inline-flex items-center px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs sm:text-sm transition-all shadow-md shadow-indigo-600/20 gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Note</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -357,9 +367,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
             >
               <option value="all">All Categories</option>
               <option value="appointment">Appointment Note</option>
-              <option value="general">General Note</option>
-              <option value="diagnosis">Diagnosis</option>
-              <option value="treatment">Treatment</option>
+              <option value="general">Simple Patient Note</option>
               <option value="follow_up">Follow-up</option>
               <option value="observation">Observation</option>
             </select>
@@ -383,16 +391,18 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
           </h3>
           <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 max-w-md mb-5">
             {activeTab === 'today'
-              ? "No doctor notes have been created today yet. Doctor notes recorded in the New Appointment modal will show up right here."
+              ? "No patient or appointment notes have been created today yet. Notes added during Registration, Rebook, or Reschedule will show up right here."
               : 'There are no notes matching your search or filters. Create a new note to get started.'}
           </p>
-          <button
-            onClick={handleOpenCreate}
-            className="inline-flex items-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs sm:text-sm transition-all gap-1.5 shadow-md shadow-indigo-600/20"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create First Note</span>
-          </button>
+          {canCreateNote && (
+            <button
+              onClick={handleOpenCreate}
+              className="inline-flex items-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs sm:text-sm transition-all gap-1.5 shadow-md shadow-indigo-600/20"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create First Note</span>
+            </button>
+          )}
         </div>
       ) : (
         /* Notes Cards Grid - Mobile: 1 col, Tablet: 2 cols, Desktop: 3 cols */
@@ -403,7 +413,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
             const patientSeqId = note.patientId?.patientId || '';
             const doctorName = note.doctorName || note.doctorId?.name || 'Assigned Doctor';
             const createdAtDate = new Date(note.createdAt);
-            const dateStr = createdAtDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            const dateStr = createdAtDate.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
             const timeStr = createdAtDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 
             return (
@@ -416,7 +426,7 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
                   <div className="flex items-start justify-between gap-2 mb-3">
                     <div className="space-y-1">
                       <h4 className="text-sm font-bold text-gray-900 dark:text-white line-clamp-1 group-hover:text-indigo-600 transition-colors">
-                        {note.title || 'Clinical Note'}
+                        {note.title || 'Patient Note'}
                       </h4>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {renderPriorityBadge(note.priority)}
@@ -433,20 +443,24 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
                       >
                         <Copy className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        onClick={() => handleOpenEdit(note)}
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-gray-700 transition-colors"
-                        title="Edit Note"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteNote(note._id)}
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-gray-700 transition-colors"
-                        title="Delete Note"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditNote && (
+                        <button
+                          onClick={() => handleOpenEdit(note)}
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-gray-700 transition-colors"
+                          title="Edit Note"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteNote && (
+                        <button
+                          onClick={() => handleDeleteNote(note._id)}
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-gray-700 transition-colors"
+                          title="Delete Note"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -465,8 +479,9 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
                         {patientName.charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0 truncate">
-                        <span className="font-bold text-gray-900 dark:text-white truncate block">
-                          {patientName}
+                        <span className="font-bold text-gray-900 dark:text-white truncate inline-flex items-center gap-1 max-w-full">
+                          <OviaanSourceBadge record={note.patientId || note} size="xs" />
+                          <span className="truncate">{patientName}</span>
                         </span>
                         {patientSeqId && (
                           <span className="text-[10px] text-gray-400 font-mono">
@@ -600,14 +615,14 @@ export default function NotesPage({ onBack, defaultTab = 'today' }) {
               {/* Note Content Textarea */}
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                  Doctor's Note <span className="text-red-500">*</span>
+                  Patient Note <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   rows="4"
                   required
                   value={modalForm.note}
                   onChange={(e) => setModalForm(prev => ({ ...prev, note: e.target.value }))}
-                  placeholder="Type the clinical notes, patient observations, findings, or instructions here..."
+                  placeholder="Type the patient or appointment note, instructions, or remarks here..."
                   className="w-full px-3 py-2.5 text-xs sm:text-sm rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-none"
                 />
               </div>

@@ -177,7 +177,7 @@ const SubscriptionManagement = () => {
                 <div className="flex justify-between">
                   <span>{isTrial ? 'Expires' : 'Next Billing'}</span>
                   <span className="text-white">
-                    {new Date(subscription?.endDate || subscription?.trialEndDate).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}
+                    {new Date(subscription?.endDate || subscription?.trialEndDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                   </span>
                 </div>
               </div>
@@ -260,7 +260,7 @@ const UsageCard = ({ icon: Icon, label, used = 0, total = 0, unit = '' }) => {
           {used}<span className="text-slate-400 font-bold text-sm ml-1">{unit}</span>
         </p>
         <p className="text-xs font-bold text-slate-400">
-          of {total === -1 ? '∞' : total}{unit}
+          of {total === -1 ? 'Unlimited' : `${total}${unit}`}
         </p>
       </div>
       {total !== -1 && (
@@ -308,6 +308,9 @@ const PricingCard = ({ planKey, plan, billingCycle, isCurrent, onUpgrade, status
         <FeatureLine icon={Users} text={`${plan.features.receptionists === -1 ? 'Unlimited' : plan.features.receptionists} Staff Members`} />
         <FeatureLine icon={User} text={`${plan.features.patients === -1 ? 'Unlimited' : plan.features.patients.toLocaleString()} Patients`} />
         <FeatureLine icon={TrendingUp} text={`${plan.features.appointmentsPerMonth === -1 ? 'Unlimited' : plan.features.appointmentsPerMonth.toLocaleString()} Appts/mo`} />
+        {plan.features?.storageGB !== undefined && (
+          <FeatureLine icon={Database} text={`${plan.features.storageGB === -1 ? 'Unlimited' : `${plan.features.storageGB} GB`} Cloud Storage`} />
+        )}
         {plan.features.aiFeatures && <FeatureLine icon={Sparkles} text={plan.features.aiFeatures} />}
         {plan.features.messaging && <FeatureLine icon={MessageSquare} text="Direct Patient Messaging System" />}
         {plan.features.advancedAnalytics && <FeatureLine icon={Zap} text="Advanced Clinical Analytics" />}

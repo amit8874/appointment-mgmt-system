@@ -23,6 +23,13 @@ export const bulkImportPatients = async (req, res) => {
       return res.status(400).json({ message: 'The file is empty' });
     }
 
+    const MAX_BULK_IMPORT_ROWS = 5000;
+    if (data.length > MAX_BULK_IMPORT_ROWS) {
+      return res.status(400).json({
+        message: `Bulk import exceeds maximum of ${MAX_BULK_IMPORT_ROWS} rows per file. Please split into smaller batches.`,
+      });
+    }
+
     const results = {
       success: 0,
       skipped: 0,

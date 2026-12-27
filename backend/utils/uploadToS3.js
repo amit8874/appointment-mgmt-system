@@ -1,13 +1,15 @@
 import { uploadBufferToS3, uploadLocalFileToS3, getPublicUrl, getSignedDownloadUrl } from '../services/s3Service.js';
 import fs from 'fs';
 import mongoose from 'mongoose';
+import { validateSafeImageOrPdfBuffer } from './securityHelpers.js';
 
 const ALLOWED_MIME_TYPES = [
   'application/pdf',
   'image/jpeg',
   'image/jpg',
   'image/png',
-  'image/webp'
+  'image/webp',
+  'image/gif'
 ];
 
 /**
@@ -46,10 +48,17 @@ export const uploadToS3 = async ({
       throw new Error('Either a buffer, localPath, or multer file object must be provided.');
     }
 
-    // 2. Validate MIME Type
-    const isImageOrPdf = finalMimeType && (finalMimeType.toLowerCase().startsWith('image/') || finalMimeType.toLowerCase() === 'application/pdf');
-    if (!isImageOrPdf) {
-      throw new Error(`Invalid file type: ${finalMimeType}. Only images and PDF files are allowed.`);
+    // 2. Validate MIME Type & File Magic Bytes (explicitly blocks SVG/HTML/executable spoofing)
+    const normalizedMime = String(finalMimeType || '').toLowerCase().split(';')[0].trim();
+    if (!ALLOWED_MIME_TYPES.includes(normalizedMime)) {
+      throw new Error(`Invalid file type: ${finalMimeType}. Only JPEG, PNG, WebP, GIF images and PDF files are allowed.`);
+    }
+
+    const bufferForMagicCheck =
+      finalBuffer || (finalLocalPath && fs.existsSync(finalLocalPath) ? fs.readFileSync(finalLocalPath) : null);
+    const magicCheck = validateSafeImageOrPdfBuffer(bufferForMagicCheck, normalizedMime);
+    if (!magicCheck.valid) {
+      throw new Error(magicCheck.reason || 'Uploaded file content does not match a permitted image or PDF format.');
     }
 
     // 3. Validate File Size
@@ -70,10 +79,11 @@ export const uploadToS3 = async ({
 
     // 4. Generate S3 Key (Path)
     // Format: organizations/{organizationId}/{folderType}/{timestamp}_{originalName}
-    const safeOrgId = extractId(organizationId) || 'global';
+    const safeOrgId = String(extractId(organizationId) || 'global').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeFolderType = String(folderType || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeOriginalName = finalOriginalName.replace(/[^a-zA-Z0-9.\-_]/g, '_'); // Remove special characters
     const timestamp = new Date().toISOString().replace(/[-:.]/g, '');
-    const s3Key = customKey || `organizations/${safeOrgId}/${folderType}/${timestamp}-${safeOriginalName}`;
+    const s3Key = customKey || `organizations/${safeOrgId}/${safeFolderType}/${timestamp}-${safeOriginalName}`;
 
     // 5. Upload
     let uploadResult;

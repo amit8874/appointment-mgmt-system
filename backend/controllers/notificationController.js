@@ -1,4 +1,29 @@
 import Notification from '../models/Notification.js';
+import Patient from '../models/PaitentEditProfile.js';
+import Doctor from '../models/Doctor.js';
+import mongoose from 'mongoose';
+import { normalizeMobileLast10 } from '../utils/phoneUtils.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
+
+const CLINIC_STAFF_ROLES = new Set(['superadmin', 'orgadmin', 'admin', 'doctor', 'receptionist']);
+
+const isPatientAuthorizedForParam = async (patientIdParam, req) => {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role === 'superadmin') return true;
+  if (CLINIC_STAFF_ROLES.has(role)) return true;
+  if (role !== 'patient') return false;
+  if (String(req.user?._id) === String(patientIdParam)) return true;
+
+  const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+  if (!mongoose.Types.ObjectId.isValid(patientIdParam)) return false;
+  const p = await Patient.findById(patientIdParam).select('userId mobile').lean().catch(() => null);
+  if (!p) return false;
+  const pMobile = normalizeMobileLast10(p.mobile || '');
+  return Boolean(
+    (p.userId && String(p.userId) === String(req.user._id)) ||
+    (userMobile && pMobile && userMobile === pMobile)
+  );
+};
 
 // Get all notifications (for admin only - returns everything for this tenant)
 export const getNotifications = async (req, res) => {
@@ -28,25 +53,27 @@ export const getNotifications = async (req, res) => {
   }
 };
 
-// Get notifications for a specific patient (only their own)
+// Get notifications for a specific patient (only their own or clinic staff within tenant)
 export const getPatientNotifications = async (req, res) => {
   try {
     const { limit = 50 } = req.query;
     const { patientId } = req.params;
+    const role = String(req.user?.role || '').toLowerCase();
     const orgId = req.tenantId || req.user?.organizationId;
 
-    if (req.user?.role === 'patient' && req.user._id?.toString() !== patientId) {
+    const authorized = await isPatientAuthorizedForParam(patientId, req);
+    if (!authorized) {
       return res.status(403).json({ message: 'Not authorized to view these notifications' });
     }
 
     const query = { userId: patientId };
-    if (orgId && req.user?.role !== 'patient') {
+    if (role !== 'superadmin' && role !== 'patient' && orgId) {
       query.organizationId = orgId;
     }
 
     const notifications = await Notification.find(query)
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit));
+      .limit(Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200));
 
     res.json(notifications);
   } catch (error) {
@@ -60,25 +87,50 @@ export const getDoctorNotifications = async (req, res) => {
   try {
     const { limit = 50 } = req.query;
     const { doctorId } = req.params;
+    const role = String(req.user?.role || '').toLowerCase();
     const orgId = req.tenantId || req.user?.organizationId;
 
-    if (!orgId && req.user?.role !== 'superadmin') {
+    if (!orgId && role !== 'superadmin') {
       return res.status(400).json({ message: 'Organization context is required' });
     }
 
-    const escapedDoctorId = String(doctorId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let doctorDoc = null;
+    if (mongoose.Types.ObjectId.isValid(doctorId)) {
+      doctorDoc = await Doctor.findOne({ _id: doctorId, ...(orgId ? { organizationId: orgId } : {}) }).lean();
+    } else {
+      doctorDoc = await Doctor.findOne({ doctorId, ...(orgId ? { organizationId: orgId } : {}) }).lean();
+    }
+
+    if (role === 'doctor') {
+      const userMobile = normalizeMobileLast10(req.user?.mobile || '');
+      const docMobile = normalizeMobileLast10(doctorDoc?.phone || '');
+      const isSelfDoctor =
+        String(req.user._id) === String(doctorId) ||
+        (doctorDoc &&
+          ((req.user.email && doctorDoc.email && req.user.email.toLowerCase() === doctorDoc.email.toLowerCase()) ||
+            (userMobile && docMobile && userMobile === docMobile)));
+      if (!isSelfDoctor) {
+        return res.status(403).json({ message: 'Not authorized to view notifications for another doctor' });
+      }
+    }
+
+    const matchOr = [{ userId: doctorId }];
+    if (doctorDoc?.name) {
+      const escapedDocName = escapeRegex(doctorDoc.name.replace(/^Dr\.?\s*/i, '').trim());
+      if (escapedDocName) {
+        matchOr.push({ message: { $regex: `Dr\\.\\s+${escapedDocName}\\b`, $options: 'i' } });
+      }
+    }
+
     const query = {
       ...(orgId ? { organizationId: orgId } : {}),
-      $or: [
-        { userId: doctorId },
-        { message: { $regex: `Dr\\.\\s+\\w+|doctorId.*${escapedDoctorId}`, $options: 'i' } }
-      ],
+      $or: matchOr,
       category: 'appointment_booking'
     };
 
     const notifications = await Notification.find(query)
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit));
+      .limit(Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200));
 
     res.json(notifications);
   } catch (error) {
@@ -90,8 +142,10 @@ export const getDoctorNotifications = async (req, res) => {
 // Get unread count for a specific patient
 export const getPatientUnreadCount = async (req, res) => {
   try {
+    const role = String(req.user?.role || '').toLowerCase();
     const orgId = req.tenantId || req.user?.organizationId;
-    if (req.user?.role === 'patient' && req.user._id?.toString() !== req.params.patientId) {
+    const authorized = await isPatientAuthorizedForParam(req.params.patientId, req);
+    if (!authorized) {
       return res.status(403).json({ message: 'Not authorized to view this unread count' });
     }
 
@@ -99,7 +153,7 @@ export const getPatientUnreadCount = async (req, res) => {
       userId: req.params.patientId,
       isRead: false,
     };
-    if (orgId && req.user?.role !== 'patient') {
+    if (orgId && role !== 'patient' && role !== 'superadmin') {
       query.organizationId = orgId;
     }
 
@@ -133,8 +187,18 @@ export const getUnreadCount = async (req, res) => {
 // Mark notification as read
 export const markRead = async (req, res) => {
   try {
+    const role = String(req.user?.role || '').toLowerCase();
+    const filter = {
+      _id: req.params.id,
+      organizationId: req.tenantId,
+      ...(role === 'patient'
+        ? { userId: req.user._id }
+        : role === 'doctor' || role === 'receptionist'
+        ? { $or: [{ userId: req.user._id }, { userId: null }, { userId: { $exists: false } }] }
+        : {}),
+    };
     const notification = await Notification.findOneAndUpdate(
-      { _id: req.params.id, organizationId: req.tenantId },
+      filter,
       { isRead: true },
       { new: true }
     );
@@ -176,12 +240,14 @@ export const markAllRead = async (req, res) => {
 // Mark all notifications as read for a specific patient
 export const markPatientAllRead = async (req, res) => {
   try {
-    if (req.user?.role === 'patient' && req.user._id?.toString() !== req.params.patientId) {
+    const role = String(req.user?.role || '').toLowerCase();
+    const authorized = await isPatientAuthorizedForParam(req.params.patientId, req);
+    if (!authorized) {
       return res.status(403).json({ message: 'Not authorized to modify these notifications' });
     }
 
     const orgId = req.tenantId || req.user?.organizationId;
-    const query = orgId && req.user?.role !== 'patient'
+    const query = orgId && role !== 'patient' && role !== 'superadmin'
       ? { organizationId: orgId, userId: req.params.patientId, isRead: false }
       : { userId: req.params.patientId, isRead: false };
     

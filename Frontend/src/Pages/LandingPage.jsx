@@ -1924,18 +1924,33 @@ const LandingPage = () => {
 
               {/* Download Action Buttons */}
               <div className="pt-4 flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4">
-                <a
-                  href="/Oviaan-Doctor-App.apk"
-                  download="Oviaan-Doctor-App.apk"
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-7 py-3.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-2xl shadow-xl shadow-blue-500/30 transition-all transform active:scale-95 group border border-blue-400/30 cursor-pointer"
-                >
-                  <Download className="w-5 h-5 group-hover:-translate-y-0.5 transition-transform" />
-                  <div className="text-left">
-                    <div className="text-[10px] text-blue-200 uppercase tracking-widest leading-none font-semibold">Direct Download</div>
-                    <div className="text-sm font-extrabold leading-tight mt-0.5">Download Android APK</div>
-                  </div>
-                  <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full ml-1">v1.0</span>
-                </a>
+                {import.meta.env.VITE_ANDROID_APK_URL ? (
+                  <a
+                    href={import.meta.env.VITE_ANDROID_APK_URL}
+                    download="Oviaan-Doctor-App.apk"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-7 py-3.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-2xl shadow-xl shadow-blue-500/30 transition-all transform active:scale-95 group border border-blue-400/30 cursor-pointer"
+                  >
+                    <Download className="w-5 h-5 group-hover:-translate-y-0.5 transition-transform" />
+                    <div className="text-left">
+                      <div className="text-[10px] text-blue-200 uppercase tracking-widest leading-none font-semibold">Direct Download</div>
+                      <div className="text-sm font-extrabold leading-tight mt-0.5">Download Android APK</div>
+                    </div>
+                    <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full ml-1">v1.0</span>
+                  </a>
+                ) : (
+                  <Link
+                    to="/contact"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-7 py-3.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-2xl shadow-xl shadow-blue-500/30 transition-all transform active:scale-95 group border border-blue-400/30 cursor-pointer"
+                  >
+                    <Download className="w-5 h-5 group-hover:-translate-y-0.5 transition-transform" />
+                    <div className="text-left">
+                      <div className="text-[10px] text-blue-200 uppercase tracking-widest leading-none font-semibold">Android App</div>
+                      <div className="text-sm font-extrabold leading-tight mt-0.5">Request Doctor App</div>
+                    </div>
+                  </Link>
+                )}
 
                 <div className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-6 py-3.5 bg-white/5 hover:bg-white/10 border border-white/15 text-white font-bold rounded-2xl transition-all opacity-85">
                   <svg className="w-5 h-5 fill-current text-emerald-400" viewBox="0 0 24 24">
@@ -2078,7 +2093,7 @@ const LandingPage = () => {
               <div className="border-t border-dashed border-slate-200 pt-8 mb-8">
                 <div className="flex items-baseline gap-1">
                   <span className="text-4xl font-black text-slate-900">
-                    {pricingCycle === 'yearly' ? '₹5,999' : '₹599'}
+                    {pricingCycle === 'yearly' ? '₹5,299' : '₹599'}
                   </span>
                   <span className="text-slate-400 font-medium font-sm">
                     {pricingCycle === 'yearly' ? 'per year + GST' : 'per month + GST'}
@@ -2096,7 +2111,7 @@ const LandingPage = () => {
                 <PricingFeature text="1,000 Patient Records" />
                 <PricingFeature text="Digital Prescriptions" />
                 <PricingFeature text="Basic Billing" />
-                <PricingFeature text="Secure Cloud Storage (5GB)" />
+                <PricingFeature text="Unlimited Cloud Storage" />
                 <PricingFeature text="Optional Oviaan AI Add-on (+₹199/mo)" isPlus />
                 <PricingFeature text="Email Support" />
               </ul>
@@ -2143,7 +2158,7 @@ const LandingPage = () => {
                 <PricingFeature text="2,000 Appointments/mo" />
                 <PricingFeature text="Advanced Analytics" />
                 <PricingFeature text="Dynamic QR Codes" />
-                <PricingFeature text="20GB Secure Storage" />
+                <PricingFeature text="Unlimited Cloud Storage" />
                 <PricingFeature text="Optional Oviaan AI Add-on (from ₹199/mo)" isPlus />
               </ul>
             </motion.div>
@@ -2186,7 +2201,7 @@ const LandingPage = () => {
                 <PricingFeature text="Multi-Clinic & Dental/Lab/Expenses" isPlus />
                 <PricingFeature text="Custom Branding (White Label)" />
                 <PricingFeature text="Priority 24/7 Support" />
-                <PricingFeature text="100GB Secure Storage" />
+                <PricingFeature text="Unlimited Cloud Storage" />
                 <PricingFeature text="Full API Access" />
                 <PricingFeature text="Optional Full Oviaan AI Add-on Eligible" isPlus />
               </ul>

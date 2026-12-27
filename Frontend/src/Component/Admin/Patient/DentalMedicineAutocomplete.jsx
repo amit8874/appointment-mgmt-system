@@ -582,15 +582,15 @@ const DentalMedicineAutocomplete = ({
     }
   };
 
-  // Badge color helper for medicine forms
+  // Badge color helper for medicine forms (high-contrast light/black pills)
   const getFormBadgeColor = (form) => {
     const f = (form || '').toLowerCase();
-    if (f.includes('cap')) return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
-    if (f.includes('gel') || f.includes('paint')) return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
-    if (f.includes('mouth') || f.includes('rinse')) return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
-    if (f.includes('syr')) return 'bg-orange-500/20 text-orange-300 border-orange-500/30';
-    if (f.includes('inj')) return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
-    return 'bg-teal-500/20 text-teal-300 border-teal-500/30';
+    if (f.includes('cap')) return 'bg-slate-100 text-black border-slate-400';
+    if (f.includes('gel') || f.includes('paint')) return 'bg-amber-50 text-black border-amber-400';
+    if (f.includes('mouth') || f.includes('rinse')) return 'bg-cyan-50 text-black border-cyan-400';
+    if (f.includes('syr')) return 'bg-orange-50 text-black border-orange-400';
+    if (f.includes('inj')) return 'bg-rose-50 text-black border-rose-400';
+    return 'bg-slate-100 text-black border-slate-400';
   };
 
   return (
@@ -604,11 +604,11 @@ const DentalMedicineAutocomplete = ({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           autoComplete="off"
-          className={className || "w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none transition-colors"}
+          className={className || "w-full bg-white border border-slate-400 focus:border-black rounded-xl px-3 py-2 text-xs font-bold text-black placeholder:text-neutral-600 outline-none transition-colors"}
         />
         {isSearchingApi && (
           <div className="absolute right-3 top-2.5 pointer-events-none">
-            <Loader2 size={13} className="animate-spin text-teal-400" />
+            <Loader2 size={13} className="animate-spin text-black" />
           </div>
         )}
       </div>
@@ -616,22 +616,22 @@ const DentalMedicineAutocomplete = ({
       {/* DROPDOWN RECOMMENDATIONS */}
       {isOpen && (
         <div
-          className="absolute left-0 mt-1.5 w-full min-w-[340px] max-w-[540px] bg-[#0c121e] border border-slate-700/80 rounded-2xl shadow-2xl shadow-black/90 z-[999] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
+          className="absolute left-0 mt-1.5 w-full min-w-[340px] max-w-[540px] bg-white border border-slate-400 rounded-2xl shadow-2xl z-[999] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
           style={{ maxHeight: '320px' }}
         >
           {/* Header */}
-          <div className="px-3.5 py-2 bg-[#121929] border-b border-slate-800 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-400">
-            <span className="flex items-center gap-1.5 text-teal-300">
-              <Sparkles size={12} className="text-teal-400 animate-pulse" />
+          <div className="px-3.5 py-2 bg-slate-100 border-b border-slate-300 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-black">
+            <span className="flex items-center gap-1.5 text-black">
+              <Sparkles size={12} className="text-black" />
               {query ? `Suggestions for "${query}"` : 'Clinic Pad & Common Prescriptions'}
             </span>
-            <span className="text-[9px] text-slate-500">
+            <span className="text-[9px] text-black font-bold">
               {recommendations.length} found • ↑↓ to navigate
             </span>
           </div>
 
           {/* List */}
-          <div className="overflow-y-auto divide-y divide-slate-800/60 custom-scrollbar p-1">
+          <div className="overflow-y-auto divide-y divide-slate-200 custom-scrollbar p-1 bg-white">
             {recommendations.length > 0 ? (
               recommendations.map((item, idx) => {
                 const isSelected = idx === highlightedIndex;
@@ -644,13 +644,13 @@ const DentalMedicineAutocomplete = ({
                     onMouseDown={() => handleSelectMed(item)}
                     className={`px-3 py-2.5 rounded-xl cursor-pointer transition-colors flex items-center justify-between gap-2.5 ${
                       isSelected
-                        ? 'bg-teal-500/15 border border-teal-500/30'
-                        : 'hover:bg-slate-800/60 border border-transparent'
+                        ? 'bg-slate-200 border border-black'
+                        : 'hover:bg-slate-100 border border-transparent'
                     }`}
                   >
                     <div className="flex flex-col flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`text-xs font-black tracking-wide ${isSelected ? 'text-teal-200' : 'text-white'}`}>
+                        <span className="text-xs font-black tracking-wide text-black">
                           {item.name}
                         </span>
 
@@ -661,29 +661,29 @@ const DentalMedicineAutocomplete = ({
 
                         {/* Doctor Custom Tag */}
                         {item.isDoctorCustom && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-md font-extrabold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-0.5">
-                            <Star size={9} className="fill-amber-400 text-amber-400" /> My Medicine
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-md font-extrabold uppercase bg-amber-50 text-black border border-amber-400 flex items-center gap-0.5">
+                            <Star size={9} className="fill-amber-500 text-amber-600" /> My Medicine
                           </span>
                         )}
 
                         {/* Clinic Pad Tag */}
                         {isClinic && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-md font-extrabold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-0.5">
-                            <Star size={9} className="fill-emerald-400 text-emerald-400" /> Clinic Pad
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-md font-extrabold uppercase bg-emerald-50 text-black border border-emerald-500 flex items-center gap-0.5">
+                            <Star size={9} className="fill-emerald-600 text-emerald-700" /> Clinic Pad
                           </span>
                         )}
                       </div>
 
                       {/* Generic / Composition */}
                       {(item.genericName || item.composition) && (
-                        <span className="text-[10px] text-slate-400 font-medium truncate mt-0.5">
+                        <span className="text-[10px] text-black font-semibold truncate mt-0.5">
                           {item.genericName || item.composition}
                         </span>
                       )}
 
                       {/* Instructions / Dose hint */}
                       {item.instructions && (
-                        <span className="text-[9px] text-slate-500 italic truncate mt-0.5">
+                        <span className="text-[9px] text-black font-medium italic truncate mt-0.5">
                           {item.instructions}
                         </span>
                       )}
@@ -691,10 +691,10 @@ const DentalMedicineAutocomplete = ({
 
                     {/* Right side dose/duration pill */}
                     <div className="flex flex-col items-end flex-shrink-0 text-right">
-                      <span className="text-[10px] font-black text-teal-400">
+                      <span className="text-[10px] font-black text-black">
                         {item.dose || '1 Unit'}
                       </span>
-                      <span className="text-[9px] font-semibold text-slate-500">
+                      <span className="text-[9px] font-bold text-black">
                         {item.duration || '5 days'}
                       </span>
                     </div>
@@ -703,12 +703,12 @@ const DentalMedicineAutocomplete = ({
               })
             ) : (
               <div className="p-4 text-center">
-                <p className="text-xs text-slate-400 font-semibold mb-2">No matching medicine found</p>
+                <p className="text-xs text-black font-semibold mb-2">No matching medicine found</p>
                 {query.trim() && (
                   <button
                     type="button"
                     onMouseDown={() => handleSelectMed({ name: query.trim() })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-300 rounded-xl text-xs font-black transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-black hover:bg-neutral-800 text-white rounded-xl text-xs font-black transition-colors"
                   >
                     <Plus size={12} /> Use Custom: "{query.trim()}"
                   </button>
@@ -718,9 +718,9 @@ const DentalMedicineAutocomplete = ({
           </div>
 
           {/* Footer */}
-          <div className="px-3 py-1.5 bg-[#121929] border-t border-slate-800 text-[9px] text-slate-500 font-bold flex items-center justify-between">
+          <div className="px-3 py-1.5 bg-slate-100 border-t border-slate-300 text-[9px] text-black font-bold flex items-center justify-between">
             <span>Press ↵ Enter to select</span>
-            <span className="text-teal-400">Clinic Dental Rx Engine</span>
+            <span className="text-black font-black">Clinic Dental Rx Engine</span>
           </div>
         </div>
       )}

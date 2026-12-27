@@ -26,12 +26,17 @@ import DentalQuotationModal from './DentalQuotationModal';
 import { format } from 'date-fns';
 import { toast } from 'react-toastify';
 import { motion, AnimatePresence } from 'framer-motion';
-import { getToothLabel, getToothDisplayName } from './dentalUtils';
+import {
+  getToothLabel,
+  getToothDisplayName,
+  STANDARD_DENTAL_PROCEDURES,
+  mergeServiceSuggestions,
+  getDeterministicServiceColor,
+} from './dentalUtils';
 import { useAuth } from '../../../context/AuthContext';
 import BillingModal from '../../../components/Shared/BillingModal';
-import DentalBillingCreatorModal from './DentalBillingCreatorModal';
 
-const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
+const DentalTreatmentTab = ({ patientId, patientData, appointments = [], onOpenDentalChart = null }) => {
   const { user } = useAuth();
   const [treatments, setTreatments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -55,7 +60,6 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
   // Billing Modal states
   const [billingOpen, setBillingOpen] = useState(false);
   const [billingInitData, setBillingInitData] = useState({});
-  const [dentalBillingCreatorOpen, setDentalBillingCreatorOpen] = useState(false);
 
   // Selected treatments for multi-procedure billing
   const [selectedTreatments, setSelectedTreatments] = useState([]);
@@ -75,6 +79,36 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
   // View Mode: 'grouped' (default) or 'detailed'
   const [viewMode, setViewMode] = useState('grouped');
   const [expandedGroupTeeth, setExpandedGroupTeeth] = useState(null);
+  const [customProcedures, setCustomProcedures] = useState([]);
+
+  const fetchCustomProcedures = async () => {
+    try {
+      const res = await dentistApi.getCustomProcedures(patientData?.assignedDoctorId);
+      setCustomProcedures(Array.isArray(res) ? res : []);
+    } catch {
+      // ignore fallback to local preset colors
+    }
+  };
+
+  useEffect(() => {
+    fetchCustomProcedures();
+    window.addEventListener('clinicServicesUpdated', fetchCustomProcedures);
+    return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
+  }, [patientData?.assignedDoctorId]);
+
+  const serviceColorByName = React.useMemo(() => {
+    const merged = mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, customProcedures);
+    const map = new Map();
+    merged.forEach((s) => {
+      if (s?.name) map.set(String(s.name).trim().toLowerCase(), s.color || getDeterministicServiceColor(s.name));
+    });
+    return map;
+  }, [customProcedures]);
+
+  const getServiceColor = (procName) => {
+    const key = String(procName || '').trim().toLowerCase();
+    return serviceColorByName.get(key) || getDeterministicServiceColor(procName);
+  };
 
   // Group treatments by procedure name
   const groupedTreatments = React.useMemo(() => {
@@ -472,7 +506,7 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
   }
 
   return (
-    <div className="p-3 sm:p-6 bg-white border border-slate-100 rounded-b-2xl mt-2 sm:mt-4 shadow-sm space-y-3 sm:space-y-5">
+    <div className="p-3 sm:p-5 bg-white border border-slate-100 rounded-xl mt-0 shadow-sm space-y-3 sm:space-y-4">
       {/* Primary Section Switcher */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 bg-slate-50 p-1.5 sm:p-2 rounded-xl border border-slate-200">
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -503,10 +537,10 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setDentalBillingCreatorOpen(true)}
-            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-normal rounded-lg shadow-sm flex items-center gap-1 transition-all cursor-pointer"
+            onClick={() => onOpenDentalChart?.()}
+            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-normal rounded-lg shadow-sm flex items-center gap-1 transition-all cursor-pointer"
           >
-            <IndianRupee className="w-3.5 h-3.5" /> Create Bill
+            <Plus className="w-3.5 h-3.5" /> Create Treatment Plan
           </button>
 
           {mainTab === 'quotations' && (
@@ -754,6 +788,15 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
         <div className="flex flex-col items-center justify-center py-16 text-slate-400">
           <Smile className="w-12 h-12 mb-3 opacity-40 text-indigo-400" />
           <p className="font-bold text-sm">No procedures planned yet. Go to Dental Chart to assign treatments.</p>
+          {onOpenDentalChart && (
+            <button
+              type="button"
+              onClick={onOpenDentalChart}
+              className="mt-4 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Create Treatment Plan
+            </button>
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -839,7 +882,13 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
                         )}
                       </td>
                       <td className="p-3">
-                        <p className="font-black text-slate-800 text-sm">{group.procedure}</p>
+                        <p className="font-black text-slate-800 text-sm flex items-center gap-2">
+                          <span
+                            className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
+                            style={{ backgroundColor: getServiceColor(group.procedure) }}
+                          />
+                          <span>{group.procedure}</span>
+                        </p>
                         <p className="text-[10px] text-slate-400 font-bold">
                           {group.items[0]?.notes || `${group.items.length} tooth procedure(s)`}
                         </p>
@@ -941,7 +990,13 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
                       </span>
                     </td>
                     <td className="p-3">
-                      <p className="font-black text-slate-800 text-sm">{item.procedure}</p>
+                      <p className="font-black text-slate-800 text-sm flex items-center gap-2">
+                        <span
+                          className="w-3 h-3 rounded-[3px] border border-black/15 shrink-0"
+                          style={{ backgroundColor: getServiceColor(item.procedure) }}
+                        />
+                        <span>{item.procedure}</span>
+                      </p>
                       <p className="text-[10px] text-slate-400 font-bold">{item.notes || 'No description notes.'}</p>
                     </td>
                     <td className="p-3">
@@ -1261,22 +1316,6 @@ const DentalTreatmentTab = ({ patientId, patientData, appointments = [] }) => {
             </form>
           </motion.div>
         </div>
-      )}
-
-      {/* Dental Billing Creator Modal */}
-      {dentalBillingCreatorOpen && (
-        <DentalBillingCreatorModal
-          patientId={patientId}
-          patientData={patientData}
-          appointments={appointments}
-          onClose={() => setDentalBillingCreatorOpen(false)}
-          onComplete={() => {
-            setDentalBillingCreatorOpen(false);
-            if (patientId) {
-              fetchTreatments();
-            }
-          }}
-        />
       )}
 
       {/* billing modal overlay */}

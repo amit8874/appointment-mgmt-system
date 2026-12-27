@@ -9,19 +9,61 @@ import Billing from '../models/Billing.js';
 import DentalTreatment from '../models/DentalTreatment.js';
 import Notification from '../models/Notification.js';
 import MedicalRecord from '../models/MedicalRecord.js';
+import {
+  normalizeServiceName,
+  isConsultationFeeName,
+  getMergedServicesForOrganization,
+  getDeterministicServiceColor,
+  CONSULTATION_FEE_SERVICE_NAME,
+  CONSULTATION_FEE_DEFAULT_COLOR,
+} from '../utils/serviceCatalogHelper.js';
 import { generatePatientId, getMonthlyPrefix } from '../utils/idGenerator.js';
-import Groq from "groq-sdk";
-import dotenv from "dotenv";
 import { syncPatientDataToDependents } from '../utils/patientSync.js';
-import { formatPatientFullName, cleanPatientName, sanitizePatientNames } from '../utils/nameUtils.js';
-
-dotenv.config();
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "gsk_dummy",
-});
+import { formatPatientFullName, cleanPatientName, sanitizePatientNames, splitPatientFullName } from '../utils/nameUtils.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
+import { createGroqChatCompletion } from '../utils/groqHelper.js';
 
 // New route to get patient by patientId (string) instead of _id (ObjectId)
+
+// Helper to check if a single patient record has any Oviaan public-portal booking
+const enrichPatientOviaanFlag = async (patientDoc) => {
+  if (!patientDoc) return patientDoc;
+  const obj = typeof patientDoc.toObject === 'function' ? patientDoc.toObject() : { ...patientDoc };
+  if (obj.isOviaanBooked || obj.bookingSource === 'public_website') {
+    return {
+      ...obj,
+      isOviaanBooked: true,
+      bookingSource: obj.bookingSource || 'public_website',
+    };
+  }
+
+  const pidKeys = [obj.patientId, obj._id ? String(obj._id) : ''].filter(Boolean);
+  if (pidKeys.length === 0) return obj;
+
+  const scope = {
+    ...(obj.organizationId ? { organizationId: obj.organizationId } : {}),
+    patientId: { $in: pidKeys },
+    $or: [{ isOviaanBooked: true }, { bookingSource: 'public_website' }],
+  };
+
+  const [pMatch, cMatch, oMatch, xMatch] = await Promise.all([
+    PendingAppointment.exists(scope),
+    ConfirmedAppointment.exists(scope),
+    Appointment.exists(scope),
+    CancelledAppointment.exists(scope),
+  ]);
+
+  if (pMatch || cMatch || oMatch || xMatch) {
+    return {
+      ...obj,
+      isOviaanBooked: true,
+      bookingSource: 'public_website',
+    };
+  }
+  return obj;
+};
 
 export const getPatientByPatientId = async (req, res) => {
   try {
@@ -35,7 +77,7 @@ export const getPatientByPatientId = async (req, res) => {
       return res.status(404).json({ message: 'Patient not found' });
     }
 
-    res.json(patient);
+    res.json(await enrichPatientOviaanFlag(patient));
   } catch (error) {
     console.error('Error fetching patient by ID:', error);
     res.status(500).json({ message: 'Error fetching patient', error: error.message });
@@ -51,7 +93,8 @@ export const getPatientByMobile = async (req, res) => {
       return res.status(404).json({ message: "Patient not found" });
     }
 
-    res.json(patients);
+    const enriched = await Promise.all(patients.map((p) => enrichPatientOviaanFlag(p)));
+    res.json(enriched);
   } catch (error) {
     res.status(500).json({ message: "Server error", error });
   }
@@ -74,7 +117,7 @@ export const getAllPatients = async (req, res) => {
     }
     
     if (search) {
-      const searchRegex = new RegExp(search, 'i');
+      const searchRegex = new RegExp(escapeRegex(String(search).trim()), 'i');
       query.$or = [
         { fullName: searchRegex },
         { firstName: searchRegex },
@@ -101,7 +144,7 @@ export const getAllPatients = async (req, res) => {
       .filter(id => mongoose.Types.ObjectId.isValid(id) && String(id).length === 24)
       .map(id => new mongoose.Types.ObjectId(id));
 
-    const [bills, treatments, appointments] = await Promise.all([
+    const [bills, treatments, appointments, pendingAppointments, confirmedAppointments, cancelledOviaanAppts, orgProcedures, prescriptionRecords] = await Promise.all([
       Billing.find({ 
         organizationId: req.tenantId, 
         patientId: { $in: allQueryIds },
@@ -115,8 +158,55 @@ export const getAllPatients = async (req, res) => {
       Appointment.find({
         organizationId: req.tenantId,
         patientId: { $in: allQueryIds }
-      }).sort({ date: -1 }).lean()
+      }).sort({ date: -1 }).lean(),
+      PendingAppointment.find({
+        organizationId: req.tenantId,
+        patientId: { $in: allQueryIds }
+      }).lean(),
+      ConfirmedAppointment.find({
+        organizationId: req.tenantId,
+        patientId: { $in: allQueryIds }
+      }).lean(),
+      allQueryIds.length > 0
+        ? CancelledAppointment.find({
+            organizationId: req.tenantId,
+            patientId: { $in: allQueryIds },
+            $or: [{ isOviaanBooked: true }, { bookingSource: 'public_website' }],
+          })
+            .select('patientId bookingSource isOviaanBooked')
+            .lean()
+        : [],
+      req.tenantId
+        ? getMergedServicesForOrganization(req.tenantId).catch(() => [])
+        : [],
+      validObjectIds.length > 0
+        ? MedicalRecord.find({
+            organizationId: req.tenantId,
+            patientId: { $in: validObjectIds },
+            type: 'Prescription',
+          })
+            .select('patientId description')
+            .lean()
+        : [],
     ]);
+
+    // Build per-organization service color map from unified merged catalog (includes distinct default + org-custom colors)
+    const orgColorByName = new Map();
+    const orgCanonicalNameMap = new Map();
+    for (const proc of (orgProcedures || [])) {
+      const key = normalizeServiceName(proc.name);
+      if (!key) continue;
+      if (proc.name) orgCanonicalNameMap.set(key, String(proc.name).trim());
+      if (proc.color && String(proc.color).trim()) {
+        orgColorByName.set(key, String(proc.color).trim());
+      } else {
+        orgColorByName.set(key, getDeterministicServiceColor(proc.name));
+      }
+    }
+    if (!orgColorByName.has('consultation fee')) {
+      orgColorByName.set('consultation fee', CONSULTATION_FEE_DEFAULT_COLOR);
+      orgCanonicalNameMap.set('consultation fee', CONSULTATION_FEE_SERVICE_NAME);
+    }
 
     // Map billing, treatment, and appointment data to patients
     const patientsWithData = patients.map(p => {
@@ -132,6 +222,17 @@ export const getAllPatients = async (req, res) => {
       let billingPaid = 0;
       let billingDue = 0;
       const billedTreatmentIds = new Set();
+      const performedNameMap = new Map();
+
+      const registerPerformedService = (rawName) => {
+        const clean = String(rawName || '').trim();
+        if (!clean) return;
+        const key = normalizeServiceName(clean);
+        if (!key) return;
+        if (!performedNameMap.has(key)) {
+          performedNameMap.set(key, orgCanonicalNameMap.get(key) || clean);
+        }
+      };
 
       for (const b of patientBills) {
         const grandTotal = Number(b.grandTotal || b.netAmount || b.amount || 0);
@@ -158,7 +259,52 @@ export const getAllPatients = async (req, res) => {
             if (item.treatmentId) {
               billedTreatmentIds.add(String(item.treatmentId));
             }
+            const rawItemName = item.procedureName || item.description;
+            if (isConsultationFeeName(rawItemName)) {
+              const itemAmount = Number(
+                item.subtotal ?? item.cost ?? item.unitPrice ?? item.price ?? 0
+              );
+              const feeCollected =
+                itemAmount > 0 &&
+                (b.status === 'Paid' ||
+                  Number(b.paidAmount || 0) > 0 ||
+                  Number(item.paidAmount || 0) > 0 ||
+                  grandTotal > 0);
+              if (feeCollected) {
+                registerPerformedService(CONSULTATION_FEE_SERVICE_NAME);
+              }
+            } else {
+              registerPerformedService(rawItemName);
+            }
           }
+        }
+        if (b.visitingDoctorDetails?.procedureName) {
+          registerPerformedService(b.visitingDoctorDetails.procedureName);
+        }
+        if (Array.isArray(b.visitingDoctorDetails?.procedures)) {
+          for (const vp of b.visitingDoctorDetails.procedures) {
+            registerPerformedService(vp?.procedureName || vp?.name);
+          }
+        }
+      }
+
+      // Check Dental/Clinical prescriptions where doctor explicitly took Consultation Fee (> 0)
+      const patientRxRecords = (prescriptionRecords || []).filter(
+        (rx) => pObjIdStr && String(rx.patientId || '') === pObjIdStr
+      );
+      for (const rx of patientRxRecords) {
+        if (!rx.description || typeof rx.description !== 'string' || !rx.description.includes('consultationFees')) {
+          continue;
+        }
+        try {
+          const parsedRx = JSON.parse(rx.description);
+          const rxConsultFee = parseFloat(parsedRx?.feeDetails?.consultationFees);
+          if (!isNaN(rxConsultFee) && rxConsultFee > 0) {
+            registerPerformedService(CONSULTATION_FEE_SERVICE_NAME);
+            break;
+          }
+        } catch {
+          // ignore non-JSON descriptions
         }
       }
 
@@ -172,6 +318,15 @@ export const getAllPatients = async (req, res) => {
       let unbilledTreatmentDue = 0;
 
       for (const t of patientTreatments) {
+        if (
+          t.status === 'Completed' ||
+          t.status === 'In Progress' ||
+          Number(t.paidAmount) > 0 ||
+          billedTreatmentIds.has(String(t._id))
+        ) {
+          registerPerformedService(t.procedure || t.procedureName);
+        }
+
         // Skip if this procedure was already billed in a Billing record to prevent double counting
         if (billedTreatmentIds.has(String(t._id))) {
           continue;
@@ -185,16 +340,69 @@ export const getAllPatients = async (req, res) => {
         unbilledTreatmentDue += tDue;
       }
 
+      const performedServiceNames = Array.from(performedNameMap.values());
+      const performedServices = [];
+      for (const [key, displayName] of performedNameMap.entries()) {
+        const svcColor = orgColorByName.get(key) || getDeterministicServiceColor(displayName);
+        if (svcColor) {
+          performedServices.push({ name: displayName, color: svcColor });
+        }
+      }
+
       const totalPaidAmount = billingPaid + unbilledTreatmentPaid;
       const totalPendingAmount = billingDue + unbilledTreatmentDue;
       const totalAmount = totalPaidAmount + totalPendingAmount;
 
       const isDead = p.status === 'dead' || p.isDead || patientBills.some(b => b.status === 'Dead');
-      const patientAppointments = appointments.filter(a => {
+      const allCombinedAppts = [
+        ...appointments,
+        ...pendingAppointments,
+        ...confirmedAppointments,
+      ];
+      const patientAppointments = allCombinedAppts.filter(a => {
         const aPid = String(a.patientId || '');
         return (pIdStr && aPid === pIdStr) || (pObjIdStr && aPid === pObjIdStr);
       });
-      const latestAppt = patientAppointments[0];
+      const sortedPatientAppts = [...patientAppointments].sort((a, b) =>
+        String(b.date || b.appointmentDate || '').localeCompare(String(a.date || a.appointmentDate || ''))
+      );
+      const latestAppt = sortedPatientAppts[0];
+
+      // Build normalized appointment metadata for Patient Directory "+ Appointment" filter
+      const todayIso = getIstDateYMD();
+      const parseIsoDate = (raw) => {
+        if (!raw) return null;
+        const str = String(raw).trim();
+        const ymdMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (ymdMatch) return `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}`;
+        const d = new Date(str);
+        if (isNaN(d.getTime())) return null;
+        return getIstDateYMD(d);
+      };
+
+      const activeAppts = sortedPatientAppts
+        .filter((a) => String(a.status || '').toLowerCase() !== 'cancelled')
+        .map((a) => ({
+          date: parseIsoDate(a.date || a.appointmentDate),
+          status: String(a.status || 'pending').toLowerCase(),
+        }))
+        .filter((a) => Boolean(a.date));
+
+      const upcomingApptDates = activeAppts
+        .filter((a) => a.date >= todayIso)
+        .map((a) => a.date)
+        .sort();
+
+      const pastApptDates = activeAppts
+        .filter((a) => a.date < todayIso || ['completed', 'checkout'].includes(a.status))
+        .map((a) => a.date)
+        .sort()
+        .reverse();
+
+      const fallbackVisitDate = parseIsoDate(p.lastVisit || p.date);
+      const lastCompletedVisitDate =
+        pastApptDates[0] || (fallbackVisitDate && fallbackVisitDate <= todayIso ? fallbackVisitDate : null);
+      const nextAppointmentDate = upcomingApptDates[0] || null;
 
       let paymentStatus = 'paid';
       if (isDead) {
@@ -207,6 +415,17 @@ export const getAllPatients = async (req, res) => {
         paymentStatus = p.paymentStatus || 'pending';
       }
 
+      const hasCancelledOviaanBooking = (cancelledOviaanAppts || []).some((a) => {
+        const aPid = String(a.patientId || '');
+        return (pIdStr && aPid === pIdStr) || (pObjIdStr && aPid === pObjIdStr);
+      });
+      const isOviaanBooked = Boolean(
+        p.isOviaanBooked ||
+        p.bookingSource === 'public_website' ||
+        hasCancelledOviaanBooking ||
+        patientAppointments.some((a) => a.isOviaanBooked || a.bookingSource === 'public_website')
+      );
+
       return {
         ...p,
         name: p.fullName || `${p.firstName} ${p.lastName || ''}`.trim(),
@@ -214,9 +433,16 @@ export const getAllPatients = async (req, res) => {
         paidAmount: totalPaidAmount,
         pendingAmount: totalPendingAmount,
         totalAmount: totalAmount,
-        lastVisit: latestAppt ? latestAppt.date : (p.lastVisit || p.date || 'No Visit'),
+        lastVisit: latestAppt ? (latestAppt.date || latestAppt.appointmentDate) : (p.lastVisit || p.date || 'No Visit'),
         assignedDoctor: p.assignedDoctor || latestAppt?.doctorName || 'Unassigned',
-        paymentStatus
+        paymentStatus,
+        performedServices,
+        performedServiceNames,
+        upcomingAppointmentDates: upcomingApptDates,
+        nextAppointmentDate,
+        lastCompletedVisitDate,
+        isOviaanBooked,
+        bookingSource: isOviaanBooked ? (p.bookingSource || 'public_website') : (p.bookingSource || ''),
       };
     });
 
@@ -262,7 +488,7 @@ export const searchAvailablePatients = async (req, res) => {
     const existingMobiles = existingUsers.map(u => u.mobile);
 
     // 2. Search patients in this organization excluding those with existing mobiles
-    const searchRegex = new RegExp(query, 'i');
+    const searchRegex = new RegExp(escapeRegex(String(query).trim()), 'i');
     const availablePatients = await Patient.find({
       organizationId,
       mobile: { $nin: existingMobiles },
@@ -301,7 +527,9 @@ export const createPatient = async (req, res) => {
   try {
     const {
       firstName,
+      middleName,
       lastName,
+      fullName,
       age,
       gender,
       bloodGroup,
@@ -317,6 +545,7 @@ export const createPatient = async (req, res) => {
       emergencyPhone,
       pastMedicalHistory,
       allergies,
+      currentMedications,
       assignedDoctor,
       assignedDoctorId,
       designation,
@@ -357,7 +586,15 @@ export const createPatient = async (req, res) => {
       finalPatientId = await generatePatientId(req.tenantId);
     }
 
-    const sanitizedNames = sanitizePatientNames(designation, firstName, lastName);
+    const resolvedInputNames = (!firstName && fullName)
+      ? splitPatientFullName(fullName, designation)
+      : { firstName: firstName || '', middleName: middleName || '', lastName: lastName || '', designation: designation || '' };
+    const sanitizedNames = sanitizePatientNames(
+      resolvedInputNames.designation,
+      resolvedInputNames.firstName,
+      resolvedInputNames.lastName,
+      resolvedInputNames.middleName
+    );
 
     // Create new patient
     const newPatient = new Patient({
@@ -366,6 +603,7 @@ export const createPatient = async (req, res) => {
       designation: sanitizedNames.designation || '',
       fullName: sanitizedNames.fullName,
       firstName: sanitizedNames.firstName,
+      middleName: sanitizedNames.middleName,
       lastName: sanitizedNames.lastName,
       age: age ? parseInt(age) : undefined,
       ageType: ageType || 'Year',
@@ -383,6 +621,7 @@ export const createPatient = async (req, res) => {
       emergencyPhone: emergencyPhone ? emergencyPhone.trim() : '',
       pastMedicalHistory: pastMedicalHistory ? pastMedicalHistory.trim() : '',
       allergies: allergies ? allergies.trim() : '',
+      currentMedications: currentMedications ? currentMedications.trim() : '',
       assignedDoctor: assignedDoctor || '',
       assignedDoctorId: assignedDoctorId || '',
       reports: reports || []
@@ -441,7 +680,7 @@ export const getPatientById = async (req, res) => {
       if (patient) {
         // If found by mobile, link the _id to the user's _id if not already done
         // (This might require an update if the IDs are different, but for now we just return it)
-        return res.json(patient);
+        return res.json(await enrichPatientOviaanFlag(patient));
       }
 
       // Generate unique Patient ID
@@ -485,7 +724,7 @@ export const getPatientById = async (req, res) => {
       await patient.save();
     }
 
-    res.json(patient);
+    res.json(await enrichPatientOviaanFlag(patient));
   } catch (error) {
     console.error('Error fetching patient:', error);
     res.status(500).json({ message: error.message });
@@ -498,19 +737,66 @@ export const updatePatient = async (req, res) => {
     const paramId = req.params.id;
     const updateData = req.body;
 
-    // Filter out empty strings for enum fields to prevent validation errors
+    // Filter out empty strings for enum fields to prevent validation errors,
+    // while still allowing clearing text fields like conditions, allergies, and currentMedications
+    const clearableTextFields = ['pastMedicalHistory', 'medicalHistory', 'allergies', 'currentMedications', 'middleName', 'preferredName', 'sex', 'preferredLanguage', 'dateFirstSeen', 'relationshipStatus', 'employmentStatus', 'ethnicity', 'patientNotes', 'alternateMobile', 'alternateEmail', 'email', 'address', 'city', 'state', 'zip', 'emergencyContact', 'emergencyPhone'];
     const filteredUpdateData = {};
     for (const [key, value] of Object.entries(updateData)) {
-      if (value !== undefined && value !== null && value !== '') {
+      if (value !== undefined && value !== null && (value !== '' || clearableTextFields.includes(key))) {
         filteredUpdateData[key] = value;
       }
     }
 
-    // Special handling for naming: if fullName is present, split it for firstName/lastName
-    if (filteredUpdateData.fullName) {
-      const nameParts = filteredUpdateData.fullName.trim().split(' ');
-      filteredUpdateData.firstName = nameParts[0] || 'Patient';
-      filteredUpdateData.lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+    // Clean name handling: strip designation/titles and never overwrite explicit firstName/middleName/lastName
+    const hasExplicitParts =
+      updateData.firstName !== undefined ||
+      updateData.middleName !== undefined ||
+      updateData.lastName !== undefined;
+
+    if (hasExplicitParts) {
+      const sanitized = sanitizePatientNames(
+        updateData.designation !== undefined ? updateData.designation : '',
+        updateData.firstName !== undefined ? updateData.firstName : '',
+        updateData.lastName !== undefined ? updateData.lastName : '',
+        updateData.middleName !== undefined ? updateData.middleName : ''
+      );
+      if (updateData.designation !== undefined && sanitized.designation) {
+        filteredUpdateData.designation = sanitized.designation;
+      }
+      if (updateData.firstName !== undefined) {
+        filteredUpdateData.firstName = sanitized.firstName;
+      }
+      if (updateData.middleName !== undefined) {
+        filteredUpdateData.middleName = sanitized.middleName;
+      }
+      if (updateData.lastName !== undefined) {
+        filteredUpdateData.lastName = sanitized.lastName;
+      }
+      if (filteredUpdateData.fullName !== undefined) {
+        filteredUpdateData.fullName = formatPatientFullName(
+          filteredUpdateData.designation || updateData.designation || '',
+          sanitized.firstName,
+          sanitized.lastName,
+          sanitized.middleName
+        ) || cleanPatientName(filteredUpdateData.fullName);
+      }
+    } else if (filteredUpdateData.fullName) {
+      const split = splitPatientFullName(
+        filteredUpdateData.fullName,
+        filteredUpdateData.designation || ''
+      );
+      if (split.designation && !filteredUpdateData.designation) {
+        filteredUpdateData.designation = split.designation;
+      }
+      filteredUpdateData.firstName = split.firstName || 'Patient';
+      filteredUpdateData.middleName = split.middleName;
+      filteredUpdateData.lastName = split.lastName;
+      filteredUpdateData.fullName = formatPatientFullName(
+        filteredUpdateData.designation || split.designation,
+        split.firstName,
+        split.lastName,
+        split.middleName
+      );
     }
 
     if (updateData.alternateMobile !== undefined) {
@@ -657,12 +943,30 @@ export const deletePatient = async (req, res) => {
       patient._id ? patient._id.toString() : null
     ].filter(Boolean))];
 
+    const companions = [];
+
     // Strictly scope cascading deletes to THIS patient's organizationId only
     if (orgId && patientIdsToDelete.length > 0) {
       const scopedFilter = {
         organizationId: orgId,
         patientId: { $in: patientIdsToDelete }
       };
+
+      const [appts, pendings, confirmeds, cancelleds, bills, notifs] = await Promise.all([
+        Appointment.find(scopedFilter).lean(),
+        PendingAppointment.find(scopedFilter).lean(),
+        ConfirmedAppointment.find(scopedFilter).lean(),
+        CancelledAppointment.find(scopedFilter).lean(),
+        Billing.find(scopedFilter).lean(),
+        Notification.find(scopedFilter).lean(),
+      ]);
+
+      appts.forEach((d) => companions.push({ modelName: 'Appointment', doc: d }));
+      pendings.forEach((d) => companions.push({ modelName: 'PendingAppointment', doc: d }));
+      confirmeds.forEach((d) => companions.push({ modelName: 'ConfirmedAppointment', doc: d }));
+      cancelleds.forEach((d) => companions.push({ modelName: 'CancelledAppointment', doc: d }));
+      bills.forEach((d) => companions.push({ modelName: 'Billing', doc: d }));
+      notifs.forEach((d) => companions.push({ modelName: 'Notification', doc: d }));
 
       // Delete from all appointment collections within this organization
       await Appointment.deleteMany(scopedFilter);
@@ -676,6 +980,26 @@ export const deletePatient = async (req, res) => {
       // Delete notifications associated with this patient within this organization
       await Notification.deleteMany(scopedFilter);
     }
+
+    const patientName =
+      formatPatientFullName(patient.designation, patient.firstName, patient.lastName, patient.middleName) ||
+      patient.patientName ||
+      patient.patientId ||
+      'Patient';
+    await moveToTrash({
+      req,
+      organizationId: orgId,
+      category: 'Patients',
+      itemType: 'Patient',
+      title: patientName,
+      subtitle: [patient.patientId, patient.mobile].filter(Boolean).join(' • '),
+      clientName: patientName,
+      patientId: patient._id,
+      location: 'Patients',
+      modelName: 'Patient',
+      doc: patient,
+      companions,
+    });
 
     // Delete the patient document itself (scoped to organization when present)
     await Patient.findOneAndDelete(
@@ -765,7 +1089,7 @@ Your job is to read the patient's medical history context (provided by the user 
 Do NOT output any introductory or conversational text like "Here is the summary:" or "Based on the records...". 
 ONLY output exactly 3 bullet points starting with "- " or a relevant emoji. Focus on chronic conditions, recent robust issues, and current medications/allergies. Keep the points short and punchy.`;
 
-    const response = await groq.chat.completions.create({
+    const response = await createGroqChatCompletion({
       model: "llama-3.3-70b-versatile",
       messages: [
         { role: "system", content: systemPrompt },

@@ -197,6 +197,9 @@ const DoctorPublicProfile = () => {
   const [rating, setRating] = useState(5);
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
+  const [reviewOtp, setReviewOtp] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [sendingOtp, setSendingOtp] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [reviewError, setReviewError] = useState("");
   const [agreed, setAgreed] = useState(false);
@@ -209,6 +212,8 @@ const DoctorPublicProfile = () => {
     if (user) {
       setName(user.name || "");
       setMobile(user.mobile || "");
+      setOtpSent(false);
+      setReviewOtp("");
     }
   }, [user]);
 
@@ -275,6 +280,24 @@ const DoctorPublicProfile = () => {
     }
   };
 
+  const handleSendReviewOtp = async () => {
+    const normalizedMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
+    if (normalizedMobile.length !== 10) {
+      setReviewError("Please enter a valid 10-digit WhatsApp mobile number.");
+      return;
+    }
+    setSendingOtp(true);
+    setReviewError("");
+    try {
+      await api.post('/auth/send-otp', { phone: normalizedMobile, role: 'patient' });
+      setOtpSent(true);
+    } catch (error) {
+      setReviewError(error.response?.data?.message || "Failed to send WhatsApp OTP.");
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
   const handleSubmitReview = async (e) => {
     e.preventDefault();
     if (!name || !name.trim()) {
@@ -293,37 +316,56 @@ const DoctorPublicProfile = () => {
     setReviewError("");
 
     try {
-      let currentUser = user;
-      
-      // Auto register patient if not authenticated
+      let activeToken = sessionStorage.getItem('token') || localStorage.getItem('token');
+
+      // Verify WhatsApp OTP if guest reviewer is not authenticated yet
       if (!isAuthenticated) {
-        const normalizedMobile = mobile.replace(/\D/g, '');
+        const normalizedMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
         if (normalizedMobile.length !== 10) {
           setReviewError("Please enter a valid 10-digit mobile number.");
           setIsSubmitting(false);
           return;
         }
+        if (!otpSent) {
+          await handleSendReviewOtp();
+          setIsSubmitting(false);
+          return;
+        }
+        if (!reviewOtp.trim()) {
+          setReviewError("Please enter the WhatsApp OTP sent to your mobile.");
+          setIsSubmitting(false);
+          return;
+        }
 
-        const loginRes = await api.post('/auth/quick-login', {
-          name: name.trim(),
-          mobile: normalizedMobile
+        const verifyRes = await api.post('/auth/verify-otp', {
+          phone: normalizedMobile,
+          otp: reviewOtp.trim(),
+          role: 'patient',
+          name: name.trim()
         });
-        
-        if (loginRes.data.success) {
-          currentUser = loginRes.data.user;
-          authLogin(loginRes.data);
+        activeToken = verifyRes.data?.token;
+        if (verifyRes.data?.user && activeToken) {
+          authLogin({ ...verifyRes.data.user, token: activeToken });
         }
       }
 
-      await api.post(`/doctors/${doctor._id}/reviews`, {
-        name: name.trim(),
-        rating,
-        comment: comment.trim()
-      });
+      await api.post(
+        `/doctors/${doctor._id}/reviews`,
+        {
+          name: name.trim(),
+          rating,
+          comment: comment.trim()
+        },
+        activeToken
+          ? { headers: { Authorization: `Bearer ${activeToken}` } }
+          : undefined
+      );
 
       // Reset
       setComment("");
       setAgreed(false);
+      setReviewOtp("");
+      setOtpSent(false);
       fetchReviews(doctor._id);
       fetchDoctorData(); // Refresh overall likes counts
       alert("Review submitted successfully! Thank you.");
@@ -607,7 +649,7 @@ const DoctorPublicProfile = () => {
                       <p className="text-slate-600 text-xs font-medium leading-relaxed italic">
                         "{rev.comment}"
                       </p>
-                      <span className="text-[10px] text-slate-400 font-bold block">{new Date(rev.createdAt).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                      <span className="text-[10px] text-slate-400 font-bold block">{new Date(rev.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
                     </div>
                   ))
                 )}
@@ -640,16 +682,40 @@ const DoctorPublicProfile = () => {
                     />
                   </div>
                   {!isAuthenticated && (
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Mobile Number *</label>
-                      <input 
-                        type="tel" 
-                        required
-                        value={mobile}
-                        onChange={(e) => setMobile(e.target.value)}
-                        placeholder="10-digit number"
-                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-100 rounded-xl focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-xs font-bold text-slate-700"
-                      />
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Mobile Number (WhatsApp OTP Required) *</label>
+                      <div className="flex gap-2">
+                        <input 
+                          type="tel" 
+                          required
+                          value={mobile}
+                          onChange={(e) => {
+                            setMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
+                            setOtpSent(false);
+                            setReviewOtp("");
+                          }}
+                          placeholder="10-digit number"
+                          className="flex-1 px-4 py-2.5 bg-slate-50 border border-slate-100 rounded-xl focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-xs font-bold text-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSendReviewOtp}
+                          disabled={sendingOtp}
+                          className="px-4 py-2.5 bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider rounded-xl hover:bg-slate-800 transition-colors disabled:opacity-50 shrink-0"
+                        >
+                          {sendingOtp ? "Sending..." : otpSent ? "Resend OTP" : "Send OTP"}
+                        </button>
+                      </div>
+                      {otpSent && (
+                        <input
+                          type="text"
+                          required
+                          value={reviewOtp}
+                          onChange={(e) => setReviewOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="Enter 6-digit WhatsApp OTP"
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-indigo-200 rounded-xl focus:ring-2 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-xs font-bold text-slate-700"
+                        />
+                      )}
                     </div>
                   )}
                 </div>
@@ -702,7 +768,7 @@ const DoctorPublicProfile = () => {
                   className="px-8 py-3 bg-[#28328c] text-white font-black text-xs uppercase tracking-widest rounded-xl hover:bg-[#1f2771] transition-all disabled:opacity-50 flex items-center gap-2"
                 >
                   {isSubmitting && <Loader2 className="animate-spin" size={14} />}
-                  Submit Story
+                  {isAuthenticated ? 'Submit Story' : otpSent ? 'Verify OTP & Submit Story' : 'Send OTP to Continue'}
                 </button>
               </form>
             </div>

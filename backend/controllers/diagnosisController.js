@@ -1,4 +1,5 @@
 import DiagnosisMaster from '../models/DiagnosisMaster.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 // GET /api/diagnosis/master
 export const getDiagnosisMaster = async (req, res) => {
@@ -21,15 +22,19 @@ export const searchDiagnosis = async (req, res) => {
     const { q, specialty } = req.query;
     if (!q) return res.json([]);
 
-    const regex = new RegExp(q, 'i');
+    const regex = new RegExp(escapeRegex(String(q).trim()), 'i');
     const results = await DiagnosisMaster.find({
       isActive: true,
-      $or: [{ organizationId: null }, { organizationId: req.tenantId }],
-      $or: [
-        { name: regex },
-        { keywords: regex },
-        { aiSynonyms: regex },
-        { icdCode: regex }
+      $and: [
+        { $or: [{ organizationId: null }, { organizationId: req.tenantId }] },
+        {
+          $or: [
+            { name: regex },
+            { keywords: regex },
+            { aiSynonyms: regex },
+            { icdCode: regex }
+          ]
+        }
       ]
     }).sort({ 
       isCommon: -1,
@@ -46,8 +51,12 @@ export const searchDiagnosis = async (req, res) => {
 export const addDiagnosisMaster = async (req, res) => {
   try {
     const { name } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ message: 'Diagnosis name is required' });
+    }
+    const trimmedName = String(name).trim();
     const existing = await DiagnosisMaster.findOne({ 
-      name: { $regex: new RegExp(`^${name}$`, 'i') },
+      name: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, 'i') },
       $or: [{ organizationId: null }, { organizationId: req.tenantId }]
     });
 

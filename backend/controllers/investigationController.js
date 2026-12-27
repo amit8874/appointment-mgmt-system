@@ -1,4 +1,5 @@
 import InvestigationMaster from '../models/InvestigationMaster.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 /**
  * @desc    Get all investigation master items
@@ -29,14 +30,15 @@ export const searchInvestigations = async (req, res) => {
       ? { $or: [{ organizationId: null }, { organizationId: { $exists: false } }, { organizationId: orgId }] }
       : { $or: [{ organizationId: null }, { organizationId: { $exists: false } }] };
 
-    const query = q
+    const escapedQ = q ? escapeRegex(String(q).trim()) : '';
+    const query = escapedQ
       ? {
           $and: [
             orgFilter,
             {
               $or: [
-                { name: { $regex: q, $options: 'i' } },
-                { keywords: { $in: [new RegExp(q, 'i')] } }
+                { name: { $regex: escapedQ, $options: 'i' } },
+                { keywords: { $in: [new RegExp(escapedQ, 'i')] } }
               ]
             }
           ]

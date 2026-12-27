@@ -11,6 +11,7 @@ import { toast } from 'react-toastify';
 import AddFollowUpReminderModal from '../../components/reminders/AddFollowUpReminderModal';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { formatDateToYMD, getLocalTodayYMD } from '../../utils/dateUtils';
 
 const FollowUpReminderPanel = () => {
   const navigate = useNavigate();
@@ -46,11 +47,11 @@ const FollowUpReminderPanel = () => {
 
   const stats = useMemo(() => {
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalTodayYMD();
     
     return {
       total: reminders.length,
-      today: reminders.filter(r => r.reminderAt.startsWith(todayStr)).length,
+      today: reminders.filter(r => formatDateToYMD(r.reminderAt) === todayStr).length,
       due: reminders.filter(r => new Date(r.reminderAt) <= now && r.status !== 'COMPLETED').length,
       completed: reminders.filter(r => r.status === 'COMPLETED').length,
       highPriority: reminders.filter(r => r.priority === 'HIGH' || r.priority === 'URGENT').length
@@ -111,9 +112,9 @@ const FollowUpReminderPanel = () => {
       const matchesStatus = statusFilter === 'all' || r.status === statusFilter;
       
       const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
+      const todayStr = getLocalTodayYMD();
       let matchesType = true;
-      if (filterType === 'today') matchesType = r.reminderAt.startsWith(todayStr);
+      if (filterType === 'today') matchesType = formatDateToYMD(r.reminderAt) === todayStr;
       else if (filterType === 'due') matchesType = new Date(r.reminderAt) <= now;
 
       return matchesSearch && matchesStatus && matchesType;
@@ -305,7 +306,7 @@ const FollowUpReminderPanel = () => {
                       </span>
                     </td>
                     <td className="px-4 py-4 text-xs text-gray-700">
-                      {new Date(r.reminderAt).toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' })}
+                      {new Date(r.reminderAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                     </td>
                     <td className="px-4 py-4 text-xs text-gray-700 uppercase">
                       {new Date(r.reminderAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

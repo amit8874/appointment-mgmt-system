@@ -10,6 +10,24 @@ const dentalProcedureMasterSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  color: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  description: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  isConsultationFee: {
+    type: Boolean,
+    default: false
+  },
+  isSystemProtected: {
+    type: Boolean,
+    default: false
+  },
   isActive: {
     type: Boolean,
     default: true

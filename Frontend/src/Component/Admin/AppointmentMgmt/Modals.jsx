@@ -10,6 +10,13 @@ import {
 import api from "../../../services/api";
 import format from 'date-fns/format';
 import parse from 'date-fns/parse';
+import {
+  DEFAULT_CALENDAR_STATUSES,
+  resolveEventCalendarStatus,
+  getSoftTintBg,
+} from '../../../utils/calendarStatusConfig';
+import DateInput from '../../../components/common/DateInput';
+import OviaanSourceBadge from '../../../components/common/OviaanSourceBadge';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // BookAppointmentModal
@@ -212,8 +219,7 @@ function BookAppointmentModal({
               {/* Date & Time */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FormInput label="Date" icon={<CalendarIcon size={18} />}>
-                  <input
-                    type="date"
+                  <DateInput
                     id="date"
                     value={date}
                     onChange={(e) => {
@@ -336,29 +342,13 @@ function AppointmentDetailsModal({
   onReschedule,
   onComplete,
   onEditNotes,
+  calendarStatuses = DEFAULT_CALENDAR_STATUSES,
+  onChangeCalendarStatus,
 }) {
   if (!event) return null;
 
   const { resource, start, end, id } = event;
-  const statusConfig = {
-    confirmed: {
-      color: 'text-green-600 bg-green-100',
-      icon: <Check size={16} />,
-    },
-    pending: {
-      color: 'text-yellow-600 bg-yellow-100',
-      icon: <Clock size={16} />,
-    },
-    cancelled: {
-      color: 'text-red-600 bg-red-100',
-      icon: <X size={16} />,
-    },
-    completed: {
-      color: 'text-blue-600 bg-blue-100',
-      icon: <Check size={16} />,
-    },
-  };
-  const currentStatus = statusConfig[resource.status] || statusConfig.pending;
+  const resolvedCalStatus = resolveEventCalendarStatus(resource, calendarStatuses);
 
   return (
     <AnimatePresence>
@@ -396,7 +386,12 @@ function AppointmentDetailsModal({
               <InfoRow
                 icon={<User size={18} className="text-blue-500" />}
                 label="Patient"
-                value={`${resource.patientName}${resource.patientAge ? ` (${resource.patientAge} years)` : ''}`}
+                value={
+                  <span className="inline-flex items-center gap-1.5 flex-wrap">
+                    <OviaanSourceBadge record={resource} size="xs" />
+                    <span>{`${resource.patientName}${resource.patientAge ? ` (${resource.patientAge} years)` : ''}`}</span>
+                  </span>
+                }
               />
               <InfoRow
                 icon={<UserPlus size={18} className="text-green-500" />}
@@ -406,12 +401,12 @@ function AppointmentDetailsModal({
               <InfoRow
                 icon={<CalendarDays size={18} className="text-gray-500" />}
                 label="Date & Time"
-                value={`${format(start, 'PPP')} @ ${format(start, 'p')} - ${format(end, 'p')}`}
+                value={`${format(start, 'dd/MM/yyyy')} @ ${format(start, 'p')} - ${format(end, 'p')}`}
               />
               <InfoRow
                 icon={<ClockIcon size={18} className="text-orange-500" />}
                 label="Booking Date"
-                value={format(new Date(resource.bookingDate), 'PPP')}
+                value={format(new Date(resource.bookingDate), 'dd/MM/yyyy')}
               />
               <InfoRow
                 icon={<Info size={18} className="text-purple-500" />}
@@ -446,21 +441,69 @@ function AppointmentDetailsModal({
 
               <div className="grid grid-cols-2 gap-4 pt-2">
                 <div className="flex flex-col">
-                  <span className="text-sm font-medium text-gray-500">Status</span>
+                  <span className="text-sm font-medium text-gray-500 mb-1">Status</span>
                   <span
-                    className={`flex items-center gap-2 text-sm font-semibold px-3 py-1 rounded-full w-fit ${currentStatus.color}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full w-fit border"
+                    style={{
+                      backgroundColor: getSoftTintBg(resolvedCalStatus.color, 0.14),
+                      borderColor: getSoftTintBg(resolvedCalStatus.color, 0.35),
+                      color: resolvedCalStatus.color,
+                    }}
                   >
-                    {currentStatus.icon}
-                    {resource.status}
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: resolvedCalStatus.color }}
+                    />
+                    {resolvedCalStatus.label}
                   </span>
                 </div>
                 <div className="flex flex-col">
-                  <span className="text-sm font-medium text-gray-500">Payment</span>
+                  <span className="text-sm font-medium text-gray-500 mb-1">Payment</span>
                   <span className="text-base font-semibold text-gray-800">
                     {resource.paymentStatus}
                   </span>
                 </div>
               </div>
+
+              {onChangeCalendarStatus && (
+                <div className="pt-2 border-t border-slate-100">
+                  <span className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                    Change Status / Label Color
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
+                    {calendarStatuses.map((opt) => {
+                      const active = opt.key === resolvedCalStatus.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => {
+                            if (!active) onChangeCalendarStatus(id, opt);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                            active ? 'ring-2 ring-offset-1 shadow-2xs' : 'hover:bg-slate-50'
+                          }`}
+                          style={{
+                            backgroundColor: active
+                              ? getSoftTintBg(opt.color, 0.18)
+                              : '#FFFFFF',
+                            borderColor: active
+                              ? opt.color
+                              : getSoftTintBg(opt.color, 0.35),
+                            color: active ? opt.color : '#334155',
+                          }}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                            style={{ backgroundColor: opt.color }}
+                          />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Action Buttons */}
@@ -626,7 +669,7 @@ function WaitlistModal({ isOpen, onClose, waitlist, onSchedule, onRemove, onUpda
                             <InfoRow
                               icon={<CalendarDays size={16} className="text-gray-500" />}
                               label="Requested Date & Time"
-                              value={`${format(new Date(item.requestedDate), 'PPP')} @ ${item.requestedTime}`}
+                              value={`${format(new Date(item.requestedDate), 'dd/MM/yyyy')} @ ${item.requestedTime}`}
                             />
                             <InfoRow
                               icon={<Info size={16} className="text-purple-500" />}
@@ -636,7 +679,7 @@ function WaitlistModal({ isOpen, onClose, waitlist, onSchedule, onRemove, onUpda
                             <InfoRow
                               icon={<Clock size={16} className="text-orange-500" />}
                               label="Added to Waitlist"
-                              value={format(new Date(item.addedToWaitlist), 'PPP p')}
+                              value={format(new Date(item.addedToWaitlist), 'dd/MM/yyyy p')}
                             />
                           </div>
                           {item.contactInfo && (
@@ -850,8 +893,7 @@ function AddToWaitlistModal({
               {/* Date & Time */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FormInput label="Preferred Date" icon={<CalendarIcon size={18} />}>
-                  <input
-                    type="date"
+                  <DateInput
                     id="wl-date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}

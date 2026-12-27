@@ -248,7 +248,7 @@ const DoctorDetail = () => {
                                 { label: 'Phone Number', value: doctor.phone || 'Not Available', icon: Phone },
                                 { label: 'Email Address', value: doctor.email || 'Not Available', icon: Mail },
                                 { label: 'Location', value: doctor.address || (doctor.addressInfo?.address1 ? `${doctor.addressInfo.address1}, ${doctor.addressInfo.city}` : 'Not Available'), icon: MapPin },
-                                { label: 'DOB', value: doctor.dob ? new Date(doctor.dob).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Not Available', icon: CalendarIcon },
+                                { label: 'DOB', value: doctor.dob ? new Date(doctor.dob).toLocaleDateString('en-GB') : 'Not Available', icon: CalendarIcon },
                             ].map((item, idx) => (
                                 <div key={idx} className="flex gap-4 group">
                                     <div className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 group-hover:bg-indigo-50 group-hover:text-indigo-600 transition-colors flex-shrink-0 border border-gray-50">

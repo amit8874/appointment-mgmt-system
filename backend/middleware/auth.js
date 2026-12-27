@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import Organization from '../models/Organization.js';
 import Session from '../models/Session.js';
+import { getJwtSecret } from '../utils/jwtConfig.js';
 
 // Middleware to verify JWT token
 export const authenticateToken = async (req, res, next) => {
@@ -13,7 +14,7 @@ export const authenticateToken = async (req, res, next) => {
       return res.status(401).json({ message: 'Access token required' });
     }
 
-    const jwtSecret = process.env.JWT_SECRET || 'your-secret-key';
+    const jwtSecret = getJwtSecret();
 
     let decoded;
     try {
@@ -32,53 +33,56 @@ export const authenticateToken = async (req, res, next) => {
       return res.status(401).json({ message: 'Session invalid - user record not found' });
     }
 
-    // Verify session in the database
-    let session = await Session.findOne({ token: token, userId: user._id });
-    
-    if (session && session.isRevoked) {
+    // Verify active non-revoked session in database (never auto-recreate deleted/revoked sessions)
+    const session = await Session.findOne({ token: token, userId: user._id });
+
+    if (!session) {
+      return res.status(401).json({ message: 'Session expired or invalid. Please login again.' });
+    }
+
+    if (session.isRevoked) {
       console.log(`[AUTH] Session explicitly revoked for user ${user.name}`);
       return res.status(401).json({ message: 'Session revoked. Please login again.' });
     }
 
-    if (!session) {
-      // Auto-recreate session for valid JWTs
-      try {
-        session = await Session.create({
-          userId: user._id,
-          organizationId: user.organizationId?._id || user.organizationId || null,
-          token: token,
-          userAgent: req.get('User-Agent') || 'Legacy/Unknown',
-          ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-          deviceInfo: 'Restored Session',
-          lastActive: new Date()
-        });
-        console.log(`[AUTH] Auto-created session for ${user.name} (Org: ${user.organizationId?._id || 'None'})`);
-      } catch (sessionError) {
-        // If it's a duplicate key error (code 11000), it means another request created the session simultaneously
-        if (sessionError.code === 11000) {
-          session = await Session.findOne({ token: token });
-        } else {
-          console.error('[AUTH] Failed to auto-create session:', sessionError.message);
-        }
-      }
-    } else if (session) {
-      // Update session last active time
-      session.lastActive = new Date();
-      session.save().catch(err => console.error('[AUTH] Failed to update session lastActive:', err));
+    // Throttle lastActive writes to once every 60s to reduce unnecessary DB writes
+    if (!session.lastActive || Date.now() - new Date(session.lastActive).getTime() > 60000) {
+      Session.updateOne({ _id: session._id }, { $set: { lastActive: new Date() } }).catch((err) =>
+        console.error('[AUTH] Failed to update session lastActive:', err.message)
+      );
     }
 
     // Check if password was changed after this token was issued
     if (user.passwordLastChanged) {
       const passwordChangedTime = Math.floor(user.passwordLastChanged.getTime() / 1000);
-      // Add a 60-second grace period to account for clock drift between servers
-      if (decoded.iat < (passwordChangedTime - 60)) {
+      if (decoded.iat < passwordChangedTime - 2) {
         console.log(`[AUTH] Token invalidated for user ${user.name}: Password changed after token issuance.`);
         return res.status(401).json({ message: 'Session expired due to password change. Please login again.' });
       }
     }
 
-    // For non-superadmin users, verify active organization is active (from token or user profile)
-    const activeOrgId = decoded.organizationId || user.organizationId?._id || user.organizationId;
+    // Resolve authoritative organization ID (superadmin may choose tenant via X-Tenant-ID)
+    const userOrgId = user.organizationId?._id || user.organizationId || null;
+    const activeOrgId =
+      user.role === 'superadmin'
+        ? req.tenantId || decoded.organizationId || null
+        : decoded.organizationId || userOrgId;
+
+    // Verify user belongs to decoded org or a sister clinic of same owner
+    if (user.role !== 'superadmin' && decoded.organizationId && userOrgId && String(decoded.organizationId) !== String(userOrgId)) {
+      const [userOrg, tokenOrg] = await Promise.all([
+        Organization.findById(userOrgId).select('ownerId').lean(),
+        Organization.findById(decoded.organizationId).select('ownerId').lean(),
+      ]);
+      const sameOwner =
+        Boolean(tokenOrg?.ownerId) &&
+        (String(tokenOrg.ownerId) === String(user._id) ||
+          (userOrg?.ownerId && String(tokenOrg.ownerId) === String(userOrg.ownerId)));
+      if (!sameOwner) {
+        return res.status(403).json({ message: 'Organization access mismatch.' });
+      }
+    }
+
     if (user.role !== 'superadmin' && activeOrgId) {
       try {
         const org = await Organization.findById(activeOrgId);
@@ -95,16 +99,12 @@ export const authenticateToken = async (req, res, next) => {
         }
 
         if (org.status === 'inactive') {
-          // Check if this is an expired trial - if so, allow access so the 
-          // TrialLockdown blur can show up and give the user payment options
           const now = new Date();
           const trialEnd = org.trialEndDate ? new Date(org.trialEndDate) : null;
           
           if (trialEnd && trialEnd <= now) {
-            // It's an expired trial. Allow request to proceed.
-            // The frontend TrialNotification component will handle the UI lock.
+            // Expired trial allows frontend TrialLockdown / billing flow
           } else {
-            // It's a manual deactivation
             console.log(`[AUTH] Organization ${org.name} is inactive (deactivated) for user ${user.name}`);
             return res.status(403).json({ 
               message: 'account_deactivated',
@@ -113,19 +113,21 @@ export const authenticateToken = async (req, res, next) => {
           }
         }
       } catch (orgError) {
-        // If organization lookup fails, allow the request to proceed
-        console.warn('[AUTH] Organization lookup failed:', orgError.message);
+        console.error('[AUTH] Organization lookup failed:', orgError.message);
+        return res.status(503).json({ message: 'Unable to verify organization status' });
       }
     }
 
     req.user = user;
-    
-    // Set tenantId - decoded token organization takes precedence for dynamic switching support;
-    // preserve detectTenant's req.tenantId when activeOrgId is null (e.g. superadmin with X-Tenant-ID)
-    if (activeOrgId) {
+    req.authToken = token;
+
+    if (user.role !== 'superadmin') {
+      req.tenantId = activeOrgId || null;
+      req.jwtTenantId = activeOrgId || null;
+    } else if (activeOrgId) {
       req.tenantId = activeOrgId;
     }
-    
+
     next();
   } catch (error) {
     console.error('[AUTH] Unhandled error in auth middleware:', error);

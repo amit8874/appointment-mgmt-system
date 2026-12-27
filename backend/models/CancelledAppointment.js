@@ -97,6 +97,15 @@ const cancelledAppointmentSchema = new mongoose.Schema({
     type: String,
     trim: true,
   },
+  calendarStatusKey: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isStarred: {
+    type: Boolean,
+    default: false,
+  },
   paymentStatus: {
     type: String,
     enum: ['pending', 'paid', 'refunded'],
@@ -114,6 +123,27 @@ const cancelledAppointmentSchema = new mongoose.Schema({
   isRescheduled: {
     type: Boolean,
     default: false,
+  },
+  bookingSource: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  isOviaanBooked: {
+    type: Boolean,
+    default: false,
+  },
+  isForSelf: {
+    type: Boolean,
+    default: true,
+  },
+  googleEventId: {
+    type: String,
+    default: null,
+  },
+  googleCalendarId: {
+    type: String,
+    default: null,
   },
   createdAt: {
     type: Date,

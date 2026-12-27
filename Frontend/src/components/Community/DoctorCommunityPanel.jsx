@@ -533,7 +533,7 @@ const DoctorCommunityPanel = () => {
                     <div className="flex items-center gap-3 text-xs text-gray-400 mt-0.5">
                       <span className="inline-flex items-center gap-1">
                         <Clock size={11} />
-                        {new Date(q.createdAt).toLocaleDateString()}
+                        {new Date(q.createdAt).toLocaleDateString('en-GB')}
                       </span>
                       {q.city && (
                         <span className="inline-flex items-center gap-1">

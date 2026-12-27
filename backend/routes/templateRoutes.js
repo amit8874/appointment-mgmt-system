@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionist, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
 import {
   getTemplates,
@@ -11,15 +11,17 @@ import {
 } from '../controllers/templateController.js';
 import multer from 'multer';
 
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const storage = multer.memoryStorage();
 const upload = multer({
   storage: storage,
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (ALLOWED_IMAGE_MIMES.has(mime)) {
       cb(null, true);
     } else {
-      cb(new Error('Not an image! Please upload an image.'), false);
+      cb(new Error('Not a supported image! Only JPEG, PNG, or WebP are allowed.'), false);
     }
   }
 });
@@ -34,15 +36,16 @@ const router = express.Router();
 
 router.use(authenticateToken);
 router.use(requireTenant);
+router.use(requireAdminOrReceptionistOrDoctor);
 
 // Template Management
 router.get('/', getTemplates);
-router.post('/', uploadFields, createTemplate);
-router.put('/:id', uploadFields, updateTemplate);
-router.put('/:id/default', setDefaultTemplate);
-router.delete('/:id', deleteTemplate);
+router.post('/', requireAdminOrReceptionist, uploadFields, createTemplate);
+router.put('/:id', requireAdminOrReceptionist, uploadFields, updateTemplate);
+router.put('/:id/default', requireAdminOrReceptionist, setDefaultTemplate);
+router.delete('/:id', requireAdminOrReceptionist, deleteTemplate);
 
 // Seed initial templates
-router.post('/seed', seedTemplates);
+router.post('/seed', requireAdminOrReceptionist, seedTemplates);
 
 export default router;

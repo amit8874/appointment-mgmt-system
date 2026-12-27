@@ -52,3 +52,18 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Mobile binaries & Android build artifacts
+*.apk
+*.aab
+*.ipa
+Frontend/android/app/build/
+Frontend/android/.gradle/
+Frontend/android/app/src/main/assets/public/
+
+# OCR traineddata & test outputs
+eng.traineddata
+backend/eng.traineddata
+backend/test_output.pdf
+test_output.pdf
+coverage/

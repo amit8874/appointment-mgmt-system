@@ -41,9 +41,7 @@ const AllSubscriptions = () => {
 
   const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric', month: 'short', day: 'numeric'
-    });
+    return new Date(dateString).toLocaleDateString('en-GB');
   };
 
   if (loading && subscriptions.length === 0) return (

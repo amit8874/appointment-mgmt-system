@@ -4,8 +4,12 @@ import api, { whatsappApi, clinicalNoteApi } from '../../services/api';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { extractCleanNameAndDesignation } from '../../utils/patientNameUtils';
+import { extractCleanNameAndDesignation, splitPatientFullName, buildPatientPrefillPatch, resolvePhoneLookupAction } from '../../utils/patientNameUtils';
+import PhonePatientSelector from '../../components/common/PhonePatientSelector';
 import MobileAppointmentWizard from '../../components/doctor/MobileAppointmentWizard';
+import QuickNoteModal from '../../components/Shared/QuickNoteModal';
+import DateInput from '../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 export default function HorizontalAppointmentForm({ doctors = [], onSuccess, openDoctorForm, initialData = null, limits, totalDoctors = 0 }) {
   const { user } = useAuth();
@@ -25,6 +29,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   const [existingPatients, setExistingPatients] = useState([]);
   const [isCheckingPhone, setIsCheckingPhone] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState(null);
+  const linkedSourceRef = React.useRef(null);
+  const suppressAutoLinkPhoneRef = React.useRef(null);
+  const selectedExistingIdRef = React.useRef(null);
+  const fullNameRef = React.useRef('');
 
   // Patient name autocomplete states
   const [nameSearchResults, setNameSearchResults] = useState([]);
@@ -41,7 +49,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
     phone: '',
     department: '',
     doctor: '',
-    appointmentDate: new Date().toISOString().split('T')[0],
+    appointmentDate: getLocalTodayYMD(),
     appointmentTime: '',
     symptoms: '',
     notes: '',
@@ -73,30 +81,27 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   const [isSavingNote, setIsSavingNote] = useState(false);
 
   const handleOpenNotePopup = () => {
-    setNoteForm({
-      title: formData.noteTitle || 'Appointment Note',
-      note: formData.notes || '',
-      priority: formData.notePriority || 'medium',
-      noteType: formData.noteType || 'appointment'
-    });
     setIsNotePopupOpen(true);
   };
 
-  const handleSaveNotePopup = () => {
-    if (!noteForm.note.trim()) {
-      toast.warning('Please enter note text');
-      return;
-    }
-
+  const handleSaveNotePopup = (draftNote) => {
+    if (!draftNote) return;
     setFormData(prev => ({
       ...prev,
-      notes: noteForm.note.trim(),
-      noteTitle: noteForm.title || 'Appointment Note',
-      notePriority: noteForm.priority || 'medium',
-      noteType: noteForm.noteType || 'appointment'
+      notes: draftNote.note || '',
+      noteTitle: draftNote.title || 'Appointment Note',
+      noteHtml: draftNote.contentHtml || '',
+      noteStatus: draftNote.status || 'draft',
+      noteDateTime: draftNote.noteDateTime || '',
+      noteEditorRole: draftNote.editorRole || 'Editor',
+      noteMedicalCodes: draftNote.medicalCodes || [],
+      noteAttachments: draftNote.attachments || [],
+      noteSignatureSnapshot: draftNote.signatureSnapshot || null,
+      noteTags: draftNote.tags || [],
+      notePriority: draftNote.priority || 'medium',
+      noteType: draftNote.noteType || 'appointment'
     }));
     toast.success('Doctor note attached to appointment!');
-    setIsNotePopupOpen(false);
   };
 
   const [activeExtraFields, setActiveExtraFields] = useState({
@@ -276,33 +281,97 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   // Handle initialData for re-appointments or pre-filled forms
   useEffect(() => {
     if (initialData) {
-      const { cleanFullName, designation } = extractCleanNameAndDesignation(initialData);
+      const { resolvedPatientId, patientFields, appointmentFields, activeExtras } = buildPatientPrefillPatch(initialData);
+      setActiveExtraFields(prev => ({
+        ...prev,
+        email: activeExtras.email || prev.email,
+        bloodGroup: activeExtras.bloodGroup || prev.bloodGroup,
+        religion: activeExtras.religion || prev.religion,
+        address: activeExtras.address || prev.address,
+        alternateMobile: activeExtras.alternateMobile || prev.alternateMobile,
+        emergencyContact: activeExtras.emergencyContact || prev.emergencyContact,
+        medicalHistory: activeExtras.medicalHistory || prev.medicalHistory,
+      }));
       setFormData(prev => ({
         ...prev,
-        patientId: initialData.patientId || prev.patientId,
-        designation: designation || prev.designation || 'MR.',
-        fullName: cleanFullName,
-        age: initialData.age || initialData.patientAge || '',
-        ageType: initialData.ageType || 'Year',
-        gender: initialData.gender
-          ? (initialData.gender.charAt(0).toUpperCase() + initialData.gender.slice(1).toLowerCase())
-          : 'Male',
-        phone: initialData.phone || initialData.patientPhone || '',
-        department: initialData.department || initialData.specialty || '',
-        doctor: initialData.doctor || initialData.doctorId || '',
-        symptoms: initialData.symptoms || initialData.reason || '',
+        ...patientFields,
+        ...appointmentFields,
       }));
       // Use the existing patient record (don't generate a new patient ID)
-      if (initialData.patientId) {
-        setSelectedExistingId(initialData.patientId);
+      if (resolvedPatientId) {
+        linkedSourceRef.current = 'rebook';
+        setSelectedExistingId(resolvedPatientId);
+      } else {
+        linkedSourceRef.current = null;
+        setSelectedExistingId(null);
       }
     }
   }, [initialData]);
 
+  // Normalize pre-filled doctor value and ensure department matches so the doctor option stays visible
+  useEffect(() => {
+    if (!doctors?.length || !formData.doctor) return;
+    const rawDoc = String(formData.doctor).trim().toLowerCase();
+    const matched =
+      doctors.find(d => d._id === formData.doctor) ||
+      doctors.find(
+        d =>
+          String(d.doctorId || '').trim().toLowerCase() === rawDoc ||
+          String(d.name || '').replace(/^Dr\.?\s*/i, '').trim().toLowerCase() === rawDoc.replace(/^Dr\.?\s*/i, '')
+      );
+    if (matched) {
+      const targetDept = matched.specialization || '';
+      if (formData.doctor !== matched._id || (formData.department && formData.department !== targetDept)) {
+        setFormData(prev => ({
+          ...prev,
+          doctor: matched._id,
+          department: targetDept,
+        }));
+      }
+    }
+  }, [doctors, formData.doctor]);
+
+  const fetchFreshPatientId = async ({ notify = false, unlink = false } = {}) => {
+    try {
+      const orgId = user?.organizationId?._id || user?.organizationId || user?.organization?._id;
+      if (!orgId) return null;
+      const response = await api.get(`/patients/generate-id?organizationId=${orgId}`);
+      if (response.data && response.data.patientId) {
+        generatedPatientIdRef.current = response.data.patientId;
+        if (unlink) {
+          linkedSourceRef.current = null;
+          selectedExistingIdRef.current = null;
+          setSelectedExistingId(null);
+        }
+        setFormData(prev => ({ ...prev, patientId: response.data.patientId }));
+        if (notify) {
+          toast.info(`Generated Patient ID: ${response.data.patientId}`);
+        }
+        return response.data.patientId;
+      }
+    } catch (error) {
+      console.error('Error generating patient ID:', error);
+      if (notify) {
+        toast.error('Failed to generate patient ID');
+      }
+    }
+    return null;
+  };
+
+  const getNextNewPatientId = (currentPatientId = '') => {
+    const candidate = generatedPatientIdRef.current;
+    if (candidate && candidate !== 'Loading...' && candidate !== currentPatientId) {
+      return candidate;
+    }
+    fetchFreshPatientId();
+    return candidate && candidate !== 'Loading...' && candidate !== currentPatientId ? candidate : 'Loading...';
+  };
+
   useEffect(() => {
     const fetchPatientId = async () => {
       // If we already have a patient ID from initialData (re-appointment), don't fetch a new one
-      if (initialData && initialData.patientId) return;
+      const { resolvedPatientId } = initialData ? buildPatientPrefillPatch(initialData) : { resolvedPatientId: '' };
+      if (resolvedPatientId) return;
       
       try {
         const orgId = user?.organizationId?._id || user?.organizationId || user?.organization?._id;
@@ -320,20 +389,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   }, [user, initialData]);
 
   const handleRegenerateId = async () => {
-    try {
-      const orgId = user?.organizationId?._id || user?.organizationId || user?.organization?._id;
-      if (!orgId) return;
-      const response = await api.get(`/patients/generate-id?organizationId=${orgId}`);
-      if (response.data && response.data.patientId) {
-        generatedPatientIdRef.current = response.data.patientId;
-        setSelectedExistingId(null);
-        setFormData(prev => ({ ...prev, patientId: response.data.patientId }));
-        toast.info(`Generated Patient ID: ${response.data.patientId}`);
-      }
-    } catch (error) {
-      console.error('Error generating patient ID:', error);
-      toast.error('Failed to generate patient ID');
+    if ((formData.phone || '').length === 10 && selectedExistingId) {
+      suppressAutoLinkPhoneRef.current = formData.phone;
     }
+    await fetchFreshPatientId({ notify: true, unlink: true });
   };
 
   // Handle click outside to close name suggestions dropdown
@@ -375,45 +434,29 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
   }, [formData.fullName, selectedExistingId]);
 
   const handleSelectPatientByName = (p) => {
-    setSelectedExistingId(p.patientId || p._id);
-    const { cleanFullName, designation } = extractCleanNameAndDesignation(p);
-    
+    const { resolvedPatientId, patientFields, activeExtras } = buildPatientPrefillPatch(p);
+    linkedSourceRef.current = 'name';
+    setSelectedExistingId(resolvedPatientId || p.patientId || p._id);
+
     setActiveExtraFields(prev => ({
       ...prev,
-      email: !!p.email || prev.email,
-      bloodGroup: !!p.bloodGroup || prev.bloodGroup,
-      religion: !!p.religion || prev.religion,
-      address: !!(p.address || p.city || p.state || p.zip) || prev.address,
-      alternateMobile: !!(p.alternateMobile || p.alternatePhone) || prev.alternateMobile,
-      emergencyContact: !!(p.emergencyContact || p.emergencyPhone) || prev.emergencyContact,
-      medicalHistory: !!(p.pastMedicalHistory || p.allergies) || prev.medicalHistory,
+      email: activeExtras.email || prev.email,
+      bloodGroup: activeExtras.bloodGroup || prev.bloodGroup,
+      religion: activeExtras.religion || prev.religion,
+      address: activeExtras.address || prev.address,
+      alternateMobile: activeExtras.alternateMobile || prev.alternateMobile,
+      emergencyContact: activeExtras.emergencyContact || prev.emergencyContact,
+      medicalHistory: activeExtras.medicalHistory || prev.medicalHistory,
     }));
 
     setFormData(prev => ({
       ...prev,
-      fullName: cleanFullName,
-      designation: designation,
-      age: p.age || '',
-      ageType: p.ageType || 'Year',
-      gender: p.gender || 'Male',
-      phone: p.mobile || p.contactNumber || p.phone || '',
-      patientId: p.patientId || prev.patientId,
-      email: p.email || '',
-      address: p.address || '',
-      city: p.city || '',
-      state: p.state || '',
-      zip: p.zip || '',
-      bloodGroup: p.bloodGroup || '',
-      religion: p.religion || '',
-      alternateMobile: p.alternateMobile || p.alternatePhone || '',
-      emergencyContact: p.emergencyContact || '',
-      emergencyPhone: p.emergencyPhone || '',
-      allergies: p.allergies || '',
-      pastMedicalHistory: p.pastMedicalHistory || '',
+      ...patientFields,
+      patientId: resolvedPatientId || prev.patientId,
     }));
     setNameSearchResults([]);
     setShowNameSuggestions(false);
-    toast.info(`Using existing record for ${cleanFullName}`);
+    toast.info(`Using existing record for ${patientFields.fullName}`);
   };
 
   // Gender auto-selection based on Designation
@@ -499,8 +542,14 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
     
     let extraUpdates = {};
     if (name === 'fullName' && selectedExistingId) {
+      // Keep the shared phone number intact and prevent auto-reverting to the previous patient
+      if ((formData.phone || '').length === 10) {
+        suppressAutoLinkPhoneRef.current = formData.phone;
+      }
+      linkedSourceRef.current = null;
+      selectedExistingIdRef.current = null;
       setSelectedExistingId(null);
-      extraUpdates = { patientId: generatedPatientIdRef.current };
+      extraUpdates = { patientId: getNextNewPatientId(formData.patientId) };
     }
 
     // Gender changes should automatically synchronize the salutation/designation
@@ -525,6 +574,17 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
         extraUpdates.gender = 'Male';
       } else if (['DR', 'PROF'].includes(firstWord)) {
         extraUpdates.designation = `${firstWord}.`;
+      }
+    }
+
+    if (name === 'department') {
+      const currentDoc = doctors.find(d => d._id === formData.doctor);
+      if (value && currentDoc && currentDoc.specialization !== value) {
+        extraUpdates.doctor = '';
+        extraUpdates.appointmentTime = '';
+        setAvailableSlots([]);
+        setCategorizedSlots({ morning: [], afternoon: [], evening: [] });
+        setSlotError('');
       }
     }
 
@@ -593,17 +653,18 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
     }
   }, [formData.doctor, formData.appointmentDate]);
 
-  // Real-time Patient Lookup by Phone
+  selectedExistingIdRef.current = selectedExistingId;
+  fullNameRef.current = formData.fullName;
+
+  // Real-time Patient Lookup by Phone (depends strictly on phone so editing name does not revert link)
   useEffect(() => {
+    let cancelled = false;
     const checkPhone = async () => {
       if (formData.phone.length === 10) {
-        // If already linked to an existing patient, skip re-lookup
-        if (selectedExistingId) {
-          return;
-        }
         setIsCheckingPhone(true);
         try {
           const res = await api.get(`/patients/by-mobile/${formData.phone}`);
+          if (cancelled) return;
           let patients = [];
           if (res.data && Array.isArray(res.data)) {
             patients = res.data;
@@ -612,88 +673,129 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           }
 
           if (patients.length > 0) {
-            // Find best matching patient if full name is already entered, otherwise pick first patient
-            const bestMatch = patients.find(p => {
-              const pName = (p.fullName || `${p.firstName || ''} ${p.lastName || ''}`).trim().toLowerCase();
-              return formData.fullName && pName && (pName.includes(formData.fullName.trim().toLowerCase()) || formData.fullName.trim().toLowerCase().includes(pName));
-            }) || patients[0];
+            const lookupResult = resolvePhoneLookupAction({
+              patients,
+              currentFullName: fullNameRef.current,
+              currentSelectedId: selectedExistingIdRef.current,
+              suppressedPhone: suppressAutoLinkPhoneRef.current,
+              phone: formData.phone,
+            });
+            setExistingPatients(lookupResult.existingPatients);
 
-            // Auto-fill all patient details immediately into the form
-            handleUseExistingPatient(bestMatch);
-
-            // If more than 1 family member registered on this number, keep them available to switch
-            if (patients.length > 1) {
-              setExistingPatients(patients);
-            } else {
-              setExistingPatients([]);
+            if (lookupResult.action === 'select' && lookupResult.matchedPatient) {
+              handleUseExistingPatient(lookupResult.matchedPatient, 'phone');
+            } else if (lookupResult.action === 'prompt') {
+              toast.info(`Found ${lookupResult.existingPatients.length} patients on this number. Select who to book for or register a new patient.`);
             }
           } else {
             setExistingPatients([]);
           }
         } catch (err) {
-          setExistingPatients([]);
+          if (!cancelled) setExistingPatients([]);
         } finally {
-          setIsCheckingPhone(false);
+          if (!cancelled) setIsCheckingPhone(false);
         }
       } else {
+        suppressAutoLinkPhoneRef.current = null;
         setExistingPatients([]);
-        if (selectedExistingId) {
+        if (selectedExistingIdRef.current && linkedSourceRef.current === 'phone') {
+          linkedSourceRef.current = null;
+          selectedExistingIdRef.current = null;
           setSelectedExistingId(null);
+          setFormData(prev => ({
+            ...prev,
+            patientId: getNextNewPatientId(prev.patientId),
+          }));
         }
       }
     };
     checkPhone();
-  }, [formData.phone, selectedExistingId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [formData.phone]);
 
-  const handleUseExistingPatient = (p) => {
-    setSelectedExistingId(p.patientId || p._id);
-    const { cleanFullName, designation } = extractCleanNameAndDesignation(p);
+  const handleUseExistingPatient = (p, source = 'manual') => {
+    const { resolvedPatientId, patientFields, activeExtras } = buildPatientPrefillPatch(p);
+    linkedSourceRef.current = source;
+    setSelectedExistingId(resolvedPatientId || p.patientId || p._id);
 
     setActiveExtraFields(prev => ({
       ...prev,
-      email: !!p.email || prev.email,
-      bloodGroup: !!p.bloodGroup || prev.bloodGroup,
-      religion: !!p.religion || prev.religion,
-      address: !!(p.address || p.city || p.state || p.zip) || prev.address,
-      alternateMobile: !!(p.alternateMobile || p.alternatePhone) || prev.alternateMobile,
-      emergencyContact: !!(p.emergencyContact || p.emergencyPhone) || prev.emergencyContact,
-      medicalHistory: !!(p.pastMedicalHistory || p.allergies) || prev.medicalHistory,
+      email: activeExtras.email || prev.email,
+      bloodGroup: activeExtras.bloodGroup || prev.bloodGroup,
+      religion: activeExtras.religion || prev.religion,
+      address: activeExtras.address || prev.address,
+      alternateMobile: activeExtras.alternateMobile || prev.alternateMobile,
+      emergencyContact: activeExtras.emergencyContact || prev.emergencyContact,
+      medicalHistory: activeExtras.medicalHistory || prev.medicalHistory,
     }));
 
+    if (source !== 'phone') {
+      suppressAutoLinkPhoneRef.current = null;
+    }
+    const { phone: _ignorePhone, ...fieldsWithoutPhone } = patientFields;
     setFormData(prev => ({
       ...prev,
-      fullName: cleanFullName,
-      designation: designation,
-      age: p.age || '',
-      ageType: p.ageType || 'Year',
-      gender: p.gender || 'Male',
-      patientId: p.patientId || prev.patientId,
-      email: p.email || '',
-      address: p.address || '',
-      city: p.city || '',
-      state: p.state || '',
-      zip: p.zip || '',
-      bloodGroup: p.bloodGroup || '',
-      religion: p.religion || '',
-      alternateMobile: p.alternateMobile || p.alternatePhone || '',
-      emergencyContact: p.emergencyContact || '',
-      emergencyPhone: p.emergencyPhone || '',
-      allergies: p.allergies || '',
-      pastMedicalHistory: p.pastMedicalHistory || '',
+      ...fieldsWithoutPhone,
+      patientId: resolvedPatientId || prev.patientId,
     }));
-    setExistingPatients([]);
-    toast.info(`Using existing record for ${cleanFullName}`);
+    toast.info(`Using existing record for ${patientFields.fullName}`);
   };
 
   const handleRegisterNewPatient = () => {
+    if ((formData.phone || '').length === 10) {
+      suppressAutoLinkPhoneRef.current = formData.phone;
+    }
+    linkedSourceRef.current = null;
+    selectedExistingIdRef.current = null;
+    setSelectedExistingId(null);
+    setActiveExtraFields({
+      email: false,
+      bloodGroup: false,
+      religion: false,
+      address: false,
+      alternateMobile: false,
+      emergencyContact: false,
+      medicalHistory: false,
+    });
+    const nextPatientId = getNextNewPatientId(formData.patientId);
+    setFormData(prev => ({
+      ...prev,
+      fullName: '',
+      age: '',
+      ageType: 'Year',
+      email: '',
+      bloodGroup: '',
+      religion: '',
+      address: '',
+      city: '',
+      state: '',
+      zip: '',
+      alternateMobile: '',
+      emergencyContact: '',
+      emergencyPhone: '',
+      allergies: '',
+      pastMedicalHistory: '',
+      patientId: nextPatientId,
+    }));
+    toast.success("Ready to register a new patient on this mobile number.");
+  };
+
+  const handleClearLinkedPatient = () => {
+    suppressAutoLinkPhoneRef.current = null;
+    linkedSourceRef.current = null;
+    selectedExistingIdRef.current = null;
     setSelectedExistingId(null);
     setExistingPatients([]);
     setFormData(prev => ({
       ...prev,
       fullName: '',
       age: '',
+      phone: '',
+      patientId: getNextNewPatientId(prev.patientId),
     }));
-    toast.success("Proceeding with new patient registration.");
+    toast.success("Patient linkage cleared.");
   };
 
   const handleSubmit = async (e) => {
@@ -707,16 +809,14 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
         return;
       }
       
-      const selectedDoc = doctors.find(d => d._id === formData.doctor);
+      const selectedDoc = doctors.find(d => d._id === formData.doctor || d.doctorId === formData.doctor);
       
       const { cleanFullName, designation: finalDes } = extractCleanNameAndDesignation({
         fullName: formData.fullName,
         designation: formData.designation,
         gender: formData.gender
       });
-      const nameParts = (cleanFullName || '').trim().split(/\s+/);
-      const firstName = nameParts[0] || '';
-      const lastName = nameParts.slice(1).join(' ') || '';
+      const { firstName, middleName, lastName } = splitPatientFullName(cleanFullName);
       
       if (bookingMode === 'WALK_IN') {
         const walkInData = {
@@ -724,6 +824,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           isNewPatient: !selectedExistingId,
           designation: finalDes,
           firstName: firstName,
+          middleName: middleName,
           lastName: lastName,
           fullName: cleanFullName,
           age: formData.age,
@@ -739,6 +840,14 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           administrativeNotes: formData.notes || '',
           notes: formData.notes || '',
           noteTitle: formData.noteTitle || 'Appointment Note',
+          noteHtml: formData.noteHtml || '',
+          noteStatus: formData.noteStatus || 'draft',
+          noteDateTime: formData.noteDateTime || undefined,
+          noteEditorRole: formData.noteEditorRole || 'Editor',
+          noteMedicalCodes: formData.noteMedicalCodes || [],
+          noteAttachments: formData.noteAttachments || [],
+          noteSignatureSnapshot: formData.noteSignatureSnapshot || null,
+          noteTags: formData.noteTags || [],
           notePriority: formData.notePriority || 'medium',
           noteType: formData.noteType || 'appointment',
           billingStatus: billingData.paymentMode === 'Pending' ? 'Pending' : 'Paid',
@@ -791,6 +900,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           patientDetails: {
             designation: finalDes,
             firstName: firstName,
+            middleName: middleName,
             lastName: lastName,
             fullName: cleanFullName,
             age: formData.age,
@@ -814,6 +924,14 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           symptoms: '',
           notes: formData.notes || '',
           noteTitle: formData.noteTitle || 'Appointment Note',
+          noteHtml: formData.noteHtml || '',
+          noteStatus: formData.noteStatus || 'draft',
+          noteDateTime: formData.noteDateTime || undefined,
+          noteEditorRole: formData.noteEditorRole || 'Editor',
+          noteMedicalCodes: formData.noteMedicalCodes || [],
+          noteAttachments: formData.noteAttachments || [],
+          noteSignatureSnapshot: formData.noteSignatureSnapshot || null,
+          noteTags: formData.noteTags || [],
           notePriority: formData.notePriority || 'medium',
           noteType: formData.noteType || 'appointment',
         };
@@ -873,15 +991,20 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
       emergencyContact: false,
       medicalHistory: false,
     });
+    suppressAutoLinkPhoneRef.current = null;
+    linkedSourceRef.current = null;
+    selectedExistingIdRef.current = null;
     setSelectedExistingId(null);
     setExistingPatients([]);
     setSendWhatsApp(false);
     setSendWhatsAppToDoctor(false);
     setSkipBilling(false);
+    fetchFreshPatientId();
   };
 
-  const departments = [...new Set(doctors.map(d => d.specialization).filter(Boolean))];
-  const selectedDoctor = doctors.find(d => d._id === formData.doctor || d.doctorId === formData.doctor);
+  const safeDoctors = Array.isArray(doctors) ? doctors : [];
+  const departments = [...new Set(safeDoctors.map(d => d.specialization).filter(Boolean))];
+  const selectedDoctor = safeDoctors.find(d => d._id === formData.doctor || d.doctorId === formData.doctor);
   const doctorHasPhone = Boolean(selectedDoctor?.phone || selectedDoctor?.mobile);
 
   // Calculate if doctor limit is reached
@@ -906,6 +1029,8 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
         setExistingPatients={setExistingPatients}
         isCheckingPhone={isCheckingPhone}
         handleUseExistingPatient={handleUseExistingPatient}
+        handleRegisterNewPatient={handleRegisterNewPatient}
+        onClearLinkedPatient={handleClearLinkedPatient}
         nameSearchResults={nameSearchResults}
         showNameSuggestions={showNameSuggestions}
         handleSelectPatientByName={handleSelectPatientByName}
@@ -1011,17 +1136,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
                 Linked Patient: {formData.patientId}
                 <button
                   type="button"
-                  onClick={() => {
-                    setSelectedExistingId(null);
-                    setFormData(prev => ({
-                      ...prev,
-                      fullName: '',
-                      age: '',
-                      phone: '',
-                      patientId: generatedPatientIdRef.current
-                    }));
-                    toast.success("Patient linkage cleared.");
-                  }}
+                  onClick={handleClearLinkedPatient}
                   className="text-emerald-900 dark:text-emerald-300 hover:text-red-600 font-bold ml-1 cursor-pointer transition-colors"
                   title="Clear linked patient"
                 >
@@ -1033,8 +1148,8 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
         </div>
 
         {/* Fields Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 md:grid-cols-9 gap-4">
-          <div className="flex flex-col">
+        <div className="grid grid-cols-1 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-9 gap-4">
+          <div className="flex flex-col md:col-span-2 xl:col-span-1">
             <div className="flex items-center justify-between mb-1">
               <label className="text-xs font-semibold text-gray-700 dark:text-gray-300">Patient ID</label>
               <button
@@ -1052,7 +1167,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
               value={formData.patientId}
               onChange={(e) => {
                 const val = e.target.value;
-                if (selectedExistingId) setSelectedExistingId(null);
+                if (selectedExistingId) {
+                  linkedSourceRef.current = null;
+                  setSelectedExistingId(null);
+                }
                 setFormData(prev => ({ ...prev, patientId: val }));
               }}
               placeholder="e.g. 20261001"
@@ -1082,11 +1200,11 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
             </div>
           </div>
 
-          <div className="flex flex-col sm:col-span-2 md:col-span-2">
+          <div className="flex flex-col sm:col-span-2 md:col-span-3 xl:col-span-2">
             <label className="text-xs text-gray-700 dark:text-gray-300 mb-1 flex items-center font-semibold">
               <span className="text-red-500 mr-1">*</span> Gender
             </label>
-            <div className="flex items-center space-x-4 h-[38px]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[38px] xl:flex-nowrap xl:space-x-4 xl:gap-x-0">
               {['Male', 'Female', 'Other'].map(option => (
                 <label key={option} className="flex items-center cursor-pointer">
                   <div className="relative flex items-center">
@@ -1184,7 +1302,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
             </div>
           </div>
 
-          <div className="flex flex-col">
+          <div className="flex flex-col md:col-span-2 xl:col-span-1">
             <label className="text-xs text-gray-700 dark:text-gray-300 mb-1 flex items-center font-semibold">
               Mobile Number
             </label>
@@ -1203,42 +1321,15 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           </div>
         </div>
 
-        {/* Multiple Family Members Switcher (Only shown if >1 patient shares this number) */}
-        {existingPatients.length > 1 && (
-          <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-300">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-blue-900 dark:text-blue-200">Other family member(s) on this number:</span>
-              <div className="flex flex-wrap gap-1.5">
-                {existingPatients.map(p => {
-                  const isCurrent = selectedExistingId === (p.patientId || p._id);
-                  const { cleanFullName, designation } = extractCleanNameAndDesignation(p);
-                  return (
-                    <button
-                      key={p._id}
-                      type="button"
-                      onClick={() => handleUseExistingPatient(p)}
-                      className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition-all ${
-                        isCurrent 
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm' 
-                          : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 border-blue-200 hover:bg-blue-50'
-                      }`}
-                    >
-                      {designation} {cleanFullName} ({p.patientId})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setExistingPatients([])}
-              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs font-bold px-2 py-1"
-              title="Dismiss"
-            >
-              ✕
-            </button>
-          </div>
-        )}
+        {/* Registered Patients Switcher & New Patient on Same Number */}
+        <PhonePatientSelector
+          existingPatients={existingPatients}
+          selectedExistingId={selectedExistingId}
+          onSelectPatient={handleUseExistingPatient}
+          onRegisterNewPatient={handleRegisterNewPatient}
+          onDismiss={() => setExistingPatients([])}
+          variant="desktop"
+        />
 
         {/* Additional Patient Details (+ Add More) */}
         <div className="bg-slate-50/80 dark:bg-gray-800/50 p-4 rounded-xl border border-dashed border-gray-300 dark:border-gray-700 space-y-4">
@@ -1362,7 +1453,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
 
           {/* Active Field Inputs Grid */}
           {(activeExtraFields.email || activeExtraFields.bloodGroup || activeExtraFields.religion || activeExtraFields.alternateMobile || activeExtraFields.address || activeExtraFields.emergencyContact || activeExtraFields.medicalHistory) && (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-3 border-t border-gray-200 dark:border-gray-700">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-gray-200 dark:border-gray-700">
               {activeExtraFields.email && (
                 <div className="flex flex-col">
                   <div className="flex items-center justify-between mb-1">
@@ -1659,8 +1750,7 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
               {bookingMode === 'WALK_IN' ? 'Visit Date' : 'Date'}
             </label>
             <div className="relative">
-              <input 
-                type="date" 
+              <DateInput 
                 name="appointmentDate" 
                 value={formData.appointmentDate} 
                 onChange={handleChange} 
@@ -1702,7 +1792,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
                           key={`morning-${idx}`}
                           type="button"
                           disabled={slot.isBooked}
-                          onClick={() => setFormData(prev => ({ ...prev, appointmentTime: slot.time }))}
+                          onClick={() => setFormData(prev => ({
+                            ...prev,
+                            appointmentTime: prev.appointmentTime === slot.time ? '' : slot.time
+                          }))}
                           className={`px-3 py-1.5 border font-bold rounded-lg transition-all text-xs flex flex-col items-center justify-center min-w-[75px] ${
                             formData.appointmentTime === slot.time
                               ? "bg-blue-600 text-white border-blue-600 shadow-md transform scale-105"
@@ -1730,7 +1823,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
                           key={`afternoon-${idx}`}
                           type="button"
                           disabled={slot.isBooked}
-                          onClick={() => setFormData(prev => ({ ...prev, appointmentTime: slot.time }))}
+                          onClick={() => setFormData(prev => ({
+                            ...prev,
+                            appointmentTime: prev.appointmentTime === slot.time ? '' : slot.time
+                          }))}
                           className={`px-3 py-1.5 border font-bold rounded-lg transition-all text-xs flex flex-col items-center justify-center min-w-[75px] ${
                             formData.appointmentTime === slot.time
                               ? "bg-blue-600 text-white border-blue-600 shadow-md transform scale-105"
@@ -1758,7 +1854,10 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
                           key={`evening-${idx}`}
                           type="button"
                           disabled={slot.isBooked}
-                          onClick={() => setFormData(prev => ({ ...prev, appointmentTime: slot.time }))}
+                          onClick={() => setFormData(prev => ({
+                            ...prev,
+                            appointmentTime: prev.appointmentTime === slot.time ? '' : slot.time
+                          }))}
                           className={`px-3 py-1.5 border font-bold rounded-lg transition-all text-xs flex flex-col items-center justify-center min-w-[75px] ${
                             formData.appointmentTime === slot.time
                               ? "bg-blue-600 text-white border-blue-600 shadow-md transform scale-105"
@@ -1838,114 +1937,33 @@ export default function HorizontalAppointmentForm({ doctors = [], onSuccess, ope
           )}
         </div>
 
-        {/* Small Note Pop-up Modal */}
-        {isNotePopupOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <div className="bg-white dark:bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-700 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-              {/* Header */}
-              <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 dark:border-gray-700 bg-slate-50 dark:bg-gray-900/50">
-                <div className="flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-indigo-600" />
-                  <h3 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white">
-                    Doctor's Appointment Note
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsNotePopupOpen(false)}
-                  className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Body */}
-              <div className="p-5 space-y-3.5">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    Note Title
-                  </label>
-                  <input
-                    type="text"
-                    value={noteForm.title}
-                    onChange={(e) => setNoteForm(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder="E.g., Appointment Note, Tooth Evaluation..."
-                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                      Priority
-                    </label>
-                    <select
-                      value={noteForm.priority}
-                      onChange={(e) => setNoteForm(prev => ({ ...prev, priority: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900 text-gray-900 dark:text-white font-medium"
-                    >
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                      <option value="urgent">Urgent</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                      Category
-                    </label>
-                    <select
-                      value={noteForm.noteType}
-                      onChange={(e) => setNoteForm(prev => ({ ...prev, noteType: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900 text-gray-900 dark:text-white font-medium"
-                    >
-                      <option value="appointment">Appointment</option>
-                      <option value="general">General</option>
-                      <option value="diagnosis">Diagnosis</option>
-                      <option value="treatment">Treatment</option>
-                      <option value="follow_up">Follow-up</option>
-                      <option value="observation">Observation</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                    Doctor's Note <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    rows="4"
-                    value={noteForm.note}
-                    onChange={(e) => setNoteForm(prev => ({ ...prev, note: e.target.value }))}
-                    placeholder="Type doctor's notes, observations, advice, or next steps here..."
-                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 resize-none"
-                  />
-                </div>
-              </div>
-
-              {/* Footer */}
-              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-gray-100 dark:border-gray-700 bg-slate-50 dark:bg-gray-900/50">
-                <button
-                  type="button"
-                  onClick={() => setIsNotePopupOpen(false)}
-                  className="px-3.5 py-1.5 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSavingNote}
-                  onClick={handleSaveNotePopup}
-                  className="inline-flex items-center px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs transition-all shadow-sm shadow-indigo-600/20 disabled:opacity-50 gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{isSavingNote ? 'Saving...' : 'Save Note'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Unified Simple Appointment Note Modal */}
+        <QuickNoteModal
+          isOpen={isNotePopupOpen}
+          onClose={() => setIsNotePopupOpen(false)}
+          noteScope="patient"
+          patient={{
+            _id: selectedExistingId || formData.patientId || undefined,
+            fullName: formData.fullName,
+            mobile: formData.phone,
+            email: formData.email,
+          }}
+          initialValues={{
+            title: formData.noteTitle || 'Appointment Note',
+            note: formData.notes || '',
+            contentHtml: formData.noteHtml || '',
+            status: formData.noteStatus || 'draft',
+            noteDateTime: formData.noteDateTime || undefined,
+            editorRole: formData.noteEditorRole || 'Editor',
+            medicalCodes: formData.noteMedicalCodes || [],
+            attachments: formData.noteAttachments || [],
+            signatureSnapshot: formData.noteSignatureSnapshot || null,
+            tags: formData.noteTags || [],
+            priority: formData.notePriority || 'medium',
+            noteType: formData.noteType || 'appointment',
+          }}
+          onSaveDraft={handleSaveNotePopup}
+        />
 
         {/* WhatsApp & Register button row */}
         <div className="flex flex-col sm:flex-row justify-between items-center gap-4 pt-4 border-t border-gray-100 dark:border-gray-700">

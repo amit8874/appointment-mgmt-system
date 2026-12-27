@@ -38,6 +38,56 @@ export const getSocketUrl = () => {
   return url;
 };
 
+export const getServerUrl = () => {
+  const socketUrl = getSocketUrl();
+  if (socketUrl) return socketUrl;
+  if (import.meta.env.DEV && typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    return 'http://localhost:5000';
+  }
+  return typeof window !== 'undefined' ? window.location.origin : '';
+};
+
+export const resolveAssetUrl = (path) => {
+  if (!path) return null;
+  const pathStr = typeof path === 'string' ? path : (path?.url || path?.src || String(path || ''));
+  if (!pathStr || pathStr === '[object Object]') return null;
+  if (
+    pathStr.startsWith('data:') ||
+    pathStr.startsWith('http://') ||
+    pathStr.startsWith('https://') ||
+    pathStr.startsWith('blob:')
+  ) {
+    return pathStr;
+  }
+  const serverUrl = getServerUrl();
+  const cleanPath = pathStr.startsWith('/') ? pathStr : '/' + pathStr;
+  return serverUrl ? serverUrl + cleanPath : cleanPath;
+};
+
+let checkSessionInFlight = null;
+let lastCheckSessionAt = 0;
+let lastCheckSessionRes = null;
+
+export const checkSessionDedup = async () => {
+  const now = Date.now();
+  if (lastCheckSessionRes && (now - lastCheckSessionAt) < 2000) {
+    return lastCheckSessionRes;
+  }
+  if (checkSessionInFlight) {
+    return checkSessionInFlight;
+  }
+  checkSessionInFlight = api.get('/users/check-session')
+    .then((res) => {
+      lastCheckSessionRes = res;
+      lastCheckSessionAt = Date.now();
+      return res;
+    })
+    .finally(() => {
+      checkSessionInFlight = null;
+    });
+  return checkSessionInFlight;
+};
+
 // Detect tenant from subdomain or localStorage
 const getTenantSlug = () => {
   const hostname = window.location.hostname;
@@ -69,6 +119,39 @@ const getTenantSlug = () => {
   // Fallback to localStorage for anything else
   const storedSlug = localStorage.getItem('tenantSlug');
   return (storedSlug && storedSlug !== 'null' && storedSlug !== 'undefined') ? storedSlug : null;
+};
+
+const getGuestPrescriptionToken = (orderId) => {
+  if (typeof window === 'undefined' || !orderId) return '';
+  try {
+    const rawMap = sessionStorage.getItem('guestOrderTokens');
+    if (rawMap) {
+      const parsed = JSON.parse(rawMap);
+      if (parsed && typeof parsed[orderId] === 'string' && parsed[orderId]) {
+        return parsed[orderId];
+      }
+    }
+    const currentId = sessionStorage.getItem('guestOrderId');
+    if (currentId && String(currentId) === String(orderId)) {
+      return sessionStorage.getItem('guestOrderToken') || '';
+    }
+  } catch {
+    // Ignore storage parse failures
+  }
+  return '';
+};
+
+const saveGuestPrescriptionToken = (orderId, token) => {
+  if (typeof window === 'undefined' || !orderId || !token) return;
+  try {
+    sessionStorage.setItem('guestOrderToken', token);
+    const rawMap = sessionStorage.getItem('guestOrderTokens');
+    const parsed = rawMap ? JSON.parse(rawMap) : {};
+    const nextMap = parsed && typeof parsed === 'object' ? { ...parsed, [orderId]: token } : { [orderId]: token };
+    sessionStorage.setItem('guestOrderTokens', JSON.stringify(nextMap));
+  } catch {
+    // Ignore storage failures
+  }
 };
 
 
@@ -125,11 +208,10 @@ api.interceptors.request.use(
       '/auth/superadmin-login',
       '/auth/send-otp',
       '/auth/verify-otp',
+      '/auth/forgot-password',
       '/organizations',
       '/pharmacy/medicines/search',
-      '/upload',
-      '/pharmacy/prescriptions/broadcast',
-      '/pharmacy/prescriptions/'
+      '/pharmacy/prescriptions/upload'
     ];
 
 
@@ -157,17 +239,28 @@ api.interceptors.request.use(
       }
     }
 
-    // Add tenant header if available, valid, and NOT a public endpoint (except for /upload)
+    // Add tenant header if available, valid, and NOT a public endpoint
     const tenantSlug = getTenantSlug();
     if (tenantSlug && tenantSlug !== 'null' && tenantSlug !== 'undefined') {
-      const isPublicWithoutTenant = isPublicEndpoint && 
-                                    normalizedUrl !== '/upload' && 
-                                    normalizedUrl !== '/pharmacy/prescriptions/broadcast';
+      const isPublicWithoutTenant = isPublicEndpoint;
       if (!isPublicWithoutTenant) {
         if (config.headers.set) {
           config.headers.set('X-Tenant-ID', tenantSlug);
         } else if (!config.headers['X-Tenant-ID']) {
           config.headers['X-Tenant-ID'] = tenantSlug;
+        }
+      }
+    }
+
+    // Attach guest prescription tracking token automatically on order status/quotes/cancel/select calls
+    const rxOrderMatch = normalizedUrl.match(/^\/pharmacy\/prescriptions\/([^/?]+)\/(status|quotes|cancel|select-quote)(?:[/?]|$)/);
+    if (rxOrderMatch) {
+      const rxToken = getGuestPrescriptionToken(rxOrderMatch[1]);
+      if (rxToken) {
+        if (config.headers.set) {
+          config.headers.set('x-prescription-token', rxToken);
+        } else {
+          config.headers['x-prescription-token'] = rxToken;
         }
       }
     }
@@ -198,16 +291,21 @@ api.interceptors.response.use(
           // Clear all authentication data
           localStorage.removeItem('token');
           sessionStorage.removeItem('token');
+          localStorage.removeItem('role');
+          sessionStorage.removeItem('role');
           localStorage.removeItem('userData');
           sessionStorage.removeItem('userData');
           localStorage.removeItem('patientUser');
           sessionStorage.removeItem('patientUser');
-          
+          localStorage.removeItem('userName');
+          sessionStorage.removeItem('userName');
+          localStorage.removeItem('tenantSlug');
+
           // Redirect to login page if we're not already there and we're not on a public page
           const publicPaths = ['/register-organization', '/register-pharmacy', '/choose-plan', '/find-doctors'];
           const isPublicPath = publicPaths.some(p => window.location.pathname.includes(p)) || window.location.pathname === '/';
 
-          if (!window.location.pathname.includes('/login') && !isPublicPath) {
+          if (!window.location.pathname.includes('/login') && !window.location.pathname.startsWith('/superadmin') && !isPublicPath) {
             window.location.href = '/login';
           }
         }
@@ -523,6 +621,11 @@ export const userApi = {
   delete: async (id) => {
     await api.delete(`/users/${id}`);
   },
+
+  updateNewYearCelebration: async (payload) => {
+    const { data } = await api.post('/auth/new-year-celebration', payload);
+    return data;
+  },
 };
 
 export const appointmentApi = {
@@ -668,6 +771,50 @@ export const organizationApi = {
   },
   getById: async (id) => {
     const { data } = await api.get(`/organizations/${id}`);
+    return data;
+  },
+  getCalendarStatuses: async () => {
+    const { data } = await api.get('/organizations/calendar-statuses');
+    return data;
+  },
+  updateCalendarStatuses: async (calendarStatuses) => {
+    const { data } = await api.put('/organizations/calendar-statuses', { calendarStatuses });
+    return data;
+  },
+  getOnboardingStatus: async () => {
+    const { data } = await api.get('/organizations/onboarding');
+    return data;
+  },
+  addOnboardingLocation: async (payload) => {
+    const { data } = await api.post('/organizations/onboarding/locations', payload);
+    return data;
+  },
+  updateOnboardingLocation: async (locationId, payload) => {
+    const { data } = await api.put(`/organizations/onboarding/locations/${locationId}`, payload);
+    return data;
+  },
+  deleteOnboardingLocation: async (locationId) => {
+    const { data } = await api.delete(`/organizations/onboarding/locations/${locationId}`);
+    return data;
+  },
+  updateOnboardingStep: async (step, status) => {
+    const { data } = await api.patch('/organizations/onboarding/step', { step, status });
+    return data;
+  },
+  updateTeamSettings: async (payload) => {
+    const { data } = await api.put('/organizations/onboarding/team-settings', payload);
+    return data;
+  },
+  sendTeamInvites: async (payload) => {
+    const { data } = await api.post('/organizations/onboarding/team-invite', payload);
+    return data;
+  },
+  updateTeamMemberProfile: async (memberType, memberId, payload) => {
+    const { data } = await api.put(`/organizations/onboarding/team-members/${memberType}/${memberId}`, payload);
+    return data;
+  },
+  deleteTeamMemberProfile: async (memberType, memberId) => {
+    const { data } = await api.delete(`/organizations/onboarding/team-members/${memberType}/${memberId}`);
     return data;
   },
   updateBranding: async (orgId, brandingData) => {
@@ -994,7 +1141,7 @@ export const communityApi = {
     return data;
   },
   reportQuestion: async (questionId) => {
-    const { data } = await api.post(`/community/questions/${questionId}/report`);
+    const { data } = await api.post(`/community/questions/${questionId}/report`, {}, { headers: getCommunityAuthHeaders() });
     return data;
   }
 };
@@ -1011,18 +1158,57 @@ export const contactApi = {
     const { data } = await api.post('/contact', messageData);
     return data;
   },
-  getAll: async () => {
-    const { data } = await api.get('/contact');
+  getAll: async (params = {}) => {
+    const { data } = await api.get('/contact', { params });
     return data;
   },
-  updateStatus: async (id, status) => {
-    const { data } = await api.patch(`/contact/${id}/status`, { status });
+  getSummary: async () => {
+    const { data } = await api.get('/contact/summary');
+    return data;
+  },
+  getMyRequests: async () => {
+    const { data } = await api.get('/contact/my-requests');
+    return data;
+  },
+  updateStatus: async (id, payloadOrStatus) => {
+    const body =
+      typeof payloadOrStatus === 'string'
+        ? { status: payloadOrStatus }
+        : payloadOrStatus;
+    const { data } = await api.patch(`/contact/${id}/status`, body);
     return data;
   },
   delete: async (id) => {
     const { data } = await api.delete(`/contact/${id}`);
     return data;
   }
+};
+
+export const blogApi = {
+  getPublic: async (params = {}) => {
+    const { data } = await api.get('/blogs', { params });
+    return data;
+  },
+  getStoryBySlug: async (slug) => {
+    const { data } = await api.get(`/blogs/story/${encodeURIComponent(slug)}`);
+    return data;
+  },
+  getAllAdmin: async () => {
+    const { data } = await api.get('/blogs/admin/all');
+    return data;
+  },
+  create: async (payload) => {
+    const { data } = await api.post('/blogs/admin', payload);
+    return data;
+  },
+  update: async (id, payload) => {
+    const { data } = await api.put(`/blogs/admin/${id}`, payload);
+    return data;
+  },
+  delete: async (id) => {
+    const { data } = await api.delete(`/blogs/admin/${id}`);
+    return data;
+  },
 };
 
 export const pharmacyApi = {
@@ -1080,12 +1266,19 @@ export const pharmacyApi = {
     const { data } = await api.post('/pharmacy/auto-assign', orderData);
     return data;
   },
-  guestMobileLogin: async (mobile) => {
-    const { data } = await api.post('/pharmacy/guest-login', { mobile });
+  uploadPrescription: async (formData) => {
+    const { data } = await api.post('/pharmacy/prescriptions/upload', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    });
     return data;
   },
   broadcastPrescription: async (broadcastData) => {
     const { data } = await api.post('/pharmacy/prescriptions/broadcast', broadcastData);
+    if (data?.trackingToken && data?.order?._id) {
+      saveGuestPrescriptionToken(data.order._id, data.trackingToken);
+    }
     return data;
   },
   getBroadcastedOrders: async () => {
@@ -1175,7 +1368,7 @@ export const authApi = {
     return data;
   },
   checkSession: async () => {
-    const { data } = await api.get('/users/check-session');
+    const { data } = await checkSessionDedup();
     return data;
   },
   registerPharmacy: async (pharmacyData) => {
@@ -1343,7 +1536,17 @@ export const whatsappCreditsApi = {
   verifyRecharge: async (verificationData) => {
     const { data } = await api.post('/whatsapp-credits/recharge/verify', verificationData);
     return data;
-  }
+  },
+  updateMorningReminderSetting: async (enabled) => {
+    const { data } = await api.patch('/whatsapp-credits/morning-reminder-setting', {
+      enabled: Boolean(enabled),
+    });
+    return data;
+  },
+  getMessages: async (params = {}) => {
+    const { data } = await api.get('/whatsapp-credits/messages', { params });
+    return data;
+  },
 };
 
 export const emailApi = {
@@ -1542,43 +1745,84 @@ export const translationApi = {
   }
 };
 
-export const clinicalNoteApi = {
+const createScopedNoteApi = (basePrefix, patientSubPath) => ({
   getAllNotes: async (params = {}) => {
-    const { data } = await api.get('/clinical-notes/all-notes', { params });
+    const { data } = await api.get(`${basePrefix}/all-notes`, { params });
     return data;
   },
   createStandalone: async (noteData) => {
-    const { data } = await api.post('/clinical-notes/create', noteData);
+    const { data } = await api.post(`${basePrefix}/create`, noteData);
     return data;
   },
   updateGeneralNote: async (noteId, noteData) => {
-    const { data } = await api.put(`/clinical-notes/notes/${noteId}`, noteData);
+    const { data } = await api.put(`${basePrefix}/notes/${noteId}`, noteData);
     return data;
   },
   deleteGeneralNote: async (noteId) => {
-    const { data } = await api.delete(`/clinical-notes/notes/${noteId}`);
+    const { data } = await api.delete(`${basePrefix}/notes/${noteId}`);
     return data;
   },
   create: async (patientId, noteData) => {
-    const { data } = await api.post(`/patients/${patientId}/clinical-notes`, noteData);
+    const { data } = await api.post(`/patients/${patientId}/${patientSubPath}`, noteData);
     return data;
   },
   list: async (patientId, params = {}) => {
-    const { data } = await api.get(`/patients/${patientId}/clinical-notes`, { params });
+    const { data } = await api.get(`/patients/${patientId}/${patientSubPath}`, { params });
     return data;
   },
   get: async (patientId, noteId) => {
-    const { data } = await api.get(`/patients/${patientId}/clinical-notes/${noteId}`);
+    const { data } = await api.get(`/patients/${patientId}/${patientSubPath}/${noteId}`);
     return data;
   },
   update: async (patientId, noteId, noteData) => {
-    const { data } = await api.put(`/patients/${patientId}/clinical-notes/${noteId}`, noteData);
+    const { data } = await api.put(`/patients/${patientId}/${patientSubPath}/${noteId}`, noteData);
     return data;
   },
   delete: async (patientId, noteId) => {
-    const { data } = await api.delete(`/patients/${patientId}/clinical-notes/${noteId}`);
+    const { data } = await api.delete(`/patients/${patientId}/${patientSubPath}/${noteId}`);
     return data;
-  }
+  },
+  duplicate: async (noteId) => {
+    const { data } = await api.post(`${basePrefix}/notes/${noteId}/duplicate`);
+    return data;
+  },
+});
+
+const sharedNoteToolsApi = {
+  shareEmail: async (payload) => {
+    const { data } = await api.post('/clinical-notes/share-email', payload);
+    return data;
+  },
+  shareWhatsApp: async (payload) => {
+    const { data } = await api.post('/whatsapp/send-broadcast', payload);
+    return data;
+  },
+  aiAsk: async (payload) => {
+    const { data } = await api.post('/clinical-notes/ai-ask', payload);
+    return data;
+  },
+  getSignature: async () => {
+    const { data } = await api.get('/clinical-notes/signature');
+    return data;
+  },
+  saveSignature: async (payload) => {
+    const { data } = await api.put('/clinical-notes/signature', payload);
+    return data;
+  },
+  clearSignature: async () => {
+    const { data } = await api.delete('/clinical-notes/signature');
+    return data;
+  },
+};
+
+export const clinicalNoteApi = {
+  ...createScopedNoteApi('/clinical-notes', 'clinical-notes'),
+  ...sharedNoteToolsApi,
+};
+
+export const patientNoteApi = {
+  ...createScopedNoteApi('/patient-notes', 'patient-notes'),
+  ...sharedNoteToolsApi,
 };
 
 export const invoiceTemplateApi = {
@@ -1687,6 +1931,18 @@ export const dentistApi = {
   },
   createCustomProcedure: async (procedureData) => {
     const { data } = await api.post('/dentist/procedures', procedureData);
+    return data;
+  },
+  updateCustomProcedure: async (id, procedureData) => {
+    const { data } = await api.put(`/dentist/procedures/${id}`, procedureData);
+    return data;
+  },
+  deleteCustomProcedure: async (id, name = '') => {
+    const { data } = await api.delete(`/dentist/procedures/${id}`, { params: { name } });
+    return data;
+  },
+  syncCustomProceduresBulk: async (procedures = []) => {
+    const { data } = await api.post('/dentist/procedures/bulk', { procedures });
     return data;
   },
   // Dental Quotations / Treatment Estimates
@@ -1950,6 +2206,87 @@ export const consultationVisitApi = {
   },
   deleteVisit: async (id) => {
     const { data } = await api.delete(`/consultation-visits/${id}`);
+    return data;
+  },
+};
+
+export const googleCalendarApi = {
+  getStatus: async () => {
+    const { data } = await api.get('/google-calendar/status');
+    return data;
+  },
+  getEvents: async (params = {}) => {
+    const { data } = await api.get('/google-calendar/events', { params });
+    return data;
+  },
+  getAuthUrl: async (returnTab = 'Calendar View') => {
+    const { data } = await api.get('/google-calendar/auth-url', {
+      params: { frontendOrigin: window.location.origin, returnTab },
+    });
+    return data;
+  },
+  toggleSync: async (syncEnabled) => {
+    const { data } = await api.patch('/google-calendar/toggle', { syncEnabled });
+    return data;
+  },
+  syncUpcoming: async () => {
+    const { data } = await api.post('/google-calendar/sync-upcoming');
+    return data;
+  },
+  disconnect: async () => {
+    const { data } = await api.post('/google-calendar/disconnect');
+    return data;
+  },
+};
+
+export const calendarTaskApi = {
+  getTeamMembers: async () => {
+    const { data } = await api.get('/calendar-tasks/team-members');
+    return data;
+  },
+  getAll: async (params = {}) => {
+    const { data } = await api.get('/calendar-tasks', { params });
+    return data;
+  },
+  create: async (taskData) => {
+    const { data } = await api.post('/calendar-tasks', taskData);
+    return data;
+  },
+  update: async (id, taskData) => {
+    const { data } = await api.put(`/calendar-tasks/${id}`, taskData);
+    return data;
+  },
+  remove: async (id) => {
+    const { data } = await api.delete(`/calendar-tasks/${id}`);
+    return data;
+  },
+};
+
+export const trashApi = {
+  getAll: async (params = {}) => {
+    const { data } = await api.get('/trash', { params });
+    return data;
+  },
+  restore: async (id) => {
+    const { data } = await api.post(`/trash/${id}/restore`);
+    return data;
+  },
+  bulkRestore: async (ids) => {
+    const { data } = await api.post('/trash/bulk-restore', { ids });
+    return data;
+  },
+  permanentDelete: async (id) => {
+    const { data } = await api.delete(`/trash/${id}`);
+    return data;
+  },
+  bulkDelete: async (ids) => {
+    const { data } = await api.post('/trash/bulk-delete', { ids });
+    return data;
+  },
+  emptyTrash: async (category) => {
+    const { data } = await api.delete('/trash/empty', {
+      params: category && category !== 'All' ? { category } : {},
+    });
     return data;
   },
 };

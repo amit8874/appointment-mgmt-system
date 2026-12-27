@@ -103,7 +103,7 @@ const billingSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['Paid', 'Pending', 'Due', 'Partial', 'Cancelled', 'Dead'],
+    enum: ['Paid', 'Pending', 'Due', 'Partial', 'Refunded', 'Cancelled', 'Dead'],
     default: 'Pending'
   },
   paymentMethod: {
@@ -201,7 +201,7 @@ const billingSchema = new mongoose.Schema({
 
 // Auto recalculate paidAmount, dueAmount, and status on save when installments are present
 billingSchema.pre('save', function (next) {
-  if (this.status === 'Cancelled' || this.status === 'Dead') {
+  if (this.status === 'Cancelled' || this.status === 'Dead' || this.status === 'Refunded') {
     return next();
   }
   if (this.installments && this.installments.length > 0) {

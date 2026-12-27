@@ -12,7 +12,9 @@ import {
   downloadExpensePdfResponse
 } from '../../../utils/expenseExport';
 import RecordVault from './RecordVault';
+import DateInput from '../../../components/common/DateInput';
 import ExpenseMonthGroupView from './ExpenseMonthGroupView';
+import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalEquipment = () => {
   // Lists and loading states
@@ -42,7 +44,7 @@ const DentalEquipment = () => {
     brand: '',
     modelNumber: '',
     vendor: '',
-    purchaseDate: new Date().toISOString().split('T')[0],
+    purchaseDate: getLocalTodayYMD(),
     invoiceNumber: '',
     warrantyExpiryDate: '',
     quantity: 1,
@@ -167,7 +169,7 @@ const DentalEquipment = () => {
         brand: '',
         modelNumber: '',
         vendor: '',
-        purchaseDate: new Date().toISOString().split('T')[0],
+        purchaseDate: getLocalTodayYMD(),
         invoiceNumber: '',
         warrantyExpiryDate: '',
         quantity: 1,
@@ -186,9 +188,9 @@ const DentalEquipment = () => {
         brand: expense.brand || '',
         modelNumber: expense.modelNumber || '',
         vendor: expense.vendor || '',
-        purchaseDate: expense.purchaseDate ? new Date(expense.purchaseDate).toISOString().split('T')[0] : '',
+        purchaseDate: expense.purchaseDate ? formatDateToYMD(expense.purchaseDate) : '',
         invoiceNumber: expense.invoiceNumber || '',
-        warrantyExpiryDate: expense.warrantyExpiryDate ? new Date(expense.warrantyExpiryDate).toISOString().split('T')[0] : '',
+        warrantyExpiryDate: expense.warrantyExpiryDate ? formatDateToYMD(expense.warrantyExpiryDate) : '',
         quantity: expense.quantity || 1,
         unitPrice: expense.unitPrice || 0,
         gstAmount: expense.gstAmount || 0,
@@ -429,15 +431,13 @@ const DentalEquipment = () => {
 
           {filterType === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customStartDate}
                 onChange={(e) => setCustomStartDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
               />
               <span className="text-xs text-slate-400">to</span>
-              <input
-                type="date"
+              <DateInput
                 value={customEndDate}
                 onChange={(e) => setCustomEndDate(e.target.value)}
                 className="px-2 py-1 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-normal outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
@@ -701,8 +701,7 @@ const DentalEquipment = () => {
                   {/* Purchase Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Purchase Date *</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="purchaseDate"
                       value={formData.purchaseDate}
                       onChange={handleInputChange}
@@ -715,8 +714,7 @@ const DentalEquipment = () => {
                   {/* Warranty Expiry Date */}
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Warranty Expiry Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       name="warrantyExpiryDate"
                       value={formData.warrantyExpiryDate}
                       onChange={handleInputChange}

@@ -89,10 +89,10 @@ export const useReceptionists = () => {
         setShowReceptionistForm(false);
         setEditingReceptionist(null);
       } else {
-        alert(`Error ${editingReceptionist ? 'updating' : 'adding'} receptionist: ${response.data.message}`);
+        throw new Error(response.data?.message || `Error ${editingReceptionist ? 'updating' : 'adding'} receptionist`);
       }
     } catch (error) {
-      alert(error.response?.data?.message || 'Error connecting to server. Please try again.');
+      throw error;
     }
   }, [editingReceptionist, fetchReceptionists, fetchReceptionistCount]);
 

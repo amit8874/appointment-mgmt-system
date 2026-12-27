@@ -1,13 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { format } from 'date-fns';
-import { centralDoctorApi, patientApi } from '../../services/api';
+import { centralDoctorApi, patientApi, getServerUrl } from '../../services/api';
 import { formatDateDMY } from '../../utils/billingCalculations';
 
 const getImageUrl = (path) => {
     if (!path) return null;
     if (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://')) return path;
-    const baseUrl = import.meta.env.VITE_API_URL || '';
-    const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+    const serverUrl = getServerUrl();
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
     return `${serverUrl}${cleanPath}`;
 };

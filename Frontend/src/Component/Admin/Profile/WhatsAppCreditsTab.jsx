@@ -6,6 +6,8 @@ import {
 import { useAuth } from '../../../context/AuthContext';
 import { whatsappCreditsApi } from '../../../services/api';
 import { toast } from 'react-toastify';
+import MorningReminderSettingCard from '../../../components/common/MorningReminderSettingCard';
+import WhatsAppMessagesSection from '../../../components/common/WhatsAppMessagesSection';
 
 const WhatsAppCreditsTab = () => {
   const { user } = useAuth();
@@ -157,13 +159,37 @@ const WhatsAppCreditsTab = () => {
             Manage your messaging quota for appointment updates, invoices, and patient engagement.
           </p>
         </div>
-        {balance && (
-          <div className="flex items-center gap-2 px-3 py-1 bg-slate-50 border border-slate-200 rounded-lg">
-            <ShieldCheck size={14} className="text-slate-400" />
-            <span className="text-xs font-semibold text-slate-600 tracking-wide uppercase">Plan: {balance.planName}</span>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() =>
+                document.getElementById('whatsapp-messages-section')?.scrollIntoView({ behavior: 'smooth' })
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+            >
+              <MessageSquare size={14} />
+              <span>WhatsApp Messages</span>
+            </button>
+          )}
+          {balance && (
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg">
+              <ShieldCheck size={14} className="text-slate-400" />
+              <span className="text-xs font-semibold text-slate-600 tracking-wide uppercase">Plan: {balance.planName}</span>
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Automatic 8:30 AM Patient Reminder Control (Disabled by Default) */}
+      <MorningReminderSettingCard
+        enabled={balance?.morningAppointmentReminderEnabled === true}
+        onChange={(nextEnabled) =>
+          setBalance((prev) =>
+            prev ? { ...prev, morningAppointmentReminderEnabled: nextEnabled } : prev
+          )
+        }
+      />
 
       {/* Low/Zero Balance Alerts */}
       {balance && balance.totalAvailable < 50 && (
@@ -239,6 +265,9 @@ const WhatsAppCreditsTab = () => {
         </div>
       </div>
 
+      {/* Admin-only Patient WhatsApp Template Messages History (Last 30 Days) */}
+      {isAdmin && <WhatsAppMessagesSection />}
+
       {/* History */}
       <div className="pt-4">
         <div className="flex items-center justify-between mb-6">
@@ -270,7 +299,7 @@ const WhatsAppCreditsTab = () => {
                   <tr key={tx._id} className="hover:bg-slate-50/50 transition-colors">
                     <td className="px-6 py-4">
                       <div className="font-bold text-slate-700">
-                        {new Date(tx.createdAt).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        {new Date(tx.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
                       </div>
                       <div className="text-[10px] text-slate-400 font-bold uppercase tracking-tight">
                         {new Date(tx.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}

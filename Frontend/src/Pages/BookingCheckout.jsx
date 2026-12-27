@@ -68,7 +68,7 @@ const BookingCheckout = () => {
   const formatDate = (dateStr) => {
     if (!dateStr) return '';
     const d = new Date(dateStr);
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return d.toLocaleDateString('en-GB');
   };
 
   const handleMobileSubmit = async () => {
@@ -180,7 +180,9 @@ const BookingCheckout = () => {
     
     setSubmitting(true);
     try {
-      await api.post(`/appointments/public/cancel/${confirmedAppointment.shortId}`);
+      await api.post(`/appointments/public/cancel/${confirmedAppointment.shortId}`, {
+        patientPhone: mobileNumber,
+      });
       setCurrentStep(STEPS.CANCEL_SUCCESS);
     } catch (err) {
       console.error("Cancellation error:", err);

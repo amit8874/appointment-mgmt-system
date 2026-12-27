@@ -45,18 +45,18 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
     : (subscription?.endDate || subscription?.nextBillingDate || subscription?.trialEndDate);
 
   const formattedExpiry = expiryDate 
-    ? new Date(expiryDate).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric'
+    ? new Date(expiryDate).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
       })
     : 'N/A';
   
   const features = {
     free: ['1 Doctor', '100 Appointments/mo', '500 Patients', '1 GB Cloud Storage'],
-    basic: ['1 Doctor', '500 Appointments/mo', '1,000 Patients', '5 GB Cloud Storage'],
-    pro: ['Up to 3 Doctors', '2,000 Appointments/mo', 'Direct Messaging & QR', 'Analytics Dashboard'],
-    enterprise: ['Unlimited Doctors', 'Unlimited Appointments', 'Dental/Lab/Expenses/Pharmacy', 'Priority Support']
+    basic: ['1 Doctor', '500 Appointments/mo', '1,000 Patients', 'Unlimited Cloud Storage'],
+    pro: ['Up to 3 Doctors', '2,000 Appointments/mo', 'Direct Messaging & QR', 'Unlimited Cloud Storage'],
+    enterprise: ['Unlimited Doctors', 'Unlimited Appointments', 'Unlimited Cloud Storage', 'Priority Support']
   };
 
   const curFeatures = features[plan] || features.free;
@@ -69,10 +69,10 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
   );
   const aiDisplayName = hasActiveAi ? aiStatus.planName : null;
   const aiExpiryFormatted = aiStatus?.expiresAt
-    ? new Date(aiStatus.expiresAt).toLocaleDateString('en-US', {
+    ? new Date(aiStatus.expiresAt).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: '2-digit',
         year: 'numeric',
-        month: 'short',
-        day: 'numeric',
       })
     : null;
 
@@ -258,7 +258,7 @@ const BillingSubscriptionTab = ({ subscription, onUpgrade }) => {
                   {(subscription?.paymentHistory || []).length > 0 ? (
                     subscription.paymentHistory.map((payment, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                        <td className="px-8 py-4 text-sm font-bold text-slate-700">{new Date(payment.date).toLocaleDateString()}</td>
+                        <td className="px-8 py-4 text-sm font-bold text-slate-700">{new Date(payment.date).toLocaleDateString('en-GB')}</td>
                         <td className="px-8 py-4 text-sm font-black text-slate-900">₹{payment.amount}</td>
                         <td className="px-8 py-4">
                           <span className="px-2 py-1 bg-emerald-50 text-emerald-600 text-[8px] font-black uppercase rounded-lg border border-emerald-100">

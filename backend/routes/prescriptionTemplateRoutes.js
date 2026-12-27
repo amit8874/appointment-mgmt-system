@@ -1,27 +1,24 @@
 import express from 'express';
 import { saveTemplate, listTemplates, getDefaultTemplate, generatePdf, deleteTemplate } from '../controllers/prescriptionTemplateController.js';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrDoctor, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
+import { requireTenant } from '../middleware/tenant.js';
 import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const router = express.Router();
 
 // Configure Multer for memory storage (S3 upload handled in controller)
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const storage = multer.memoryStorage();
 
 const upload = multer({
   storage: storage,
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    const mime = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (ALLOWED_IMAGE_MIMES.has(mime)) {
       cb(null, true);
     } else {
-      cb(new Error('Not an image! Please upload an image.'), false);
+      cb(new Error('Not a supported image! Only JPEG, PNG, or WebP images are allowed.'), false);
     }
   }
 });
@@ -32,10 +29,13 @@ const uploadFields = upload.fields([
   { name: 'footerImage', maxCount: 1 }
 ]);
 
-router.post('/save', authenticateToken, uploadFields, saveTemplate);
-router.get('/list/:organizationId', authenticateToken, listTemplates);
-router.get('/default/:organizationId', authenticateToken, getDefaultTemplate);
-router.post('/generate-pdf', authenticateToken, generatePdf);
-router.delete('/:id', authenticateToken, deleteTemplate);
+router.use(authenticateToken);
+router.use(requireTenant);
+
+router.post('/save', requireAdminOrDoctor, uploadFields, saveTemplate);
+router.get('/list/:organizationId', requireAdminOrReceptionistOrDoctor, listTemplates);
+router.get('/default/:organizationId', requireAdminOrReceptionistOrDoctor, getDefaultTemplate);
+router.post('/generate-pdf', requireAdminOrReceptionistOrDoctor, generatePdf);
+router.delete('/:id', requireAdminOrDoctor, deleteTemplate);
 
 export default router;

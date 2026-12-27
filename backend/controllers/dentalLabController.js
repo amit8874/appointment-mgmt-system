@@ -1,5 +1,7 @@
 import DentalLaboratory from '../models/DentalLaboratory.js';
 import DentalLabCase from '../models/DentalLabCase.js';
+import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
+import { escapeRegex } from '../utils/securityHelpers.js';
 
 // ==========================================
 // DENTAL LABORATORIES CRUD
@@ -76,6 +78,18 @@ export const deleteLaboratory = async (req, res) => {
     if (!laboratory) {
       return res.status(404).json({ success: false, message: 'Laboratory not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: laboratory.organizationId || organizationId,
+      category: 'Dental & Lab',
+      itemType: 'Dental Laboratory',
+      title: laboratory.name || 'Laboratory',
+      subtitle: [laboratory.contactPerson, laboratory.phone].filter(Boolean).join(' • '),
+      location: 'Dental Lab',
+      modelName: 'DentalLaboratory',
+      doc: laboratory,
+    });
 
     res.status(200).json({ success: true, message: 'Laboratory deleted successfully.' });
   } catch (error) {
@@ -182,7 +196,7 @@ export const getLabCases = async (req, res) => {
 
     // Text Search (patientName, caseId, laboratoryName)
     if (search) {
-      const searchRegex = new RegExp(search, 'i');
+      const searchRegex = new RegExp(escapeRegex(String(search).trim()), 'i');
       query.$or = [
         { patientName: searchRegex },
         { caseId: searchRegex },
@@ -333,6 +347,20 @@ export const deleteLabCase = async (req, res) => {
     if (!labCase) {
       return res.status(404).json({ success: false, message: 'Lab case not found.' });
     }
+
+    await moveToTrash({
+      req,
+      organizationId: labCase.organizationId || organizationId,
+      category: 'Dental & Lab',
+      itemType: 'Lab Case',
+      title: labCase.caseNumber || labCase.workType || 'Lab Case',
+      subtitle: [labCase.labName, formatShortDate(labCase.sentDate || labCase.createdAt)].filter(Boolean).join(' • '),
+      clientName: labCase.patientName || '',
+      patientId: labCase.patientId || null,
+      location: 'Dental Lab',
+      modelName: 'DentalLabCase',
+      doc: labCase,
+    });
 
     res.status(200).json({ success: true, message: 'Lab case deleted successfully.' });
   } catch (error) {

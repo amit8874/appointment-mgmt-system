@@ -14,6 +14,10 @@ import {
   getKeywordSuggestions,
   escapeRegex
 } from '../utils/doctorSearchKeywords.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { getTeamPlanAllowance } from '../utils/teamPlanHelper.js';
+import { ensureConsultationFeeServiceForOrg, syncConsultationFeeServicePrice } from '../utils/serviceCatalogHelper.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
 
 // Helper function to generate time slots with range format
 const generateTimeSlots = (workingHours, intervalMinutes = 30) => {
@@ -496,7 +500,7 @@ export const getDoctorSlots = async (req, res) => {
     }
     if (docCustomId) {
       if (docName) {
-        const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
+        const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
         doctorMatchClauses.push({
           doctorId: docCustomId,
           $or: [
@@ -511,7 +515,7 @@ export const getDoctorSlots = async (req, res) => {
       }
     }
     if (docName) {
-      const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
+      const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
       doctorMatchClauses.push({
         doctorName: { $regex: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') }
       });
@@ -667,7 +671,7 @@ export const getDoctorAvailabilitySummary = async (req, res) => {
       const date = new Date(today);
       date.setUTCDate(today.getUTCDate() + i);
       const dateStr = date.toISOString().split('T')[0];
-      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
+      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toLowerCase();
 
       const override = doctor.availabilityOverrides?.find(o => o.date === dateStr);
 
@@ -702,7 +706,7 @@ export const getDoctorAvailabilitySummary = async (req, res) => {
         }
         if (docCustomId) {
           if (docName) {
-            const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
+            const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
             doctorMatchClauses.push({
               doctorId: docCustomId,
               $or: [
@@ -717,7 +721,7 @@ export const getDoctorAvailabilitySummary = async (req, res) => {
           }
         }
         if (docName) {
-          const cleanName = docName.replace(/^Dr\.?\s*/i, '').trim();
+          const cleanName = escapeRegex(docName.replace(/^Dr\.?\s*/i, '').trim());
           doctorMatchClauses.push({
             doctorName: { $regex: new RegExp(`^(\\s*Dr\\.?\\s*)?${cleanName}\\s*$`, 'i') }
           });
@@ -761,7 +765,7 @@ export const getDoctorAvailabilitySummary = async (req, res) => {
 
       summary.push({
         date: dateStr,
-        day: i === 0 ? 'Today' : (i === 1 ? 'Tomorrow' : date.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' })),
+        day: i === 0 ? 'Today' : (i === 1 ? 'Tomorrow' : date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })),
         available: isAvailable && slotCount > 0,
         slotsAvailable: slotCount
       });
@@ -865,6 +869,12 @@ export const getAllDoctors = async (req, res) => {
       serviceLocation: doctor.serviceLocation,
       doctorStamp: await resolveS3UrlIfNeeded(doctor.doctorStamp),
       doctorSignature: await resolveS3UrlIfNeeded(doctor.doctorSignature),
+      customRole: doctor.customRole || doctor.designation || 'Doctor',
+      notes: doctor.notes || '',
+      extraDetails: doctor.extraDetails || {},
+      permissions: doctor.permissions || null,
+      serviceAccessMode: doctor.serviceAccessMode || 'inherit',
+      allowedServices: Array.isArray(doctor.allowedServices) ? doctor.allowedServices : [],
     })));
 
     res.json({
@@ -915,17 +925,18 @@ export const createDoctor = async (req, res) => {
       return res.status(400).json({ message: 'Name and specialization are required' });
     }
 
-    // Check subscription limits
-    const subscription = await Subscription.findOne({ organizationId: req.tenantId });
-    if (subscription && subscription.limits && subscription.limits.doctors !== -1) {
-      const currentDoctorCount = await Doctor.countDocuments({ organizationId: req.tenantId });
-      if (currentDoctorCount >= subscription.limits.doctors) {
-        return res.status(403).json({
-          message: 'Want more doctors to add? Upgrade your plan!',
-          limitReached: true,
-          limit: subscription.limits.doctors
-        });
-      }
+    // Check subscription plan & role-specific doctor limit (Basic/Trial: 1, Standard: 3, Premium: Unlimited)
+    const teamPlan = await getTeamPlanAllowance(req.tenantId);
+    if (!teamPlan.canAddDoctor) {
+      return res.status(403).json({
+        message: teamPlan.doctorUpgradeMessage || teamPlan.upgradeMessage,
+        limitReached: true,
+        roleLimitReached: 'doctor',
+        noPlan: !teamPlan.hasPlan,
+        limit: teamPlan.doctorLimit,
+        used: teamPlan.doctorsCount,
+        planLabel: teamPlan.planLabel,
+      });
     }
 
     // Generate doctor ID using counter if not provided, ensuring uniqueness
@@ -956,6 +967,17 @@ export const createDoctor = async (req, res) => {
     });
     const savedDoctor = await newDoctor.save();
 
+    if (req.tenantId && Number(savedDoctor.fee) > 0) {
+      const org = await Organization.findById(req.tenantId).select('consultationFee');
+      if (org && (!org.consultationFee || Number(org.consultationFee) === 0)) {
+        org.consultationFee = Number(savedDoctor.fee);
+        await org.save();
+        await syncConsultationFeeServicePrice(req.tenantId, savedDoctor.fee).catch(() => {});
+      } else {
+        await ensureConsultationFeeServiceForOrg(req.tenantId).catch(() => {});
+      }
+    }
+
     res.status(201).json(await resolveDoctorPhoto(savedDoctor));
   } catch (error) {
     console.error('Error adding doctor:', error);
@@ -968,14 +990,40 @@ export const createDoctor = async (req, res) => {
 };
 
 // Update a doctor
+const ALLOWED_DOCTOR_UPDATE_FIELDS = new Set([
+  'name', 'firstName', 'lastName', 'specialization', 'experience', 'fee', 'email',
+  'phone', 'address', 'qualification', 'workingHours', 'availability', 'dob', 'gender',
+  'department', 'licenseNumber', 'photo', 'startDate', 'lastReviewDate', 'emergencyContact',
+  'licenseExpiry', 'designation', 'slotDuration', 'bio', 'about', 'languages', 'facilities',
+  'clinicImages', 'clinicName', 'addressInfo', 'serviceLocation', 'council', 'registrationNumber',
+  'registrationYear', 'signature', 'medicalRegNo', 'degree'
+]);
+
+const sanitizeDoctorUpdatePayload = (rawBody = {}) => {
+  const safe = {};
+  for (const [key, val] of Object.entries(rawBody)) {
+    if (ALLOWED_DOCTOR_UPDATE_FIELDS.has(key) && val !== undefined) {
+      safe[key] = val;
+    }
+  }
+  if (safe.experience !== undefined) safe.experience = parseInt(safe.experience, 10) || 0;
+  if (safe.fee !== undefined) safe.fee = Math.max(0, parseFloat(safe.fee) || 0);
+  safe.updatedAt = new Date();
+  return safe;
+};
+
 export const updateDoctor = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-
-    if (updateData.experience !== undefined) updateData.experience = parseInt(updateData.experience) || 0;
-    if (updateData.fee !== undefined) updateData.fee = parseFloat(updateData.fee) || 0;
-    updateData.updatedAt = new Date();
+    const updateData = sanitizeDoctorUpdatePayload(req.body);
+    if (['admin', 'orgadmin', 'superadmin', 'receptionist'].includes(req.user?.role)) {
+      if (req.body?.status !== undefined && ['Active', 'Inactive'].includes(req.body.status)) {
+        updateData.status = req.body.status;
+      }
+      if (req.body?.permissions !== undefined) updateData.permissions = req.body.permissions;
+      if (req.body?.serviceAccessMode !== undefined) updateData.serviceAccessMode = req.body.serviceAccessMode;
+      if (req.body?.allowedServices !== undefined) updateData.allowedServices = req.body.allowedServices;
+    }
 
     if (updateData.clinicImages !== undefined) {
       if (!Array.isArray(updateData.clinicImages)) {
@@ -993,13 +1041,27 @@ export const updateDoctor = async (req, res) => {
       query.doctorId = id;
     }
 
+    const existingDoc = await Doctor.findOne(query);
+    if (!existingDoc) {
+      return res.status(404).json({ message: 'Doctor not found' });
+    }
+
+    if (req.user?.role === 'doctor') {
+      const ownsProfile =
+        (req.user.email && existingDoc.email && req.user.email.toLowerCase() === existingDoc.email.toLowerCase()) ||
+        (req.user.mobile && existingDoc.phone && existingDoc.phone.endsWith(String(req.user.mobile).slice(-10)));
+      if (!ownsProfile) {
+        return res.status(403).json({ message: 'Doctors can only update their own profile' });
+      }
+    }
+
     const doctor = await Doctor.findOneAndUpdate(
       query,
       { $set: updateData },
       { new: true }
     );
 
-  if (!doctor) {
+    if (!doctor) {
       return res.status(404).json({ message: 'Doctor not found' });
     }
 
@@ -1053,10 +1115,7 @@ export const updateDoctorProfileMe = async (req, res) => {
       return res.status(401).json({ message: 'Authentication required' });
     }
 
-    const updateData = req.body;
-    if (updateData.experience !== undefined) updateData.experience = parseInt(updateData.experience) || 0;
-    if (updateData.fee !== undefined) updateData.fee = parseFloat(updateData.fee) || 0;
-    updateData.updatedAt = new Date();
+    const updateData = sanitizeDoctorUpdatePayload(req.body);
 
     if (updateData.clinicImages !== undefined) {
       if (!Array.isArray(updateData.clinicImages)) {
@@ -1101,19 +1160,36 @@ export const deleteDoctor = async (req, res) => {
     }
 
     // Delete corresponding staff User login account if exists
+    const companions = [];
     try {
       const UserModel = mongoose.model('User');
       if (doctor.phone) {
-        await UserModel.findOneAndDelete({
+        const deletedUser = await UserModel.findOneAndDelete({
           mobile: doctor.phone,
           organizationId: doctor.organizationId,
           role: 'doctor'
         });
+        if (deletedUser) {
+          companions.push({ modelName: 'User', doc: deletedUser });
+        }
         console.log(`[DeleteDoctor] Deleted login user for mobile: ${doctor.phone}`);
       }
     } catch (userDeleteError) {
       console.error('[DeleteDoctor] Failed to delete user login record:', userDeleteError.message);
     }
+
+    await moveToTrash({
+      req,
+      organizationId: doctor.organizationId || req.tenantId,
+      category: 'Doctors & Staff',
+      itemType: 'Doctor',
+      title: doctor.name || doctor.doctorId || 'Doctor',
+      subtitle: [doctor.specialization, doctor.phone].filter(Boolean).join(' • '),
+      location: 'Manage Doctors',
+      modelName: 'Doctor',
+      doc: doctor,
+      companions,
+    });
 
     res.json({ message: 'Doctor deleted successfully' });
   } catch (error) {
@@ -1254,7 +1330,7 @@ export const updateAvailabilityOverride = async (req, res) => {
     // Clean up old overrides (optional, e.g., keep only last 3 months and future)
     const threeMonthsAgo = new Date();
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-    const threeMonthsAgoStr = threeMonthsAgo.toISOString().split('T')[0];
+    const threeMonthsAgoStr = getIstDateYMD(threeMonthsAgo);
 
     doctor.availabilityOverrides = doctor.availabilityOverrides.filter(o => o.date >= threeMonthsAgoStr);
 

@@ -11,6 +11,8 @@ const IGNORED_PATH_PREFIXES = [
   '/api/contact',
   '/api/dev',
   '/api/consultation-visits',
+  '/api/calendar-tasks',
+  '/api/trash',
 ];
 
 const formatActorLabel = (user) => {
@@ -156,7 +158,17 @@ const buildMutationSummary = (req, resData) => {
     };
   }
 
-  // 5. Clinical Notes & Progress Notes
+  // 5. Clinical Notes, Patient Notes & Progress Notes
+  if (path.startsWith('/api/patient-notes')) {
+    const titleText = dataObj.title || body.title || 'Patient Note';
+    return {
+      category: 'patient_note',
+      type: method === 'DELETE' ? 'warning' : 'info',
+      title: `Patient Note ${actionVerb.charAt(0).toUpperCase() + actionVerb.slice(1)}`,
+      message: `${titleText} ${actionVerb} by ${actor}.`,
+    };
+  }
+
   if (path.startsWith('/api/clinical-notes') || path.startsWith('/api/progress-notes')) {
     const titleText = dataObj.title || body.title || 'Clinical Note';
     return {

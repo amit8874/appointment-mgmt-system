@@ -153,6 +153,10 @@ const communityQuestionSchema = new mongoose.Schema(
     reportsCount: {
       type: Number,
       default: 0
+    },
+    reportedVoters: {
+      type: [String],
+      default: []
     }
   },
   {

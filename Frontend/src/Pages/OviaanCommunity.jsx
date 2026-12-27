@@ -782,7 +782,7 @@ const OviaanCommunity = () => {
                           <div className="flex items-center gap-3 text-xs text-slate-400 mt-0.5 flex-wrap">
                             <span className="inline-flex items-center gap-1">
                               <Clock size={11} />
-                              {new Date(q.createdAt).toLocaleDateString()}
+                              {new Date(q.createdAt).toLocaleDateString('en-GB')}
                             </span>
                             {q.city && (
                               <span className="inline-flex items-center gap-1">
@@ -1016,7 +1016,7 @@ const OviaanCommunity = () => {
                                 Helpful ({reply.helpfulCount || 0})
                               </button>
                               <span className="text-[11px] text-slate-500">
-                                Answered {new Date(reply.createdAt).toLocaleDateString()}
+                                Answered {new Date(reply.createdAt).toLocaleDateString('en-GB')}
                                 {reply.updatedAt ? ' (edited)' : ''}
                               </span>
                             </div>

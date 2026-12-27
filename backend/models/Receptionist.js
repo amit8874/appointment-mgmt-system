@@ -68,6 +68,33 @@ const receptionistSchema = new mongoose.Schema({
     default: 'Receptionist',
     trim: true,
   },
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+  notes: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  extraDetails: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {},
+  },
+  permissions: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
+  serviceAccessMode: {
+    type: String,
+    enum: ['inherit', 'all', 'specific'],
+    default: 'inherit',
+  },
+  allowedServices: {
+    type: [String],
+    default: [],
+  },
   salary: {
     type: Number,
     default: 0,

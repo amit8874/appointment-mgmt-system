@@ -8,6 +8,7 @@ import { motion } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';
 import { expenseApi } from '../../../services/api';
+import DateInput from '../../../components/common/DateInput';
 
 const MONTHS = [
   { value: 1, label: 'January' },
@@ -304,15 +305,13 @@ const ExpenseDashboard = ({ setActiveTab }) => {
             {/* Custom Date Range Pickers */}
             {filterType === 'custom' && (
               <div className="flex items-center gap-2 animate-in fade-in duration-200">
-                <input
-                  type="date"
+                <DateInput
                   value={customStartDate}
                   onChange={(e) => setCustomStartDate(e.target.value)}
                   className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
                 />
                 <span className="text-xs text-slate-400 font-bold">to</span>
-                <input
-                  type="date"
+                <DateInput
                   value={customEndDate}
                   onChange={(e) => setCustomEndDate(e.target.value)}
                   className="px-3 py-1.5 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-medium outline-none bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"

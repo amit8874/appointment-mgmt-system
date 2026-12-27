@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, requireAdminOrReceptionistOrDoctor } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenant.js';
 import {
   getConsultationVisits,
@@ -13,9 +13,10 @@ import {
 
 const router = express.Router();
 
-// Strictly authenticated & tenant-scoped, completely isolated from /api/expenses and /api/billing
+// Strictly authenticated & tenant-scoped staff endpoints, isolated from /api/expenses and /api/billing
 router.use(authenticateToken);
 router.use(requireTenant);
+router.use(requireAdminOrReceptionistOrDoctor);
 
 router.get('/dashboard', getConsultationDashboard);
 router.get('/reminders', getConsultationReminders);

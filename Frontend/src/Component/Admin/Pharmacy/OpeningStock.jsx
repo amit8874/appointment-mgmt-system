@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Package, Search, Plus, Trash2, Save, Calendar, Info, AlertTriangle } from 'lucide-react';
 import api from '../../../services/api';
+import DateInput from '../../../components/common/DateInput';
+import { formatDateToYMD } from '../../../utils/dateUtils';
 
 const OpeningStock = ({ onAddMedicine, medicine }) => {
   const [medicines, setMedicines] = useState([]);
@@ -36,7 +38,7 @@ const OpeningStock = ({ onAddMedicine, medicine }) => {
         setBatches(response.data.map(b => ({
           _id: b._id,
           batchNo: b.batchNo || '',
-          expiryDate: b.expiryDate ? new Date(b.expiryDate).toISOString().split('T')[0] : '',
+          expiryDate: b.expiryDate ? formatDateToYMD(b.expiryDate) : '',
           mrp: b.mrp !== undefined ? b.mrp : 0,
           purchasePrice: b.purchasePrice !== undefined ? b.purchasePrice : 0,
           sellingPrice: b.sellingPrice !== undefined ? b.sellingPrice : 0,
@@ -227,8 +229,7 @@ const OpeningStock = ({ onAddMedicine, medicine }) => {
                             />
                           </td>
                           <td className="px-3 py-2 min-w-[130px]">
-                            <input 
-                              type="date" 
+                            <DateInput 
                               className="w-full px-2 py-1.5 bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded text-xs outline-none"
                               value={batch.expiryDate}
                               onChange={(e) => handleBatchChange(index, 'expiryDate', e.target.value)}

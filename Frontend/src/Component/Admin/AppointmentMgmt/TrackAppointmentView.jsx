@@ -8,6 +8,9 @@ import api, { whatsappApi } from '../../../services/api';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../../context/AuthContext';
 import { toast } from 'react-toastify';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
+import OviaanSourceBadge from '../../../components/common/OviaanSourceBadge';
 
 const TrackAppointmentView = () => {
   const navigate = useNavigate();
@@ -68,7 +71,7 @@ const TrackAppointmentView = () => {
       // Pass local date to ensure we don't get yesterday's appointments based on UTC server time
       const todayDateStr = format(new Date(), 'yyyy-MM-dd');
       const { data } = await api.get(`/appointments/today?date=${todayDateStr}`);
-      setAppointments(data);
+      setAppointments(Array.isArray(data) ? data : (data?.appointments || []));
       setError(null);
     } catch (err) {
       console.error('Error fetching today\'s appointments:', err);
@@ -82,8 +85,12 @@ const TrackAppointmentView = () => {
     fetchTodayAppointments();
 
     // Initialize Socket.io
+    const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+    if (!token) return;
+
     const socketUrl = getSocketUrl();
     const socket = io(socketUrl, {
+      auth: { token },
       transports: ['websocket'],
       upgrade: false
     });
@@ -118,7 +125,7 @@ const TrackAppointmentView = () => {
         } else {
           // If it's a new appointment or migrated from another collection for today, add it
           const appDateStr = data.appointment?.appointmentDate || data.appointment?.date;
-          const todayStr = new Date().toISOString().split('T')[0];
+          const todayStr = getLocalTodayYMD();
 
           if (appDateStr === todayStr) {
             console.log('Adding new appointment for today:', idStr);
@@ -177,28 +184,34 @@ const TrackAppointmentView = () => {
       }
     } catch (err) {
       console.error('Error updating status:', err);
+      toast.error(err?.response?.data?.message || 'Failed to update appointment status');
     } finally {
       setProcessingId(null);
     }
   };
 
   const handleReschedule = async () => {
-    if (!rescheduleData.date || !rescheduleData.time) return;
+    if (!rescheduleData.date) {
+      toast.error('Please select a date');
+      return;
+    }
     try {
       setProcessingId(rescheduleData.id);
       const res = await api.patch(`/appointments/${rescheduleData.id}/reschedule`, {
         appointmentDate: rescheduleData.date,
-        appointmentTime: rescheduleData.time
+        appointmentTime: rescheduleData.time || ''
       });
       if (res.status === 200) {
         // Immediate Local Update
         setAppointments(prev => prev.map(app =>
           (app._id || app.id)?.toString() === rescheduleData.id.toString() ? res.data : app
         ));
+        toast.success('Appointment rescheduled successfully!');
       }
       setRescheduleData(null);
     } catch (err) {
       console.error('Reschedule error:', err);
+      toast.error(err?.response?.data?.message || 'Failed to reschedule appointment');
     } finally {
       setProcessingId(null);
     }
@@ -459,7 +472,7 @@ const TrackAppointmentView = () => {
     <div className="oviaan-doctor-surface min-h-screen pb-24 sm:pb-8 relative">
       <DoctorScreenHeader
         title="Appointments"
-        subtitle={`${format(new Date(), 'EEE, MMM d')} • Live ${format(currentTime, 'hh:mm a')}`}
+        subtitle={`${format(new Date(), 'EEE, d MMM')} • Live ${format(currentTime, 'hh:mm a')}`}
         onMenu={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
         rightSlot={
           <div className="flex items-center gap-1.5">
@@ -740,10 +753,11 @@ const TrackAppointmentView = () => {
                           <button
                             type="button"
                             onClick={() => handlePatientClick(app)}
-                            className={`text-sm font-bold truncate hover:text-blue-600 hover:underline cursor-pointer text-left transition-colors ${isNow ? 'text-blue-800' : 'text-gray-800'}`}
+                            className={`inline-flex items-center gap-1.5 text-sm font-bold truncate hover:text-blue-600 hover:underline cursor-pointer text-left transition-colors ${isNow ? 'text-blue-800' : 'text-gray-800'}`}
                             title="View Patient Profile"
                           >
-                            {app.patientName}
+                            <OviaanSourceBadge record={app} size="xs" />
+                            <span className="truncate">{app.patientName}</span>
                           </button>
                           <button
                             onClick={() => handleFetchAiSummary(app.patientId, app.patientName, app.symptoms || app.reason)}
@@ -953,7 +967,7 @@ const TrackAppointmentView = () => {
             </div>
             <div className="flex items-center gap-2 text-gray-500 text-xs font-bold uppercase tracking-wider md:pl-10 transition-all">
               <Calendar size={12} />
-              <span>{format(new Date(), 'EEEE, MMMM do, yyyy')}</span>
+              <span>{format(new Date(), 'EEEE, dd MMMM yyyy')}</span>
             </div>
           </div>
 
@@ -1211,10 +1225,11 @@ const TrackAppointmentView = () => {
                           <button
                             type="button"
                             onClick={() => handlePatientClick(app)}
-                            className={`text-sm font-bold truncate hover:text-blue-600 hover:underline cursor-pointer text-left transition-colors ${isNow ? 'text-blue-800' : 'text-gray-800'}`}
+                            className={`inline-flex items-center gap-1.5 text-sm font-bold truncate hover:text-blue-600 hover:underline cursor-pointer text-left transition-colors ${isNow ? 'text-blue-800' : 'text-gray-800'}`}
                             title="View Patient Profile"
                           >
-                            {app.patientName}
+                            <OviaanSourceBadge record={app} size="xs" />
+                            <span className="truncate">{app.patientName}</span>
                           </button>
                           <button
                             onClick={() => handleFetchAiSummary(app.patientId, app.patientName, app.symptoms || app.reason)}
@@ -1424,8 +1439,7 @@ const TrackAppointmentView = () => {
             <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
               <div className="oviaan-card p-3.5">
                 <label className="text-[11px] font-bold uppercase text-slate-500 tracking-wider mb-1.5 block">New Date</label>
-                <input
-                  type="date"
+                <DateInput
                   className="w-full px-3.5 py-2.5 bg-[#F7F5FF] border border-[#E9E3FF] rounded-xl font-semibold text-sm text-[#1E1B4B] outline-none focus:border-[#5120C8]"
                   value={rescheduleData.date}
                   onChange={(e) => setRescheduleData({ ...rescheduleData, date: e.target.value, time: '' })}
@@ -1451,7 +1465,10 @@ const TrackAppointmentView = () => {
                         <button
                           key={slot}
                           type="button"
-                          onClick={() => setRescheduleData({ ...rescheduleData, time: slot })}
+                          onClick={() => setRescheduleData({
+                            ...rescheduleData,
+                            time: rescheduleData.time === slot ? '' : slot
+                          })}
                           className={`py-2 px-1.5 rounded-xl text-xs font-semibold border transition-all text-center cursor-pointer ${
                             active
                               ? 'bg-[#5120C8] text-white border-[#5120C8] shadow-xs'
@@ -1477,7 +1494,7 @@ const TrackAppointmentView = () => {
               <button
                 type="button"
                 onClick={handleReschedule}
-                disabled={!rescheduleData.time}
+                disabled={!rescheduleData.date || processingId === rescheduleData.id}
                 className="w-full py-3.5 oviaan-btn-primary text-sm disabled:opacity-50 cursor-pointer"
               >
                 Update Schedule
@@ -1500,8 +1517,7 @@ const TrackAppointmentView = () => {
             <div className="space-y-4">
               <div>
                 <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest mb-2 block">New Date</label>
-                <input
-                  type="date"
+                <DateInput
                   className="w-full p-4 bg-slate-50 border-none rounded-2xl font-bold text-slate-700"
                   value={rescheduleData.date}
                   onChange={(e) => setRescheduleData({ ...rescheduleData, date: e.target.value, time: '' })}
@@ -1509,7 +1525,7 @@ const TrackAppointmentView = () => {
               </div>
 
               <div>
-                <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest mb-2 block">New Time Slot</label>
+                <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest mb-2 block">New Time Slot (Optional)</label>
                 {slotsLoading ? (
                   <div className="p-4 bg-slate-50 rounded-2xl flex items-center gap-2 text-slate-400 text-sm font-bold">
                     <Loader2 size={16} className="animate-spin" />
@@ -1518,10 +1534,10 @@ const TrackAppointmentView = () => {
                 ) : (
                   <select
                     className="w-full p-4 bg-slate-50 border-none rounded-2xl font-bold text-slate-700 appearance-none"
-                    value={rescheduleData.time}
+                    value={rescheduleData.time || ''}
                     onChange={(e) => setRescheduleData({ ...rescheduleData, time: e.target.value })}
                   >
-                    <option value="" disabled>Select a slot</option>
+                    <option value="">No slot selected (Optional)</option>
                     {availableSlots.map(slot => (
                       <option key={slot} value={slot}>{slot}</option>
                     ))}
@@ -1532,7 +1548,7 @@ const TrackAppointmentView = () => {
 
             <button
               onClick={handleReschedule}
-              disabled={!rescheduleData.time}
+              disabled={!rescheduleData.date || processingId === rescheduleData.id}
               className="w-full py-4 bg-blue-600 text-white rounded-2xl font-black uppercase tracking-widest shadow-lg shadow-blue-200 hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50"
             >
               Update Schedule

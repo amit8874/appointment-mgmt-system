@@ -34,7 +34,21 @@ import {
   Loader2,
   Menu,
   X,
-  Check
+  Check,
+  RefreshCw,
+  Lock,
+  ShieldCheck,
+  CalendarCheck,
+  Award,
+  Timer,
+  ListChecks,
+  DoorOpen,
+  CalendarX,
+  Trash2,
+  Palette,
+  PanelRightOpen,
+  PanelRightClose,
+  ExternalLink,
 } from 'lucide-react';
 import {
   format,
@@ -55,24 +69,35 @@ import {
   parse
 } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
-import { toast, ToastContainer } from 'react-toastify';
+import { toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
-import api from '../../../services/api';
+import api, { googleCalendarApi, calendarTaskApi, organizationApi } from '../../../services/api';
 
 // Custom Component imports
 import NewAppointmentForm from '../NewAppointmentForm';
+import CalendarTaskDrawer from './CalendarTaskDrawer';
+import TodaySchedulePanel from './TodaySchedulePanel';
+import CalendarStatusManagerModal from './CalendarStatusManagerModal';
+import OviaanSourceBadge from '../../../components/common/OviaanSourceBadge';
+import {
+  DEFAULT_CALENDAR_STATUSES,
+  resolveEventCalendarStatus,
+  getContrastTextColor,
+  getSoftTintBg,
+} from '../../../utils/calendarStatusConfig';
 import {
   AppointmentDetailsModal,
   WaitlistModal,
   AddToWaitlistModal
 } from './Modals';
 
-const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }) => {
+const AppointmentManagment = ({ isEmbedded = false, rebookData, onClearRebookData, onSwitchToList, onOpenNewAppointment }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
 
   // --- State ---
   const [appointments, setAppointments] = useState([]);
+  const [calendarTasks, setCalendarTasks] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [patients, setPatients] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -96,6 +121,16 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
   const [searchQuery, setSearchQuery] = useState('');
   const [dayFilter, setDayFilter] = useState('all');
 
+  // Organization Custom Calendar Labels & Today's Schedule Panel
+  const canManageCalendarStatuses = ['admin', 'orgadmin', 'superadmin'].includes(
+    String(user?.role || '').toLowerCase()
+  );
+  const [calendarStatuses, setCalendarStatuses] = useState(DEFAULT_CALENDAR_STATUSES);
+  const [isStatusManagerOpen, setIsStatusManagerOpen] = useState(false);
+  const [isSchedulePanelOpen, setIsSchedulePanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
+
   // Modal State
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
@@ -105,6 +140,177 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
   const [bookingSlotInfo, setBookingSlotInfo] = useState(null);
   const [editingEvent, setEditingEvent] = useState(null);
   const [waitlist, setWaitlist] = useState([]);
+
+  // New Dropdown + Task Drawer States
+  const [showNewMenu, setShowNewMenu] = useState(false);
+  const newMenuRef = useRef(null);
+  const [taskDrawer, setTaskDrawer] = useState({
+    isOpen: false,
+    mode: 'task',
+    editingTask: null,
+  });
+  const [selectedTask, setSelectedTask] = useState(null);
+  const [taskActionLoading, setTaskActionLoading] = useState(false);
+
+  useEffect(() => {
+    if (!showNewMenu) return;
+    const handleClickOutside = (e) => {
+      if (newMenuRef.current && !newMenuRef.current.contains(e.target)) {
+        setShowNewMenu(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') setShowNewMenu(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [showNewMenu]);
+
+  // Google Calendar once-per-login popup state & synced Google events (Organization Owner / Admin only)
+  const [gcalStatus, setGcalStatus] = useState({
+    loading: true,
+    canManage: false,
+    connected: false,
+    googleEmail: '',
+    syncEnabled: true,
+  });
+  const [showGcalModal, setShowGcalModal] = useState(false);
+  const [gcalActionLoading, setGcalActionLoading] = useState(false);
+  const [googleCalendarEvents, setGoogleCalendarEvents] = useState([]);
+  const [showGoogleEvents, setShowGoogleEvents] = useState(true);
+  const [selectedGoogleEvent, setSelectedGoogleEvent] = useState(null);
+
+  const getGcalDismissKey = () => {
+    const token = sessionStorage.getItem('token') || localStorage.getItem('token') || '';
+    return token ? `gcal_popup_dismissed_${token.slice(-24)}` : 'gcal_popup_dismissed';
+  };
+
+  const dismissGcalModalForSession = () => {
+    try {
+      sessionStorage.setItem(getGcalDismissKey(), '1');
+    } catch {
+      // Ignore storage errors
+    }
+    setShowGcalModal(false);
+  };
+
+  const fetchGcalStatus = useCallback(async () => {
+    try {
+      const data = await googleCalendarApi.getStatus();
+      const canManage = Boolean(data.canManage);
+      const connected = Boolean(data.connected);
+      const syncEnabled = data.syncEnabled !== false;
+      setGcalStatus({
+        loading: false,
+        canManage,
+        connected,
+        googleEmail: data.googleEmail || '',
+        syncEnabled,
+      });
+
+      if (canManage && !connected) {
+        setGoogleCalendarEvents([]);
+        let alreadyDismissed = false;
+        try {
+          alreadyDismissed = sessionStorage.getItem(getGcalDismissKey()) === '1';
+        } catch {
+          alreadyDismissed = false;
+        }
+        if (!alreadyDismissed) {
+          setShowGcalModal(true);
+        }
+      } else {
+        setShowGcalModal(false);
+      }
+    } catch {
+      setGcalStatus({
+        loading: false,
+        canManage: false,
+        connected: false,
+        googleEmail: '',
+        syncEnabled: true,
+      });
+      setGoogleCalendarEvents([]);
+      setShowGcalModal(false);
+    }
+  }, []);
+
+  const fetchGoogleCalendarEvents = useCallback(async () => {
+    if (!gcalStatus.connected || !gcalStatus.syncEnabled) {
+      setGoogleCalendarEvents([]);
+      return;
+    }
+    try {
+      const rangeStart = subMonths(startOfMonth(currentMonth), 1).toISOString();
+      const rangeEnd = addMonths(endOfMonth(currentMonth), 2).toISOString();
+      const res = await googleCalendarApi.getEvents({
+        timeMin: rangeStart,
+        timeMax: rangeEnd,
+      });
+      setGoogleCalendarEvents(Array.isArray(res?.events) ? res.events : []);
+    } catch {
+      // Non-blocking external Google Calendar fetch
+    }
+  }, [gcalStatus.connected, gcalStatus.syncEnabled, currentMonth]);
+
+  useEffect(() => {
+    fetchGoogleCalendarEvents();
+  }, [fetchGoogleCalendarEvents]);
+
+  useEffect(() => {
+    const handleGcalExternalUpdate = () => {
+      fetchGcalStatus();
+    };
+    window.addEventListener('oviaan:gcal-updated', handleGcalExternalUpdate);
+    return () => window.removeEventListener('oviaan:gcal-updated', handleGcalExternalUpdate);
+  }, [fetchGcalStatus]);
+
+  useEffect(() => {
+    fetchGcalStatus();
+
+    const params = new URLSearchParams(window.location.search);
+    const gcalResult = params.get('gcal');
+    if (gcalResult) {
+      const synced = Number(params.get('synced') || 0);
+      if (gcalResult === 'connected') {
+        toast.success(
+          synced > 0
+            ? `Google Calendar connected! Synced ${synced} upcoming appointment${synced === 1 ? '' : 's'}.`
+            : 'Google Calendar connected successfully!'
+        );
+      } else if (gcalResult === 'denied') {
+        toast.info('Google Calendar authorization was cancelled.');
+      } else {
+        toast.error('Failed to connect Google Calendar. Please try again.');
+      }
+
+      params.delete('gcal');
+      params.delete('synced');
+      const remaining = params.toString();
+      const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [fetchGcalStatus]);
+
+  const handleConnectGoogleCalendar = async () => {
+    try {
+      setGcalActionLoading(true);
+      const data = await googleCalendarApi.getAuthUrl('Calendar View');
+      if (data?.url) {
+        window.location.href = data.url;
+      } else {
+        toast.error('Could not generate Google authorization URL.');
+      }
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Unable to connect Google Calendar.');
+    } finally {
+      setGcalActionLoading(false);
+    }
+  };
 
   // Day View Interaction States
   const [openActionId, setOpenActionId] = useState(null);
@@ -184,15 +390,107 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
     try {
       const response = await api.put(`/appointments/${appointmentId}/status`, { status: newStatus });
       if (response.status === 200) {
+        const updatedApp = response.data || {};
         toast.success(`Status updated to ${newStatus}`);
         setAppointments(prev => prev.map(a => a.id === appointmentId ? {
           ...a,
-          resource: { ...a.resource, status: newStatus }
+          resource: {
+            ...a.resource,
+            status: updatedApp.status || newStatus,
+            ...(updatedApp.calendarStatusKey ? { calendarStatusKey: updatedApp.calendarStatusKey } : {}),
+          }
         } : a));
+        setSelectedEvent(prev => (prev && prev.id === appointmentId ? {
+          ...prev,
+          resource: {
+            ...prev.resource,
+            status: updatedApp.status || newStatus,
+            ...(updatedApp.calendarStatusKey ? { calendarStatusKey: updatedApp.calendarStatusKey } : {}),
+          }
+        } : prev));
       }
     } catch (e) {
       toast.error('Failed to update status');
     }
+  };
+
+  const handleSelectCalendarStatus = async (appointmentId, statusOption) => {
+    if (!statusOption) return;
+    try {
+      const response = await api.put(`/appointments/${appointmentId}/status`, {
+        status: statusOption.baseStatus || 'confirmed',
+        calendarStatusKey: statusOption.key,
+      });
+      if (response.status === 200) {
+        const updatedApp = response.data || {};
+        toast.success(`Marked as ${statusOption.label}`);
+        const nextStatus = updatedApp.status || statusOption.baseStatus || 'confirmed';
+        const nextKey = updatedApp.calendarStatusKey || statusOption.key;
+        setAppointments((prev) =>
+          prev.map((a) =>
+            a.id === appointmentId
+              ? {
+                  ...a,
+                  resource: {
+                    ...a.resource,
+                    status: nextStatus,
+                    calendarStatusKey: nextKey,
+                  },
+                }
+              : a
+          )
+        );
+        setSelectedEvent((prev) =>
+          prev && prev.id === appointmentId
+            ? {
+                ...prev,
+                resource: {
+                  ...prev.resource,
+                  status: nextStatus,
+                  calendarStatusKey: nextKey,
+                },
+              }
+            : prev
+        );
+      }
+    } catch (e) {
+      toast.error('Failed to update appointment status');
+    }
+  };
+
+  const handleToggleAppointmentStar = async (appointmentId, nextStarred) => {
+    try {
+      const response = await api.put(`/appointments/${appointmentId}/status`, {
+        isStarred: Boolean(nextStarred),
+      });
+      if (response.status === 200) {
+        setAppointments((prev) =>
+          prev.map((a) =>
+            a.id === appointmentId
+              ? {
+                  ...a,
+                  resource: {
+                    ...a.resource,
+                    isStarred: Boolean(nextStarred),
+                  },
+                }
+              : a
+          )
+        );
+      }
+    } catch (e) {
+      toast.error('Failed to update priority star');
+    }
+  };
+
+  const handleSaveCalendarStatuses = async (nextStatuses) => {
+    const res = await organizationApi.updateCalendarStatuses(nextStatuses);
+    if (Array.isArray(res?.calendarStatuses)) {
+      setCalendarStatuses(res.calendarStatuses);
+    } else {
+      setCalendarStatuses(nextStatuses);
+    }
+    toast.success('Calendar labels & colors saved for your clinic');
   };
 
   const handleSaveNotes = async () => {
@@ -309,6 +607,8 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
             doctorId: app.doctorId,
             reason: app.reason || '',
             status: app.status || 'confirmed',
+            calendarStatusKey: app.calendarStatusKey || '',
+            isStarred: Boolean(app.isStarred),
             patientAge: app.patientAge,
             bookingDate: app.createdAt,
             paymentStatus: app.paymentStatus || 'pending',
@@ -326,6 +626,8 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
             specialty: app.specialty || '',
             time: app.time || (startDate ? format(startDate, 'hh:mm a') : ''),
             date: app.date || (startDate ? format(startDate, 'yyyy-MM-dd') : ''),
+            bookingSource: app.bookingSource || '',
+            isOviaanBooked: Boolean(app.isOviaanBooked || app.bookingSource === 'public_website'),
             rawApp: app
           }
         };
@@ -357,10 +659,36 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
     } catch (err) { console.error('Error fetching patients:', err); }
   };
 
+  const fetchCalendarTasks = useCallback(async () => {
+    try {
+      const data = await calendarTaskApi.getAll();
+      setCalendarTasks(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Error fetching calendar tasks:', err);
+    }
+  }, []);
+
+  const fetchCalendarStatuses = useCallback(async () => {
+    try {
+      const data = await organizationApi.getCalendarStatuses();
+      if (Array.isArray(data?.calendarStatuses) && data.calendarStatuses.length > 0) {
+        setCalendarStatuses(data.calendarStatuses);
+      }
+    } catch (err) {
+      console.error('Error fetching calendar statuses:', err);
+    }
+  }, []);
+
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
-      await Promise.all([fetchAppointments(), fetchDoctors(), fetchPatients()]);
+      await Promise.all([
+        fetchAppointments(),
+        fetchCalendarTasks(),
+        fetchCalendarStatuses(),
+        fetchDoctors(),
+        fetchPatients(),
+      ]);
       setIsLoading(false);
 
       if (rebookData) {
@@ -369,7 +697,122 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
       }
     };
     init();
-  }, [rebookData]);
+  }, [rebookData, fetchCalendarTasks, fetchCalendarStatuses]);
+
+  const handleOpenNewAppointmentPage = () => {
+    setShowNewMenu(false);
+    if (typeof onOpenNewAppointment === 'function') {
+      onOpenNewAppointment();
+    } else if (typeof window !== 'undefined' && typeof window.handleTabChange === 'function') {
+      window.handleTabChange('New Appointment', 'admin');
+    } else {
+      handleSelectSlot(selectedDate);
+    }
+  };
+
+  const handleOpenTaskDrawer = (mode = 'task', editingTask = null) => {
+    setShowNewMenu(false);
+    setTaskDrawer({
+      isOpen: true,
+      mode,
+      editingTask,
+    });
+  };
+
+  const handleToggleTaskComplete = async (task) => {
+    if (!task?._id) return;
+    setTaskActionLoading(true);
+    try {
+      const nextStatus = task.status === 'completed' ? 'pending' : 'completed';
+      const updated = await calendarTaskApi.update(task._id, { status: nextStatus });
+      setCalendarTasks((prev) => prev.map((t) => (t._id === task._id ? updated : t)));
+      setSelectedTask(updated);
+      toast.success(nextStatus === 'completed' ? 'Task marked complete' : 'Task reopened');
+    } catch {
+      toast.error('Failed to update task');
+    } finally {
+      setTaskActionLoading(false);
+    }
+  };
+
+  const handleDeleteTask = async (taskId) => {
+    if (!taskId) return;
+    setTaskActionLoading(true);
+    try {
+      await calendarTaskApi.remove(taskId);
+      setCalendarTasks((prev) => prev.filter((t) => t._id !== taskId));
+      setSelectedTask(null);
+      toast.info('Task deleted');
+    } catch {
+      toast.error('Failed to delete task');
+    } finally {
+      setTaskActionLoading(false);
+    }
+  };
+
+  const getTasksForDate = useCallback(
+    (targetDate) => {
+      const targetYmd = format(targetDate, 'yyyy-MM-dd');
+      const query = searchQuery.trim().toLowerCase();
+      return calendarTasks.filter((task) => {
+        if (doctorFilter !== 'all') {
+          const staffIds = Array.isArray(task.assignedStaffIds) ? task.assignedStaffIds.map(String) : [];
+          const memberIds = Array.isArray(task.teamMembers)
+            ? task.teamMembers.flatMap((m) => [m.memberId, m.staffId, m.userId]).filter(Boolean).map(String)
+            : [];
+          const legacyId = String(task.teamMemberId || '');
+          const matchesFilter =
+            staffIds.includes(String(doctorFilter)) ||
+            memberIds.includes(String(doctorFilter)) ||
+            legacyId.split(',').includes(String(doctorFilter));
+          if (!matchesFilter) return false;
+        }
+        if (
+          query &&
+          !String(task.title || '').toLowerCase().includes(query) &&
+          !String(task.teamMemberName || '').toLowerCase().includes(query) &&
+          !String(task.description || '').toLowerCase().includes(query)
+        ) {
+          return false;
+        }
+        if (!task.date) return false;
+        if (task.date === targetYmd) return true;
+        if (targetYmd < task.date) return false;
+        if (task.repeat === 'daily') return true;
+        const startObj = new Date(`${task.date}T00:00:00`);
+        if (Number.isNaN(startObj.getTime())) return false;
+        if (task.repeat === 'weekly') return startObj.getDay() === targetDate.getDay();
+        if (task.repeat === 'monthly') return startObj.getDate() === targetDate.getDate();
+        return false;
+      });
+    },
+    [calendarTasks, doctorFilter, searchQuery]
+  );
+
+  const getGoogleEventsForDate = useCallback(
+    (targetDate) => {
+      if (!gcalStatus.connected || !showGoogleEvents || !googleCalendarEvents.length) return [];
+      const targetYmd = format(targetDate, 'yyyy-MM-dd');
+      const query = searchQuery.trim().toLowerCase();
+      return googleCalendarEvents.filter((ev) => {
+        if (
+          query &&
+          !String(ev.title || '').toLowerCase().includes(query) &&
+          !String(ev.location || '').toLowerCase().includes(query) &&
+          !String(ev.description || '').toLowerCase().includes(query)
+        ) {
+          return false;
+        }
+        if (ev.allDay && ev.startDateYmd) {
+          return ev.startDateYmd === targetYmd;
+        }
+        if (!ev.start) return false;
+        const parsed = new Date(ev.start);
+        return !Number.isNaN(parsed.getTime()) && isSameDay(parsed, targetDate);
+      });
+    },
+    [gcalStatus.connected, showGoogleEvents, googleCalendarEvents, searchQuery]
+  );
 
   // --- Handlers ---
   const handleSelectSlot = (date) => {
@@ -390,9 +833,17 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
     setIsBookingModalOpen(false);
     setSelectedEvent(null);
     setEditingEvent(null);
+    if (rebookData && typeof onClearRebookData === 'function') {
+      onClearRebookData();
+    }
   };
 
   const handleBookOrUpdate = async (formData) => {
+    if (!formData) {
+      await fetchAppointments();
+      closeModals();
+      return;
+    }
     const { doctorId, patientName, reason, date, time } = formData;
     const doctor = doctors.find((d) => d.id === doctorId);
 
@@ -552,42 +1003,41 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
     setView('day');
   };
 
+  const getEventPillStyle = (resource = {}) => {
+    const resolved = resolveEventCalendarStatus(resource, calendarStatuses);
+    return {
+      backgroundColor: resolved.color,
+      color: getContrastTextColor(resolved.color),
+    };
+  };
+
   const getEventPillClasses = (statusStr = '') => {
     const s = (statusStr || '').toLowerCase();
-    if (s === 'completed' || s === 'checkout') {
-      return 'bg-[#0d9488] text-white hover:bg-[#0f766e]';
-    }
-    if (s === 'arrived' || s === 'waiting') {
-      return 'bg-[#f59e0b] text-slate-950 hover:bg-[#d97706]';
-    }
-    if (s === 'in-progress' || s === 'with-doctor') {
-      return 'bg-[#6366f1] text-white hover:bg-[#4f46e5]';
-    }
-    if (s === 'pending') {
-      return 'bg-[#e67c73] text-white hover:bg-[#d9655b]';
-    }
     if (s === 'cancelled' || s === 'missed') {
-      return 'bg-rose-600/85 text-white line-through';
+      return 'line-through opacity-90 hover:opacity-100';
     }
-    return 'bg-[#1a73e8] text-white hover:bg-[#1557b0]';
+    return 'hover:opacity-90';
   };
 
   // --- Filtering ---
   const filteredAppointments = useMemo(() => {
     return appointments.filter(app => {
       const status = (app.resource?.status || '').toLowerCase();
+      const resolvedCal = resolveEventCalendarStatus(app.resource, calendarStatuses);
       const patientName = (app.resource?.patientName || '').toLowerCase();
       const reason = (app.resource?.reason || '').toLowerCase();
       const search = searchQuery.toLowerCase();
 
       const matchesDoc = doctorFilter === 'all' || app.resource.doctorId === doctorFilter;
       
-      // Status mapping: 'confirmed' filter shows both 'confirmed' and 'completed' appointments
+      // Status mapping: supports both summary cards ('confirmed'/'pending'/'cancelled') and unified calendarStatusKey filters
       let matchesStatus = statusFilter === 'all';
       if (statusFilter === 'confirmed') {
         matchesStatus = ['confirmed', 'completed', 'arrived', 'waiting', 'in-progress', 'with-doctor'].includes(status);
+      } else if (statusFilter === 'pending' || statusFilter === 'cancelled') {
+        matchesStatus = status === statusFilter.toLowerCase() || resolvedCal.key === statusFilter;
       } else if (statusFilter !== 'all') {
-        matchesStatus = status === statusFilter.toLowerCase();
+        matchesStatus = resolvedCal.key === statusFilter || status === statusFilter.toLowerCase();
       }
 
       const matchesSearch = patientName.includes(search) || 
@@ -596,7 +1046,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
       
       return matchesDoc && matchesStatus && matchesSearch;
     });
-  }, [appointments, doctorFilter, statusFilter, searchQuery]);
+  }, [appointments, doctorFilter, statusFilter, searchQuery, calendarStatuses]);
 
   // --- Rendering Helpers ---
   const renderMiniCalendar = (onPickDate) => {
@@ -676,49 +1126,56 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
     if (!isSidebarOpen) return null;
 
     const statusOptions = [
-      { id: 'all', label: 'All Appointments', color: 'bg-[#1a73e8] border-[#1a73e8]' },
-      { id: 'confirmed', label: 'Confirmed', color: 'bg-emerald-600 border-emerald-600' },
-      { id: 'pending', label: 'Pending', color: 'bg-amber-500 border-amber-500' },
-      { id: 'cancelled', label: 'Cancelled', color: 'bg-rose-600 border-rose-600' },
+      { id: 'all', label: 'All Appointments', colorHex: '#1A73E8' },
+      ...calendarStatuses.map((item) => ({
+        id: item.key,
+        label: item.label,
+        colorHex: item.color || '#1A73E8',
+      })),
     ];
 
     return (
       <aside className="hidden lg:flex w-64 shrink-0 border-r border-slate-200 bg-white flex-col gap-5 p-3.5 overflow-y-auto">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleSelectSlot(selectedDate)}
-            className="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-white border border-slate-200 shadow-sm hover:shadow-md hover:bg-blue-50/40 text-sm font-medium text-slate-700 transition-all cursor-pointer"
-          >
-            <Plus size={20} className="text-[#1a73e8]" />
-            <span>Create</span>
-          </button>
+        <div className="flex items-center justify-between">
           <button
             type="button"
             onClick={() => setIsWaitlistModalOpen(true)}
-            className="ml-auto px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+            className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center gap-2"
             title="View Waitlist"
           >
-            Waitlist ({stats.waitlistCount})
+            <Clock size={14} className="text-slate-500" />
+            <span>Waitlist ({stats.waitlistCount})</span>
           </button>
         </div>
 
         {/* Mini Month Calendar */}
         <div className="px-0.5">{renderMiniCalendar()}</div>
 
-        {/* Status Filters ("My calendars" style) */}
+        {/* Status Filters & Custom Labels ("My calendars" style) */}
         <div className="border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={() => setShowStatusSection((s) => !s)}
-            className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 py-1.5 px-1 hover:bg-slate-50 rounded-lg cursor-pointer"
-          >
-            <span>Appointment Status</span>
-            <ChevronDown
-              size={15}
-              className={`text-slate-500 transition-transform ${showStatusSection ? 'rotate-180' : ''}`}
-            />
-          </button>
+          <div className="flex items-center justify-between gap-1 px-1 py-1">
+            <button
+              type="button"
+              onClick={() => setShowStatusSection((s) => !s)}
+              className="flex-1 flex items-center justify-between text-xs font-semibold text-slate-700 py-0.5 hover:bg-slate-50 rounded-lg cursor-pointer text-left"
+            >
+              <span>Appointment Status</span>
+              <ChevronDown
+                size={15}
+                className={`text-slate-500 transition-transform ${showStatusSection ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {canManageCalendarStatuses && (
+              <button
+                type="button"
+                onClick={() => setIsStatusManagerOpen(true)}
+                className="p-1 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer shrink-0"
+                title="Customize calendar status labels & colors"
+              >
+                <Palette size={13} />
+              </button>
+            )}
+          </div>
           {showStatusSection && (
             <div className="mt-1.5 space-y-1">
               {statusOptions.map((opt) => {
@@ -728,19 +1185,37 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                     key={opt.id}
                     type="button"
                     onClick={() => setStatusFilter(opt.id)}
-                    className="w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer"
+                    className={`w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer ${
+                      active ? 'bg-slate-50 font-semibold' : ''
+                    }`}
                   >
                     <span
-                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors ${
-                        active ? opt.color : 'border-slate-300 bg-white'
-                      }`}
+                      className="w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors shrink-0"
+                      style={{
+                        backgroundColor: active ? opt.colorHex : '#FFFFFF',
+                        borderColor: opt.colorHex,
+                      }}
                     >
                       {active && <Check size={11} className="text-white stroke-[3]" />}
                     </span>
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: opt.colorHex }}
+                    />
                     <span className="text-xs text-slate-700 truncate">{opt.label}</span>
                   </button>
                 );
               })}
+              {canManageCalendarStatuses && (
+                <button
+                  type="button"
+                  onClick={() => setIsStatusManagerOpen(true)}
+                  className="w-full mt-1 flex items-center gap-2 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Add / Customize Colors</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -797,6 +1272,48 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
             </div>
           )}
         </div>
+
+        {/* Connected Google Calendar Toggle */}
+        {gcalStatus.connected && (
+          <div className="border-t border-slate-100 pt-3 space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold text-slate-700">Connected Calendar</span>
+              {gcalStatus.canManage && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin-profile-page?profileTab=connected-apps')}
+                  className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                >
+                  Manage
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowGoogleEvents((prev) => !prev)}
+              className={`w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg hover:bg-slate-50 text-left cursor-pointer ${
+                showGoogleEvents ? 'bg-emerald-50/40 font-semibold' : ''
+              }`}
+              title={gcalStatus.googleEmail || 'Google Calendar'}
+            >
+              <span
+                className="w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors shrink-0"
+                style={{
+                  backgroundColor: showGoogleEvents ? '#0B8043' : '#FFFFFF',
+                  borderColor: '#0B8043',
+                }}
+              >
+                {showGoogleEvents && <Check size={11} className="text-white stroke-[3]" />}
+              </span>
+              <span className="w-4 h-4 rounded-full bg-white border border-slate-200 text-[9px] font-extrabold text-[#4285F4] flex items-center justify-center shrink-0">
+                G
+              </span>
+              <span className="text-xs text-slate-700 truncate flex-1">
+                {gcalStatus.googleEmail || 'Google Calendar'}
+              </span>
+            </button>
+          </div>
+        )}
       </aside>
     );
   };
@@ -807,9 +1324,9 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
       view === 'year'
         ? format(currentMonth, 'yyyy')
         : view === 'week'
-        ? `${format(startOfWeek(currentMonth), 'MMM d')} – ${format(endOfWeek(currentMonth), 'MMM d, yyyy')}`
+        ? `${format(startOfWeek(currentMonth), 'd MMM')} – ${format(endOfWeek(currentMonth), 'd MMM, yyyy')}`
         : view === 'day'
-        ? format(selectedDate, 'MMMM d, yyyy')
+        ? format(selectedDate, 'd MMMM yyyy')
         : format(currentMonth, 'MMMM yyyy');
 
     return (
@@ -890,6 +1407,93 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
               )}
             </div>
 
+            {/* Dark Blue "New" Dropdown Button Next to Search Bar */}
+            <div className="relative" ref={newMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowNewMenu((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#110a3b] hover:bg-[#1c1359] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              >
+                <Plus size={14} className="text-white" />
+                <span>New</span>
+                <ChevronDown
+                  size={13}
+                  className={`text-white/85 transition-transform duration-150 ${showNewMenu ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {showNewMenu && (
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white shadow-2xl border border-slate-200/90 py-2 z-[60]">
+                  {[
+                    {
+                      id: 'book_appointment',
+                      title: 'Book appointment',
+                      subtitle: 'Schedule sessions',
+                      icon: CalendarCheck,
+                      action: handleOpenNewAppointmentPage,
+                    },
+                    {
+                      id: 'program',
+                      title: 'Program',
+                      subtitle: 'Schedule a multi-session event',
+                      icon: Award,
+                      action: () => handleOpenTaskDrawer('program'),
+                    },
+                    {
+                      id: 'task',
+                      title: 'Task',
+                      subtitle: 'Track and complete tasks',
+                      icon: ListChecks,
+                      action: () => handleOpenTaskDrawer('task'),
+                    },
+                    {
+                      id: 'reminder',
+                      title: 'Reminder',
+                      subtitle: 'Set important alerts',
+                      icon: Timer,
+                      action: () => handleOpenTaskDrawer('reminder'),
+                    },
+                    {
+                      id: 'meeting',
+                      title: 'Meeting',
+                      subtitle: 'Schedule internal meetings',
+                      icon: CalendarX,
+                      action: () => handleOpenTaskDrawer('meeting'),
+                    },
+                    {
+                      id: 'out_of_office',
+                      title: 'Out of office',
+                      subtitle: 'Manage availability',
+                      icon: DoorOpen,
+                      action: () => handleOpenTaskDrawer('out_of_office'),
+                    },
+                  ].map((opt) => {
+                    const OptIcon = opt.icon;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={opt.action}
+                        className="w-full px-4 py-2.5 flex items-start gap-3.5 text-left hover:bg-slate-100/90 transition-colors cursor-pointer"
+                      >
+                        <div className="w-6 h-6 mt-0.5 flex items-center justify-center text-slate-600 shrink-0">
+                          <OptIcon size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-900 leading-snug">
+                            {opt.title}
+                          </div>
+                          <div className="text-xs text-slate-500 leading-snug">
+                            {opt.subtitle}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* View Switcher (Month / Week / Day / Year) */}
             <div className="flex items-center bg-slate-100 p-0.5 rounded-full border border-slate-200/80">
               {['month', 'week', 'day', 'year'].map((v) => (
@@ -919,12 +1523,35 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                 <span>List</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsSchedulePanelOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                isSchedulePanelOpen
+                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                  : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+              title={isSchedulePanelOpen ? "Hide Today's Schedule" : "Show Today's Schedule"}
+            >
+              {isSchedulePanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+              <span>Today&apos;s Schedule</span>
+            </button>
           </div>
         </div>
 
         {/* Mobile Toolbar (Google Calendar Phone App style) */}
-        <div className="flex md:hidden items-center justify-between gap-1.5 px-2.5 h-12 bg-[#fdf8f6]">
+        <div className="flex md:hidden items-center justify-between gap-1 px-2.5 pt-[env(safe-area-inset-top)] min-h-12 py-1.5 bg-[#fdf8f6]">
           <div className="flex items-center gap-0.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
+              className="p-1.5 rounded-full hover:bg-black/5 text-slate-700 shrink-0 cursor-pointer"
+              aria-label="Open Menu"
+              title="Open Menu"
+            >
+              <Menu size={18} />
+            </button>
             <button
               type="button"
               onClick={() => setShowMobileMiniCal((s) => !s)}
@@ -967,8 +1594,32 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
               }`}
               aria-label="Search"
             >
-              <Search size={18} />
+              <Search size={17} />
             </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSchedulePanelOpen((s) => !s)}
+              className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                isSchedulePanelOpen ? 'bg-blue-100 text-[#1a73e8]' : 'text-slate-700 hover:bg-black/5'
+              }`}
+              aria-label="Today's Schedule"
+              title="Today's Schedule"
+            >
+              <PanelRightOpen size={17} />
+            </button>
+
+            {canManageCalendarStatuses && (
+              <button
+                type="button"
+                onClick={() => setIsStatusManagerOpen(true)}
+                className="p-1.5 rounded-full text-slate-700 hover:bg-black/5 cursor-pointer"
+                aria-label="Customize Colors"
+                title="Calendar Statuses & Colors"
+              >
+                <Palette size={17} />
+              </button>
+            )}
 
             {/* Today badge button like Google Calendar [8] */}
             <button
@@ -1012,6 +1663,56 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
               </button>
             )}
           </div>
+        </div>
+
+        {/* Mobile Quick Actions & Status Legend Strip */}
+        <div className="flex md:hidden items-center gap-1.5 px-2.5 py-1.5 bg-[#fdf8f6] border-t border-slate-200/70 overflow-x-auto scrollbar-none">
+          <button
+            type="button"
+            onClick={handleOpenNewAppointmentPage}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus size={12} />
+            <span>Book</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenTaskDrawer('task')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ListChecks size={12} />
+            <span>+ Task</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenTaskDrawer('reminder')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Timer size={12} />
+            <span>+ Reminder</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsWaitlistModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Activity size={12} />
+            <span>Waitlist ({stats.waitlistCount || 0})</span>
+          </button>
+          {gcalStatus.connected && (
+            <button
+              type="button"
+              onClick={() => setShowGoogleEvents((prev) => !prev)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                showGoogleEvents
+                  ? 'bg-[#E6F4EA] border-[#0B8043]/40 text-[#137333]'
+                  : 'bg-white border-slate-200 text-slate-600'
+              }`}
+            >
+              <span className="font-extrabold text-[#4285F4]">G</span>
+              <span>Google Cal</span>
+            </button>
+          )}
         </div>
 
         {/* Mobile Expandable Search & Doctor Filter */}
@@ -1100,6 +1801,9 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
           const dayAppointments = filteredAppointments
             .filter((app) => isSameDay(app.start, cloneDay))
             .sort((a, b) => a.start - b.start);
+          const dayTasks = getTasksForDate(cloneDay);
+          const dayGoogleEvents = getGoogleEventsForDate(cloneDay);
+          const combinedCount = dayAppointments.length + dayTasks.length + dayGoogleEvents.length;
           const isCurrentMonth = isSameMonth(dayItem, monthStart);
           const isTodayDate = isToday(dayItem);
           const maxVisible = 3;
@@ -1148,6 +1852,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                       e.stopPropagation();
                       handleSelectEvent(app);
                     }}
+                    style={getEventPillStyle(app.resource)}
                     className={`px-1 md:px-1.5 py-[1px] md:py-[2px] rounded-[4px] text-[10px] md:text-[11px] leading-[1.25] font-medium truncate cursor-pointer transition-opacity shrink-0 ${getEventPillClasses(
                       app.resource?.status
                     )}`}
@@ -1156,13 +1861,54 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                     <span className="hidden md:inline opacity-90 mr-1">
                       {format(app.start, 'h:mm')}
                     </span>
+                    <OviaanSourceBadge record={app.resource} size="xs" className="mr-1 align-middle" />
                     <span>{app.resource?.patientName || 'Patient'}</span>
                   </div>
                 ))}
 
-                {dayAppointments.length > maxVisible && (
+                {dayAppointments.length < maxVisible &&
+                  dayTasks.slice(0, maxVisible - dayAppointments.length).map((task) => (
+                    <div
+                      key={`task-${task._id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedTask(task);
+                      }}
+                      className={`px-1 md:px-1.5 py-[1px] md:py-[2px] rounded-[4px] text-[10px] md:text-[11px] leading-[1.25] font-medium truncate cursor-pointer transition-opacity shrink-0 flex items-center gap-1 ${
+                        task.status === 'completed'
+                          ? 'bg-purple-200 text-purple-900 line-through opacity-75'
+                          : 'bg-[#5B21B6] text-white hover:bg-[#4C1D95]'
+                      }`}
+                      title={`${task.startTime || ''} • ${task.title}${task.teamMemberName ? ` (${task.teamMemberName})` : ''}`}
+                    >
+                      <ListChecks size={10} className="hidden md:inline shrink-0" />
+                      <span className="truncate">{task.title}</span>
+                    </div>
+                  ))}
+
+                {dayAppointments.length + dayTasks.length < maxVisible &&
+                  dayGoogleEvents
+                    .slice(0, maxVisible - dayAppointments.length - dayTasks.length)
+                    .map((gEv) => (
+                      <div
+                        key={gEv.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedGoogleEvent(gEv);
+                        }}
+                        className="px-1 md:px-1.5 py-[1px] md:py-[2px] rounded-[4px] text-[10px] md:text-[11px] leading-[1.25] font-medium truncate cursor-pointer transition-opacity shrink-0 flex items-center gap-1 bg-[#E6F4EA] text-[#137333] border border-[#0B8043]/30 hover:opacity-85"
+                        title={`Google Calendar: ${gEv.title}`}
+                      >
+                        <span className="hidden md:inline font-extrabold text-[#4285F4] shrink-0 text-[9px]">
+                          G
+                        </span>
+                        <span className="truncate">{gEv.title}</span>
+                      </div>
+                    ))}
+
+                {combinedCount > maxVisible && (
                   <div className="text-[9px] md:text-[10px] font-semibold text-slate-600 px-1 truncate shrink-0">
-                    +{dayAppointments.length - maxVisible} more
+                    +{combinedCount - maxVisible} more
                   </div>
                 )}
               </div>
@@ -1244,6 +1990,8 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                     const dayAppts = filteredAppointments
                       .filter((app) => isSameDay(app.start, day))
                       .sort((a, b) => a.start - b.start);
+                    const dayTasks = getTasksForDate(day);
+                    const dayGoogleEvents = getGoogleEventsForDate(day);
                     const isTodayDate = isToday(day);
 
                     return (
@@ -1291,17 +2039,94 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                                 height: '28px',
                                 left: `calc(${leftPct}% + 2px)`,
                                 width: `calc(${widthPct}% - 4px)`,
+                                ...getEventPillStyle(app.resource),
                               }}
                               className={`absolute z-10 px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium shadow-xs cursor-pointer overflow-hidden leading-tight ${getEventPillClasses(
                                 app.resource?.status
                               )}`}
                               title={`${format(app.start, 'hh:mm a')} • ${app.resource?.patientName || ''}`}
                             >
-                              <div className="truncate font-semibold">
-                                {app.resource?.patientName || 'Patient'}
+                              <div className="truncate font-semibold flex items-center gap-1">
+                                <OviaanSourceBadge record={app.resource} size="xs" />
+                                <span className="truncate">{app.resource?.patientName || 'Patient'}</span>
                               </div>
                               <div className="truncate text-[9px] opacity-90">
                                 {format(app.start, 'h:mm a')}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {/* Positioned Calendar Task Blocks */}
+                        {dayTasks.map((task) => {
+                          const [sh = 16, sm = 0] = String(task.startTime || '16:00').split(':').map(Number);
+                          const startMin = (Number.isFinite(sh) ? sh : 16) * 60 + (Number.isFinite(sm) ? sm : 0);
+                          return (
+                            <div
+                              key={`week-task-${task._id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedTask(task);
+                              }}
+                              style={{
+                                top: `${startMin}px`,
+                                height: '28px',
+                                left: '2px',
+                                width: 'calc(100% - 4px)',
+                              }}
+                              className={`absolute z-10 px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium shadow-xs cursor-pointer overflow-hidden leading-tight ${
+                                task.status === 'completed'
+                                  ? 'bg-purple-200 text-purple-900 line-through opacity-80'
+                                  : 'bg-[#5B21B6] text-white hover:bg-[#4C1D95]'
+                              }`}
+                              title={`${task.startTime || ''} • ${task.title}`}
+                            >
+                              <div className="truncate font-semibold flex items-center gap-1">
+                                <ListChecks size={10} className="shrink-0" />
+                                <span className="truncate">{task.title}</span>
+                              </div>
+                              <div className="truncate text-[9px] opacity-90">
+                                {task.teamMemberName || task.startTime}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {/* Connected Google Calendar Event Blocks */}
+                        {dayGoogleEvents.map((gEv) => {
+                          const startDt = gEv.start ? new Date(gEv.start) : null;
+                          const startMin =
+                            gEv.allDay || !startDt || Number.isNaN(startDt.getTime())
+                              ? 9 * 60
+                              : startDt.getHours() * 60 + startDt.getMinutes();
+                          return (
+                            <div
+                              key={`week-${gEv.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedGoogleEvent(gEv);
+                              }}
+                              style={{
+                                top: `${startMin}px`,
+                                height: '28px',
+                                left: '2px',
+                                width: 'calc(100% - 4px)',
+                              }}
+                              className="absolute z-10 px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium shadow-xs cursor-pointer overflow-hidden leading-tight bg-[#E6F4EA] text-[#137333] border border-[#0B8043]/40 hover:opacity-90"
+                              title={`Google Calendar: ${gEv.title}`}
+                            >
+                              <div className="truncate font-semibold flex items-center gap-1">
+                                <span className="font-extrabold text-[#4285F4] shrink-0 text-[9px]">
+                                  G
+                                </span>
+                                <span className="truncate">{gEv.title}</span>
+                              </div>
+                              <div className="truncate text-[9px] opacity-85">
+                                {gEv.allDay
+                                  ? 'All day'
+                                  : startDt && !Number.isNaN(startDt.getTime())
+                                  ? format(startDt, 'h:mm a')
+                                  : 'Google Calendar'}
                               </div>
                             </div>
                           );
@@ -1560,7 +2385,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
         <div className="px-2.5 sm:px-4 py-1.5 sm:py-2 bg-slate-50 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-1.5 sm:gap-2 text-xs">
           <div className="flex items-center gap-1.5 sm:gap-2">
             <span className="font-normal sm:font-extrabold text-slate-800 text-xs sm:text-sm">
-              {format(selectedDate, 'EEEE, MMMM do, yyyy')}
+              {format(selectedDate, 'EEEE, dd MMMM yyyy')}
             </span>
             <span className="text-slate-400">•</span>
             <span className="text-slate-500 font-normal sm:font-semibold text-xs">
@@ -1601,12 +2426,97 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
 
         {/* APPOINTMENT ROWS (VERTICAL: ONE SINGLE COMPACT BOX PER PATIENT, NOTES IN FRONT OF IT) */}
         <div className="flex-1 overflow-y-auto p-2 sm:p-3 space-y-1.5 sm:space-y-2 pb-28 md:pb-6 min-h-0">
+          {getTasksForDate(selectedDate).length > 0 && (
+            <div className="bg-purple-50/70 border border-purple-200 rounded-xl p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#5B21B6] flex items-center gap-1.5">
+                  <ListChecks size={13} />
+                  <span>Tasks &amp; Events ({getTasksForDate(selectedDate).length})</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                {getTasksForDate(selectedDate).map((task) => (
+                  <div
+                    key={`day-task-${task._id}`}
+                    onClick={() => setSelectedTask(task)}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-all ${
+                      task.status === 'completed'
+                        ? 'bg-white/70 border-purple-200 text-slate-500 line-through'
+                        : 'bg-white border-purple-200 hover:border-[#5B21B6] shadow-2xs'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">{task.title}</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {task.startTime} – {task.endTime}
+                        {task.teamMemberName ? ` • ${task.teamMemberName}` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        task.status === 'completed'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-purple-100 text-[#5B21B6]'
+                      }`}
+                    >
+                      {task.status === 'completed' ? 'Completed' : task.eventType || 'Task'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {getGoogleEventsForDate(selectedDate).length > 0 && (
+            <div className="bg-[#E6F4EA]/70 border border-[#0B8043]/30 rounded-xl p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#137333] flex items-center gap-1.5">
+                  <span className="w-4 h-4 rounded-full bg-white text-[#4285F4] font-extrabold text-[10px] inline-flex items-center justify-center border border-[#0B8043]/25">
+                    G
+                  </span>
+                  <span>
+                    Google Calendar ({getGoogleEventsForDate(selectedDate).length})
+                  </span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                {getGoogleEventsForDate(selectedDate).map((gEv) => {
+                  const st = gEv.start ? new Date(gEv.start) : null;
+                  const end = gEv.end ? new Date(gEv.end) : null;
+                  const timeText = gEv.allDay
+                    ? 'All day'
+                    : st && !Number.isNaN(st.getTime())
+                    ? `${format(st, 'h:mm a')}${end && !Number.isNaN(end.getTime()) ? ` – ${format(end, 'h:mm a')}` : ''}`
+                    : 'Google Calendar';
+                  return (
+                    <div
+                      key={`day-${gEv.id}`}
+                      onClick={() => setSelectedGoogleEvent(gEv)}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#0B8043]/25 bg-white hover:border-[#0B8043] shadow-2xs cursor-pointer transition-all"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{gEv.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {timeText}
+                          {gEv.location ? ` • ${gEv.location}` : ''}
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 bg-[#E6F4EA] text-[#137333]">
+                        Google
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {displayedAppointments.length === 0 ? (
             <div className="bg-white rounded-xl border border-dashed border-slate-200 p-4 sm:p-8 text-center flex flex-col items-center justify-center">
               <CalendarIcon size={24} className="text-slate-300 mb-1 sm:mb-1.5" />
               <h4 className="text-xs font-normal sm:font-bold text-slate-700">No appointments for this date</h4>
               <p className="text-[11px] font-normal text-slate-400 mt-0.5">
-                No scheduled patients on {format(selectedDate, 'MMMM d, yyyy')}.
+                No scheduled patients on {format(selectedDate, 'd MMMM yyyy')}.
               </p>
               <button
                 type="button"
@@ -1619,7 +2529,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
             </div>
           ) : (
             displayedAppointments.map((app, index) => {
-              const status = getStatusBadge(app.resource.status);
+              const calStatus = resolveEventCalendarStatus(app.resource, calendarStatuses);
               const targetPatientId = app.resource.patientId;
               const isDropUp = index >= displayedAppointments.length - 2 || displayedAppointments.length <= 2;
 
@@ -1649,18 +2559,26 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                         <button
                           type="button"
                           onClick={() => handlePatientClick(targetPatientId)}
-                          className="font-normal sm:font-bold text-xs sm:text-sm text-slate-900 hover:text-blue-600 hover:underline cursor-pointer truncate text-left"
+                          className="inline-flex items-center gap-1.5 font-normal sm:font-bold text-xs sm:text-sm text-slate-900 hover:text-blue-600 hover:underline cursor-pointer truncate text-left"
                           title="Open Patient Profile"
                         >
-                          {app.resource.patientName}
+                          <OviaanSourceBadge record={app.resource} size="xs" />
+                          <span className="truncate">{app.resource.patientName}</span>
                         </button>
                         {app.resource.patientId && (
                           <span className="text-[10px] text-slate-500 font-normal bg-slate-50 border border-slate-200 px-1 rounded">
                             ID: {app.resource.patientId}
                           </span>
                         )}
-                        <span className={`px-2 py-0.2 rounded-full text-[9px] font-normal uppercase ${status.bg}`}>
-                          {status.label}
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase border"
+                          style={{
+                            backgroundColor: getSoftTintBg(calStatus.color, 0.14),
+                            borderColor: getSoftTintBg(calStatus.color, 0.35),
+                            color: calStatus.color,
+                          }}
+                        >
+                          {calStatus.label}
                         </span>
                       </div>
 
@@ -1773,7 +2691,6 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
 
   return (
     <div className={`${isEmbedded ? 'h-full w-full flex flex-col bg-white overflow-hidden' : 'md:p-4 h-screen flex flex-col bg-slate-50 overflow-hidden'}`}>
-      <ToastContainer position="bottom-right" theme="colored" />
 
       {!isEmbedded && (
         <div className="mb-4 grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4 shrink-0 px-2 md:px-0 pt-2 md:pt-0">
@@ -1836,8 +2753,132 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
               ? renderWeek()
               : renderDay()}
           </div>
+
+          <TodaySchedulePanel
+            isOpen={isSchedulePanelOpen}
+            onClose={() => setIsSchedulePanelOpen(false)}
+            appointments={appointments}
+            calendarStatuses={calendarStatuses}
+            scheduleDate={selectedDate}
+            canManageStatuses={canManageCalendarStatuses}
+            onOpenManageStatuses={() => setIsStatusManagerOpen(true)}
+            onSelectCalendarStatus={handleSelectCalendarStatus}
+            onToggleStar={handleToggleAppointmentStar}
+            onSelectEvent={handleSelectEvent}
+          />
         </div>
       </div>
+
+      {/* Once-per-login Google Calendar Connect Popup Modal (Organization Owner / Admin Only) */}
+      {showGcalModal && gcalStatus.canManage && !gcalStatus.connected && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="absolute inset-0 bg-slate-900/45 backdrop-blur-[2px]"
+            onClick={dismissGcalModalForSession}
+          />
+          <div className="relative w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 p-6 animate-in fade-in zoom-in-95">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center text-slate-700 shrink-0">
+                  <CalendarIcon size={17} />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 leading-snug">
+                  Your whole schedule, in one place
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={dismissGcalModalForSession}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 mt-2">
+              Connect Google Calendar to automatically sync all your clinic appointments in one place.
+            </p>
+
+            {/* 3 Highlight Cards */}
+            <div className="grid grid-cols-3 gap-2.5 mt-5">
+              <div className="rounded-xl bg-[#faf8f5] border border-slate-100 p-3">
+                <RefreshCw size={16} className="text-slate-700 mb-2" />
+                <p className="text-xs font-semibold text-slate-900">Instant sync</p>
+                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                  Clinic bookings appear on Google Calendar right away.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#faf8f5] border border-slate-100 p-3">
+                <Lock size={16} className="text-slate-700 mb-2" />
+                <p className="text-xs font-semibold text-slate-900">Private to admin</p>
+                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                  Only the organization owner controls this connection.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#faf8f5] border border-slate-100 p-3">
+                <CalendarCheck size={16} className="text-slate-700 mb-2" />
+                <p className="text-xs font-semibold text-slate-900">Always updated</p>
+                <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                  Reschedules and cancellations update automatically.
+                </p>
+              </div>
+            </div>
+
+            {/* Continue with Google Button */}
+            <button
+              type="button"
+              onClick={handleConnectGoogleCalendar}
+              disabled={gcalActionLoading}
+              className="mt-5 w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold shadow-2xs disabled:opacity-60 transition-all cursor-pointer"
+            >
+              {gcalActionLoading ? (
+                <Loader2 size={18} className="animate-spin text-slate-600" />
+              ) : (
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                  />
+                </svg>
+              )}
+              <span>{gcalActionLoading ? 'Connecting...' : 'Continue with Google'}</span>
+            </button>
+
+            <p className="text-[11px] text-slate-400 text-center mt-3">
+              You can manage or disconnect anytime from Admin Profile &rarr; Connected Apps.
+            </p>
+
+            {/* Footer */}
+            <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
+                <span>Private &amp; encrypted OAuth sync</span>
+              </div>
+              <button
+                type="button"
+                onClick={dismissGcalModalForSession}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2 py-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                Skip for now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Floating '+' Create Button (Google Calendar style) */}
       {view !== 'day' && (
@@ -1862,15 +2903,21 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
           <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[90vh] overflow-y-auto">
             <NewAppointmentForm
               onClose={closeModals}
-              onSuccess={handleBookOrUpdate}
+              onSuccess={async () => {
+                await fetchAppointments();
+                closeModals();
+              }}
               initialData={{
                 date: bookingSlotInfo?.start ? format(bookingSlotInfo.start, 'yyyy-MM-dd') : '',
-                time: bookingSlotInfo?.start ? format(bookingSlotInfo.start, 'HH:mm') : '',
+                time: '',
                 ...(rebookData ? {
                   patientId: rebookData.patientId,
                   doctorId: rebookData.doctorId,
+                  department: rebookData.department || rebookData.specialty,
                   procedure: rebookData.reason,
                   patientName: rebookData.patientName,
+                  fullName: rebookData.fullName || rebookData.patientName || '',
+                  designation: rebookData.designation || '',
                   firstName: rebookData.firstName || rebookData.patientName?.split(' ')[0] || '',
                   lastName: rebookData.lastName || rebookData.patientName?.split(' ').slice(1).join(' ') || '',
                   phone: rebookData.patientPhone,
@@ -1887,8 +2934,14 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                 } : {}),
                 ...(editingEvent ? {
                   id: editingEvent.id,
+                  patientId: editingEvent.resource.patientId,
                   doctorId: editingEvent.resource.doctorId,
+                  department: editingEvent.resource.specialty || '',
+                  date: editingEvent.resource.date || (editingEvent.start ? format(editingEvent.start, 'yyyy-MM-dd') : ''),
+                  time: editingEvent.resource.rawApp?.time ?? '',
                   procedure: editingEvent.resource.reason,
+                  symptoms: editingEvent.resource.symptoms || editingEvent.resource.reason || '',
+                  notes: editingEvent.resource.notes || editingEvent.resource.visitNotes || '',
                   patientName: editingEvent.resource.patientName,
                   // Map resource fields to NewAppointmentForm props
                   firstName: editingEvent.resource.firstName,
@@ -1913,12 +2966,23 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
         onCancel={handleCancelAppointment}
         onComplete={handleMarkComplete}
         onReschedule={handleOpenReschedule}
+        calendarStatuses={calendarStatuses}
+        onChangeCalendarStatus={handleSelectCalendarStatus}
         onEditNotes={(app) => {
           setIsDetailsModalOpen(false);
           setEditingNotesApp(app);
           setNoteInput(app.resource?.notes || app.resource?.visitNotes || '');
         }}
       />
+
+      {canManageCalendarStatuses && (
+        <CalendarStatusManagerModal
+          isOpen={isStatusManagerOpen}
+          onClose={() => setIsStatusManagerOpen(false)}
+          statuses={calendarStatuses}
+          onSave={handleSaveCalendarStatuses}
+        />
+      )}
 
       <WaitlistModal
         isOpen={isWaitlistModalOpen}
@@ -2018,7 +3082,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
           </div>
           <div className="text-right">
             <h2 className="text-sm font-extrabold text-slate-900">
-              {format(selectedDate, 'EEEE, MMMM d, yyyy')}
+              {format(selectedDate, 'EEEE, d MMMM yyyy')}
             </h2>
             <p className="text-xs text-slate-600 font-semibold mt-0.5">
               Total Scheduled Patients: {filteredAppointments.filter(app => isSameDay(app.start, selectedDate)).length}
@@ -2048,7 +3112,10 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
 
                 {/* Patient & Doctor Info */}
                 <div className="w-1/3 shrink-0 border-r border-slate-200 pr-3 space-y-1">
-                  <div className="font-black text-slate-900 text-sm">{app.resource.patientName}</div>
+                  <div className="font-black text-slate-900 text-sm inline-flex items-center gap-1.5">
+                    <OviaanSourceBadge record={app.resource} size="xs" />
+                    <span>{app.resource.patientName}</span>
+                  </div>
                   {app.resource.patientId && (
                     <div className="text-[11px] font-bold text-slate-700">ID: {app.resource.patientId}</div>
                   )}
@@ -2095,7 +3162,7 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
 
         {/* Print Footer */}
         <div className="border-t border-slate-300 mt-6 pt-2 text-[10px] text-slate-500 flex justify-between">
-          <span>Printed on {format(new Date(), 'PPpp')}</span>
+          <span>Printed on {format(new Date(), 'dd/MM/yyyy, p')}</span>
           <span>Computer Generated Schedule • Confidential Medical Record</span>
         </div>
       </div>
@@ -2221,8 +3288,9 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                     {mobileActionApp.resource.patientName?.charAt(0) || 'P'}
                   </div>
                   <div>
-                    <h3 className="font-extrabold text-slate-900 text-sm">
-                      {mobileActionApp.resource.patientName}
+                    <h3 className="font-extrabold text-slate-900 text-sm inline-flex items-center gap-1.5">
+                      <OviaanSourceBadge record={mobileActionApp.resource} size="xs" />
+                      <span>{mobileActionApp.resource.patientName}</span>
                     </h3>
                     <p className="text-xs text-slate-500 font-medium">
                       {mobileActionApp.resource.time || (mobileActionApp.start ? format(mobileActionApp.start, 'hh:mm a') : '')} • ID: {mobileActionApp.resource.patientId || 'N/A'}
@@ -2268,57 +3336,58 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
                 </button>
 
                 <div className="pt-2">
-                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-1 mb-1.5">
-                    Update Appointment Status
+                  <div className="flex items-center justify-between px-1 mb-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Update Calendar Label &amp; Color
+                    </span>
+                    {canManageCalendarStatuses && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileActionApp(null);
+                          setIsStatusManagerOpen(true);
+                        }}
+                        className="text-[11px] font-bold text-blue-600 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Palette size={12} />
+                        <span>Customize</span>
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleStatusUpdate(mobileActionApp.id, 'arrived');
-                        setMobileActionApp(null);
-                      }}
-                      className="flex items-center gap-2 p-2.5 rounded-xl border border-amber-200 bg-amber-50/60 text-amber-800 font-bold text-xs hover:bg-amber-100 transition-colors cursor-pointer"
-                    >
-                      <UserCheck size={14} className="text-amber-600" />
-                      <span>Mark Arrived</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleStatusUpdate(mobileActionApp.id, 'in-progress');
-                        setMobileActionApp(null);
-                      }}
-                      className="flex items-center gap-2 p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 text-indigo-800 font-bold text-xs hover:bg-indigo-100 transition-colors cursor-pointer"
-                    >
-                      <Stethoscope size={14} className="text-indigo-600" />
-                      <span>With Doctor</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleStatusUpdate(mobileActionApp.id, 'completed');
-                        setMobileActionApp(null);
-                      }}
-                      className="flex items-center gap-2 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 text-emerald-800 font-bold text-xs hover:bg-emerald-100 transition-colors cursor-pointer"
-                    >
-                      <CheckCircle size={14} className="text-emerald-600" />
-                      <span>Checkout</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleStatusUpdate(mobileActionApp.id, 'cancelled');
-                        setMobileActionApp(null);
-                      }}
-                      className="flex items-center gap-2 p-2.5 rounded-xl border border-rose-200 bg-rose-50/60 text-rose-800 font-bold text-xs hover:bg-rose-100 transition-colors cursor-pointer"
-                    >
-                      <XCircle size={14} className="text-rose-600" />
-                      <span>Cancel</span>
-                    </button>
+                    {calendarStatuses.map((st) => {
+                      const activeKey = mobileActionApp.resource?.calendarStatusKey;
+                      const currentBase = String(mobileActionApp.resource?.status || '').toLowerCase();
+                      const isSelected = activeKey
+                        ? activeKey === st.key
+                        : st.baseStatus === currentBase;
+                      return (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => {
+                            handleSelectCalendarStatus(mobileActionApp.id, st);
+                            setMobileActionApp(null);
+                          }}
+                          style={{
+                            borderColor: isSelected ? st.color : getSoftTintBg(st.color, 0.35),
+                            backgroundColor: isSelected
+                              ? getSoftTintBg(st.color, 0.16)
+                              : getSoftTintBg(st.color, 0.06),
+                          }}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer text-left"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0 border border-black/15"
+                              style={{ backgroundColor: st.color }}
+                            />
+                            <span className="truncate text-slate-800">{st.label}</span>
+                          </div>
+                          {isSelected && <Check size={13} className="shrink-0" style={{ color: st.color }} />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -2334,6 +3403,221 @@ const AppointmentManagment = ({ isEmbedded = false, rebookData, onSwitchToList }
           </div>
         )}
       </AnimatePresence>
+
+      {/* Calendar Task Slide-Over Drawer (Images 3 & 4) */}
+      <CalendarTaskDrawer
+        isOpen={taskDrawer.isOpen}
+        initialMode={taskDrawer.mode}
+        initialDate={selectedDate}
+        editingTask={taskDrawer.editingTask}
+        doctors={doctors}
+        currentUser={user}
+        onClose={() => setTaskDrawer({ isOpen: false, mode: 'task', editingTask: null })}
+        onBookAppointment={handleOpenNewAppointmentPage}
+        onSaved={fetchCalendarTasks}
+      />
+
+      {/* Quick Task Details Modal (Complete / Edit / Delete) */}
+      {selectedTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setSelectedTask(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-[#110a3b] text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                  <ListChecks className="w-4 h-4 text-purple-200" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">{selectedTask.title}</h3>
+                  <p className="text-[11px] text-slate-300 capitalize">
+                    {(selectedTask.eventType || 'task').replace(/_/g, ' ')} • {selectedTask.status}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTask(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs sm:text-sm text-slate-700">
+              <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                <CalendarIcon size={15} className="text-[#5B21B6]" />
+                <span>
+                  {selectedTask.date} • {selectedTask.startTime} – {selectedTask.endTime}
+                  {selectedTask.repeat && selectedTask.repeat !== 'none'
+                    ? ` (${selectedTask.repeat})`
+                    : ''}
+                </span>
+              </div>
+              {selectedTask.teamMemberName && (
+                <div className="flex items-center gap-2 text-slate-600">
+                  <User size={15} className="text-[#5B21B6]" />
+                  <span>Assigned to: <strong className="text-slate-900">{selectedTask.teamMemberName}</strong></span>
+                </div>
+              )}
+              {selectedTask.description && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 whitespace-pre-wrap">
+                  {selectedTask.description}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={taskActionLoading}
+                onClick={() => handleDeleteTask(selectedTask._id)}
+                className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 size={14} />
+                <span>Delete</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={taskActionLoading}
+                  onClick={() => {
+                    const taskToEdit = selectedTask;
+                    setSelectedTask(null);
+                    handleOpenTaskDrawer(taskToEdit.eventType || 'task', taskToEdit);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit3 size={14} />
+                  <span>Edit</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={taskActionLoading}
+                  onClick={() => handleToggleTaskComplete(selectedTask)}
+                  className={`px-3.5 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                    selectedTask.status === 'completed'
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  <Check size={14} />
+                  <span>{selectedTask.status === 'completed' ? 'Reopen' : 'Mark Complete'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Read-only Google Calendar Event Details Modal */}
+      {selectedGoogleEvent && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setSelectedGoogleEvent(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-[#137333] text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white text-[#4285F4] font-extrabold text-sm flex items-center justify-center shrink-0">
+                  G
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">{selectedGoogleEvent.title}</h3>
+                  <p className="text-[11px] text-emerald-100 truncate">
+                    Google Calendar{gcalStatus.googleEmail ? ` • ${gcalStatus.googleEmail}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedGoogleEvent(null)}
+                className="p-1.5 rounded-lg text-emerald-100 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs sm:text-sm text-slate-700">
+              <div className="flex items-center gap-2 text-slate-800 font-semibold">
+                <CalendarIcon size={15} className="text-[#137333] shrink-0" />
+                <span>
+                  {selectedGoogleEvent.allDay
+                    ? `${selectedGoogleEvent.startDateYmd || ''} • All day`
+                    : selectedGoogleEvent.start
+                    ? `${format(new Date(selectedGoogleEvent.start), 'EEE, d MMM yyyy • h:mm a')}${
+                        selectedGoogleEvent.end
+                          ? ` – ${format(new Date(selectedGoogleEvent.end), 'h:mm a')}`
+                          : ''
+                      }`
+                    : 'Scheduled Event'}
+                </span>
+              </div>
+
+              {selectedGoogleEvent.location && (
+                <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  <span className="font-bold text-slate-800">Location: </span>
+                  {selectedGoogleEvent.location}
+                </div>
+              )}
+
+              {selectedGoogleEvent.hangoutLink && (
+                <a
+                  href={selectedGoogleEvent.hangoutLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold hover:bg-blue-100 transition-colors"
+                >
+                  <span>Join Google Meet</span>
+                  <ExternalLink size={13} />
+                </a>
+              )}
+
+              {selectedGoogleEvent.description && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 whitespace-pre-wrap max-h-40 overflow-y-auto">
+                  {selectedGoogleEvent.description}
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400">
+                Synced from Google Calendar. Manage or disconnect inside Admin Profile &rarr; Connected Apps.
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+              {selectedGoogleEvent.htmlLink ? (
+                <a
+                  href={selectedGoogleEvent.htmlLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <span>Open in Google</span>
+                  <ExternalLink size={13} />
+                </a>
+              ) : (
+                <span />
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSelectedGoogleEvent(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <style>{`
         @media print {

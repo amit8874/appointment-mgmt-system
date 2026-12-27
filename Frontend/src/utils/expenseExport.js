@@ -1,4 +1,6 @@
 import * as XLSX from 'xlsx';
+import { exportFileSafely } from './mobileExport';
+import { getLocalTodayYMD } from './dateUtils';
 
 const formatDateValue = (rawDate) => {
   if (!rawDate) return '-';
@@ -32,14 +34,11 @@ const createAutoSizedSheet = (rows) => {
 };
 
 const downloadBlob = (blob, filename) => {
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  link.parentNode.removeChild(link);
-  setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  exportFileSafely({
+    bytes: blob,
+    mimeType: blob?.type,
+    filename,
+  });
 };
 
 const saveWorkbook = (workbook, filename) => {
@@ -116,7 +115,7 @@ export const exportEquipmentExpensesExcel = (expenses = []) => {
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, createAutoSizedSheet(rows), 'Equipment Expenses');
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   saveWorkbook(workbook, `Dental_Equipment_Expenses_${dateStr}.xlsx`);
 };
 
@@ -161,7 +160,7 @@ export const exportConsumerProductExpensesExcel = (expenses = []) => {
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, createAutoSizedSheet(rows), 'Consumable Expenses');
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   saveWorkbook(workbook, `Dental_Consumer_Product_Expenses_${dateStr}.xlsx`);
 };
 
@@ -208,7 +207,7 @@ export const exportLabExpensesExcel = (expenses = []) => {
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, createAutoSizedSheet(rows), 'Lab Expenses');
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   saveWorkbook(workbook, `Dental_Lab_Expenses_${dateStr}.xlsx`);
 };
 
@@ -247,7 +246,7 @@ export const exportOtherExpensesExcel = (expenses = []) => {
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, createAutoSizedSheet(rows), 'More Expenses');
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   saveWorkbook(workbook, `More_Clinic_Expenses_${dateStr}.xlsx`);
 };
 
@@ -335,6 +334,6 @@ export const exportUnifiedExpensesExcel = ({ expenses = [], summary = {} }) => {
     XLSX.utils.book_append_sheet(workbook, createAutoSizedSheet(mapUnifiedRows(otherList, false)), 'More Expenses');
   }
 
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   saveWorkbook(workbook, `Unified_Expense_Reports_${dateStr}.xlsx`);
 };

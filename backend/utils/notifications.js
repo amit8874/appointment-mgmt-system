@@ -46,9 +46,10 @@ export const checkSubscriptionExpiry = async () => {
       );
 
       // Notify at 7 days, 3 days, and 1 day before expiry
-      if (daysUntilExpiry === 7 || daysUntilExpiry === 3 || daysUntilExpiry === 1) {
+      const subOrgId = subscription.organizationId?._id || subscription.organizationId;
+      if (subOrgId && (daysUntilExpiry === 7 || daysUntilExpiry === 3 || daysUntilExpiry === 1)) {
         await createNotification(
-          subscription.organizationId._id,
+          subOrgId,
           `Your subscription expires in ${daysUntilExpiry} day${daysUntilExpiry > 1 ? 's' : ''}. Please renew to avoid service interruption.`,
           'warning',
           'subscription'
@@ -75,12 +76,14 @@ export const checkSubscriptionExpiry = async () => {
       }
 
       // Create notification
-      await createNotification(
-        org._id,
-        'Your subscription has expired. Please renew to continue using the service.',
-        'error',
-        'subscription'
-      );
+      if (org?._id) {
+        await createNotification(
+          org._id,
+          'Your subscription has expired. Please renew to continue using the service.',
+          'error',
+          'subscription'
+        );
+      }
     }
 
     console.log(`Checked ${subscriptionsExpiring.length} expiring subscriptions and ${expiredSubscriptions.length} expired subscriptions`);
@@ -154,8 +157,11 @@ export const checkUsageLimits = async () => {
       .populate('organizationId');
 
     for (const subscription of subscriptions) {
+      const orgId = subscription.organizationId?._id || subscription.organizationId;
+      if (!orgId) continue;
       const limits = subscription.limits;
       const usage = subscription.usage;
+      if (!limits || !usage) continue;
 
       // Check each limit
       const checks = [
@@ -166,21 +172,21 @@ export const checkUsageLimits = async () => {
       ];
 
       for (const check of checks) {
-        if (check.limit === -1) continue; // Unlimited
+        if (!check.limit || check.limit === -1) continue; // Unlimited or invalid
 
-        const percentage = (check.usage / check.limit) * 100;
+        const percentage = ((check.usage || 0) / check.limit) * 100;
 
         // Warn at 80% and 95%
         if (percentage >= 95 && percentage < 100) {
           await createNotification(
-            subscription.organizationId._id,
+            orgId,
             `Warning: You've used ${percentage.toFixed(0)}% of your ${check.feature} limit. Please upgrade your plan to avoid service interruption.`,
             'warning',
             'subscription'
           );
         } else if (percentage >= 80 && percentage < 95) {
           await createNotification(
-            subscription.organizationId._id,
+            orgId,
             `You've used ${percentage.toFixed(0)}% of your ${check.feature} limit. Consider upgrading your plan.`,
             'info',
             'subscription'

@@ -10,6 +10,7 @@ import OTPModal from './OTPModal';
 import UserDetailsPage from './UserDetailsPage';
 import AppointmentReviewPage from './AppointmentReviewPage';
 import BookingConfirmationPage from './BookingConfirmationPage';
+import { getLocalTodayYMD } from '../../utils/dateUtils';
 
 // Utility function to get days string from availability
 const getDaysString = (availability) => {
@@ -64,7 +65,7 @@ const specialties = [
 
 const BookingModal = ({ doctor, isOpen, onClose, onBookingSuccess, initialSelectedDate, initialSelectedSlot, isLoggedIn, onRequireLogin, initialStep = 1, userDetails }) => {
   const [step, setStep] = useState(initialStep);
-  const [selectedDate, setSelectedDate] = useState(initialSelectedDate || new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState(initialSelectedDate || getLocalTodayYMD());
   const [selectedSlot, setSelectedSlot] = useState(initialSelectedSlot || '');
   const [reason, setReason] = useState('');
   const [symptoms, setSymptoms] = useState('');
@@ -171,7 +172,7 @@ const BookingModal = ({ doctor, isOpen, onClose, onBookingSuccess, initialSelect
 
   const resetModal = () => {
     setStep(initialStep || 1);
-    setSelectedDate(initialSelectedDate || new Date().toISOString().split('T')[0]);
+    setSelectedDate(initialSelectedDate || getLocalTodayYMD());
     setSelectedSlot(initialSelectedSlot || '');
     setReason('');
     setSymptoms('');

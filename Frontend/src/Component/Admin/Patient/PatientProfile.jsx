@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { getServerUrl } from '../../../services/api';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   Mail,
@@ -64,14 +65,23 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
-  MoreHorizontal
+  MoreHorizontal,
+  UserPlus
 } from 'lucide-react';
-import api, { patientApi, appointmentApi, medicalRecordApi, emailApi, whatsappApi, prescriptionTemplateApi, invoiceTemplateApi, organizationApi, centralDoctorApi, billingApi, authApi, patientProgressImageApi, patientProgressComparisonApi, translationApi, clinicalNoteApi, progressNoteApi, followUpReminderApi } from '../../../services/api';
+import api, { patientApi, appointmentApi, medicalRecordApi, emailApi, whatsappApi, prescriptionTemplateApi, invoiceTemplateApi, organizationApi, centralDoctorApi, billingApi, authApi, patientProgressImageApi, patientProgressComparisonApi, translationApi, clinicalNoteApi, patientNoteApi, progressNoteApi, followUpReminderApi, dentistApi } from '../../../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
-import { getToothLabel, sanitizeNumericInput } from './dentalUtils';
+import {
+  getToothLabel,
+  sanitizeNumericInput,
+  mergeServiceSuggestions,
+  STANDARD_DENTAL_PROCEDURES,
+} from './dentalUtils';
+import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 import { format } from 'date-fns';
 import { calculateInvoiceTotals, formatDateDMY } from '../../../utils/billingCalculations';
+import { resolveDisplayPatientNames } from '../../../utils/patientNameUtils';
+import { formatDateToYMD, getLocalTodayYMD, formatLocalDateTimeInput } from '../../../utils/dateUtils';
 import { normalizePharmacyInvoice } from '../../../utils/pharmacyInvoiceCalculator';
 import PrescriptionModal from './PrescriptionModal';
 import DentalPrescriptionModal from './DentalPrescriptionModal';
@@ -86,6 +96,7 @@ import AddPharmacyMedicineBillModal from './AddPharmacyMedicineBillModal';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import DentalBillingCreatorModal from './DentalBillingCreatorModal';
 import Pagination from '../../../components/common/Pagination';
+import DateInput from '../../../components/common/DateInput';
 import AddFollowUpReminderModal from '../../../components/reminders/AddFollowUpReminderModal';
 import DentalChart from './DentalChart';
 import DentalTreatmentTab from './DentalTreatmentTab';
@@ -93,6 +104,17 @@ import DentalImagesTab from './DentalImagesTab';
 import ToothHistoryTab from './ToothHistoryTab';
 import LabWorkTab from './LabWorkTab';
 import MobileAppNavigation from '../../../components/common/MobileAppNavigation';
+import QuickNoteModal from '../../../components/Shared/QuickNoteModal';
+import UnifiedNoteModal, {
+  ClinicalNoteRichCard,
+  NoteShareDialog,
+  NoteViewerModal,
+} from '../../../components/Shared/UnifiedNoteModal';
+import TabOverview from './TabOverview';
+import TabPersonalInfo from './TabPersonalInfo';
+import NewAppointmentForm from '../NewAppointmentForm';
+import AdminSidebar from '../AdminSidebar';
+import OviaanSourceBadge from '../../../components/common/OviaanSourceBadge';
 
 // --- Utility Components ---
 
@@ -101,8 +123,7 @@ const getImageUrl = (path) => {
   const pathStr = typeof path === 'string' ? path : (path?.url || path?.src || String(path || ''));
   if (!pathStr || pathStr === '[object Object]') return null;
   if (pathStr.startsWith('data:') || pathStr.startsWith('http://') || pathStr.startsWith('https://') || pathStr.startsWith('blob:')) return pathStr;
-  const baseUrl = import.meta.env.VITE_API_URL || '';
-  const serverUrl = baseUrl.replace(/\/api$/, '') || 'http://localhost:5000';
+  const serverUrl = getServerUrl();
   const cleanPath = pathStr.startsWith('/') ? pathStr : `/${pathStr}`;
   return `${serverUrl}${cleanPath}`;
 };
@@ -419,309 +440,6 @@ const InfoItem = ({ label, value, icon: Icon }) => (
 
 // --- Tab Content Renderers ---
 
-const TabPersonalInfo = ({ data, appointments = [], onEdit, onRebook, user, onNavigateTab, availableTabs = [] }) => {
-  const [activeVisitDropdown, setActiveVisitDropdown] = useState(null);
-
-  const defaultNavSections = [
-    { key: 'prescriptions', name: 'Prescriptions', icon: Pill },
-    { key: 'appointments', name: 'Appointments', icon: CalendarIcon },
-    { key: 'treatment-plan', name: 'Treatment Plan', icon: ClipboardList },
-    { key: 'billing', name: 'Billing', icon: IndianRupee },
-    { key: 'dental-chart', name: 'Dental Chart', icon: Smile },
-    { key: 'dental-images', name: 'Dental Images', icon: Image },
-    { key: 'tooth-history', name: 'Tooth History', icon: History },
-    { key: 'follow-ups', name: 'Follow-ups', icon: Bell },
-    { key: 'lab-work', name: 'Lab Work', icon: FlaskConical },
-    { key: 'clinical-notes', name: 'Clinical Notes', icon: StickyNote },
-    { key: 'other', name: 'Other', icon: MoreHorizontal }
-  ];
-
-  const visitNavSections = availableTabs.length > 0
-    ? availableTabs.filter(t => t.key !== 'personal')
-    : defaultNavSections;
-
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-0 border-t border-slate-200 mt-2 lg:mt-4 bg-white/50 rounded-b-3xl">
-      {/* Column 1: Basic Details */}
-      <div className="p-3 sm:p-6">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-xs sm:text-sm font-normal text-indigo-900 flex items-center gap-1.5 tracking-wider uppercase">
-            <User size={14} className="text-indigo-400" /> Basic Details
-          </h3>
-          <button onClick={onEdit} className="text-slate-400 hover:text-indigo-600"><Edit2 size={13} /></button>
-        </div>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-2 mb-4">
-          <InfoItem label="Full Name" value={data.fullName || `${data.firstName || ''} ${data.lastName || ''}`.trim()} />
-          <InfoItem label="Date of Birth" value={data.dateOfBirth ? formatDateDMY(data.dateOfBirth) : 'N/A'} />
-          <InfoItem label="Gender" value={data.gender} />
-          <InfoItem label="Blood Group" value={data.bloodGroup} />
-          <InfoItem label="Religion" value={data.religion} />
-          <InfoItem label="Age" value={data.age ? `${data.age} ${data.ageType || 'Year'}` : 'N/A'} />
-          <div className="col-span-2">
-            <InfoItem label="Appointment Date" value={(() => {
-              const d = data.appointmentDate || data.lastVisit || (appointments && appointments[0]?.date);
-              if (!d) return 'N/A';
-              return formatDateDMY(d);
-            })()} />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between mb-3 pt-2 border-t border-slate-100">
-          <h3 className="text-xs sm:text-sm font-normal text-indigo-900 flex items-center gap-1.5 tracking-wider uppercase">
-            <div className="p-1 bg-indigo-50 rounded"><Phone size={13} className="text-indigo-600" /></div> Contact Information
-          </h3>
-        </div>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-          <InfoItem label="Main Contact" value={data.contactNumber || data.mobile} icon={Phone} />
-          <InfoItem label="Alternate Mobile" value={data.alternateMobile || data.alternatePhone} icon={Phone} />
-          <div className="col-span-2">
-            <InfoItem label="Email Address" value={data.email} icon={Mail} />
-          </div>
-          <div className="col-span-2 py-0.5">
-            <span className="text-[10px] font-normal text-slate-400 uppercase tracking-wider block mb-0.5">Residential Address</span>
-            <p className="text-slate-800 font-normal text-xs">
-              {[data.address, data.city, data.state, data.zip].filter(Boolean).join(', ') || 'N/A'}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Column 2: Past Visits Timeline */}
-      <div className="border-l-2 border-r-2 border-black/90 p-6 relative">
-        <div className="flex items-center gap-2 mb-6">
-          <CalendarIcon size={16} className="text-indigo-400" />
-          <h3 className="text-sm font-bold text-indigo-900 tracking-widest uppercase">Past Visits</h3>
-        </div>
-
-        <div className="relative border-l-2 border-black ml-4 space-y-10 py-6 min-h-[300px]">
-          {/* Active appts logic */}
-          {(() => {
-            const activeAppts = appointments.filter(a => ['confirmed', 'pending', 'scheduled'].includes(a.status?.toLowerCase()));
-            if (activeAppts.length === 0) {
-              return (
-                <div className="relative flex items-center">
-                  <div className="absolute -left-[11px] w-5 h-5 bg-emerald-500 rounded-full border-4 border-white"></div>
-                  <div className="w-8 border-b-2 border-black"></div>
-                  <span className="ml-2 px-3 py-1 bg-slate-100/50 text-slate-400 font-bold text-sm rounded-lg backdrop-blur-sm shadow-sm border border-slate-100">No active appointments</span>
-                </div>
-              );
-            }
-            return activeAppts.map(appt => {
-              const isDropdownOpen = activeVisitDropdown === appt._id;
-              const formattedDate = appt.date ? new Date(appt.date).toLocaleDateString() : 'N/A';
-
-              return (
-                <div key={appt._id} className="relative flex items-center">
-                  <div className="absolute -left-[11px] w-5 h-5 bg-emerald-500 rounded-full border-4 border-white shadow-sm"></div>
-                  <div className="w-8 border-b-2 border-black"></div>
-                  
-                  <div className="ml-2 relative flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setActiveVisitDropdown(isDropdownOpen ? null : appt._id)}
-                      className="group flex items-center gap-2 px-3 py-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl transition-all cursor-pointer shadow-sm active:scale-95"
-                      title="Click to jump to a patient section for this visit date"
-                    >
-                      <span className="font-extrabold text-slate-800 group-hover:text-indigo-900 text-xs tracking-tight">
-                        {formattedDate} {appt.time ? `at ${appt.time}` : ''}
-                      </span>
-                      <ChevronDown size={14} className={`text-slate-400 group-hover:text-indigo-600 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
-                    </button>
-
-                    <span className="px-2 py-0.5 bg-emerald-100 text-emerald-600 text-[10px] font-bold uppercase tracking-widest rounded-full shadow-sm">
-                      {appt.status?.toLowerCase() === 'pending' ? 'Confirmed' : (appt.status || 'Confirmed')}
-                    </span>
-
-                    {/* Dropdown Menu */}
-                    {isDropdownOpen && (
-                      <>
-                        <div className="fixed inset-0 z-40" onClick={() => setActiveVisitDropdown(null)} />
-                        <div className="absolute left-0 top-full mt-2 z-50 bg-white border border-slate-200/90 rounded-2xl shadow-2xl p-2 w-64 animate-fade space-y-1">
-                          <div className="px-3 py-2 border-b border-slate-100 flex justify-between items-center bg-slate-50/70 rounded-t-xl">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Go to section for visit:</span>
-                            <span className="text-[9px] font-black text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-md border border-indigo-200">
-                              {formattedDate}
-                            </span>
-                          </div>
-
-                          <div className="max-h-64 overflow-y-auto custom-scrollbar py-1 space-y-0.5">
-                            {visitNavSections.map(sec => (
-                              <button
-                                key={sec.key}
-                                type="button"
-                                onClick={() => {
-                                  setActiveVisitDropdown(null);
-                                  if (onNavigateTab) {
-                                    onNavigateTab(sec.key, appt.date);
-                                  }
-                                }}
-                                className="w-full flex items-center gap-2.5 px-3 py-2 text-left rounded-xl text-xs font-black uppercase tracking-wider text-slate-700 hover:text-indigo-950 hover:bg-indigo-50/80 transition-colors group cursor-pointer"
-                              >
-                                <sec.icon size={15} className="text-slate-400 group-hover:text-indigo-600 shrink-0" />
-                                <span>{sec.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            });
-          })()}
-
-          {/* Past appts */}
-          {appointments.filter(a => !['confirmed', 'pending', 'scheduled'].includes(a.status?.toLowerCase())).slice(0, 5).map(appt => {
-            const isDropdownOpen = activeVisitDropdown === appt._id;
-            const formattedDate = appt.date ? new Date(appt.date).toLocaleDateString() : 'N/A';
-
-            return (
-              <div key={appt._id} className="relative flex items-center">
-                <div className="absolute -left-[11px] w-5 h-5 bg-indigo-600 rounded-full border-4 border-white shadow-sm"></div>
-                <div className="w-8 border-b-2 border-black"></div>
-                
-                <div className="ml-2 relative flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setActiveVisitDropdown(isDropdownOpen ? null : appt._id)}
-                    className="group flex items-center gap-2 px-3 py-1.5 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl transition-all cursor-pointer shadow-sm active:scale-95"
-                    title="Click to jump to a patient section for this visit date"
-                  >
-                    <span className="font-extrabold text-slate-800 group-hover:text-indigo-900 text-xs tracking-tight">
-                      {formattedDate} {appt.time ? `at ${appt.time}` : ''}
-                    </span>
-                    <ChevronDown size={14} className={`text-slate-400 group-hover:text-indigo-600 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
-                  </button>
-
-                  <span className="px-2 py-0.5 bg-blue-100 text-blue-600 text-[10px] font-bold uppercase tracking-widest rounded-full shadow-sm">
-                    {appt.status || 'Completed'}
-                  </span>
-
-                  {/* Dropdown Menu */}
-                  {isDropdownOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setActiveVisitDropdown(null)} />
-                      <div className="absolute left-0 top-full mt-2 z-50 bg-white border border-slate-200/90 rounded-2xl shadow-2xl p-2 w-64 animate-fade space-y-1">
-                        <div className="px-3 py-2 border-b border-slate-100 flex justify-between items-center bg-slate-50/70 rounded-t-xl">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Go to section for visit:</span>
-                          <span className="text-[9px] font-black text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-md border border-indigo-200">
-                            {formattedDate}
-                          </span>
-                        </div>
-
-                        <div className="max-h-64 overflow-y-auto custom-scrollbar py-1 space-y-0.5">
-                          {visitNavSections.map(sec => (
-                            <button
-                              key={sec.key}
-                              type="button"
-                              onClick={() => {
-                                setActiveVisitDropdown(null);
-                                if (onNavigateTab) {
-                                  onNavigateTab(sec.key, appt.date);
-                                }
-                              }}
-                              className="w-full flex items-center gap-2.5 px-3 py-2 text-left rounded-xl text-xs font-black uppercase tracking-wider text-slate-700 hover:text-indigo-950 hover:bg-indigo-50/80 transition-colors group cursor-pointer"
-                            >
-                              <sec.icon size={15} className="text-slate-400 group-hover:text-indigo-600 shrink-0" />
-                              <span>{sec.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Column 3: Vitals & Medical */}
-      <div className="p-6">
-        {user?.role !== 'receptionist' && (
-          <div className="mb-8">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold text-indigo-900 flex items-center gap-2 tracking-widest uppercase">
-                <div className="p-1.5 bg-indigo-50 rounded-lg"><Heart size={14} className="text-indigo-600" /></div> Vitals & Metrics
-              </h3>
-            </div>
-            <div className="flex items-center justify-between border-b-4 border-black pb-4">
-              <div className="flex flex-col border-r border-slate-200 pr-4">
-                <span className="text-xl font-bold text-slate-800">
-                  {(() => {
-                    const h = parseFloat(data.vitals?.height || data.height || 0) / 100;
-                    const w = parseFloat(data.vitals?.weight || data.weight || 0);
-                    return (h > 0 && w > 0) ? (w / (h * h)).toFixed(1) : '--';
-                  })()}
-                </span>
-                <span className="text-[10px] text-slate-400 font-bold uppercase">BMI</span>
-              </div>
-              <div className="flex flex-col border-r border-slate-200 px-4">
-                <span className="text-xl font-bold text-slate-800">{data.vitals?.weight || data.weight || '--'} <span className="text-sm">kg</span></span>
-                <span className="text-[10px] text-slate-400 font-bold uppercase">Weight</span>
-              </div>
-              <div className="flex flex-col border-r border-slate-200 px-4">
-                <span className="text-xl font-bold text-slate-800">{data.vitals?.height || data.height || '--'} <span className="text-sm">cm</span></span>
-                <span className="text-[10px] text-slate-400 font-bold uppercase">Height</span>
-              </div>
-              <div className="flex flex-col pl-4">
-                <span className="text-xl font-bold text-slate-800">{data.vitals?.bloodPressure || data.bloodPressure || '--'}</span>
-                <span className="text-[10px] text-slate-400 font-bold uppercase">Blood pressure</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-bold text-indigo-900 flex items-center gap-2 tracking-widest uppercase">
-              <div className="p-1.5 bg-indigo-50 rounded-lg"><Shield size={14} className="text-indigo-600" /></div> Emergency Contact
-            </h3>
-            <button onClick={onEdit} className="text-slate-400 hover:text-indigo-600"><Edit2 size={14} /></button>
-          </div>
-          <div className="flex items-center justify-between border-b-4 border-black pb-4">
-            <InfoItem label="Contact Person" value={data.emergencyContact} icon={User} />
-            <InfoItem label="Emergency Phone" value={data.emergencyPhone} icon={Phone} />
-          </div>
-        </div>
-
-        {user?.role !== 'receptionist' && (
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold text-indigo-900 flex items-center gap-2 tracking-widest uppercase">
-                <div className="p-1.5 bg-indigo-50 rounded-lg"><BookOpen size={14} className="text-indigo-600" /></div> Conditions & Allergies
-              </h3>
-              <button onClick={onEdit} className="text-slate-400 hover:text-indigo-600"><Edit2 size={14} /></button>
-            </div>
-            <div className="space-y-4 border-l-4 border-black pl-4 py-2">
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Past Medical History</span>
-                <div className="bg-slate-50 border border-slate-100 p-2 rounded text-sm text-slate-600 font-medium">
-                  {data.pastMedicalHistory || data.medicalHistory || 'No history recorded'}
-                </div>
-              </div>
-              <div>
-                <span className="text-[10px] font-bold text-rose-500 uppercase tracking-wider block mb-1">Known Allergies</span>
-                <div className="bg-rose-50 border border-rose-100 p-2 rounded text-sm text-rose-600 font-medium italic">
-                  {data.allergies || 'None reported'}
-                </div>
-              </div>
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Current Medications</span>
-                <div className="bg-slate-50 border border-slate-100 p-2 rounded text-sm text-slate-600 font-medium">
-                  {data.currentMedications || 'None recorded'}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
-
 // --- Reusable Form Field Components ---
 const Field = ({ label, value, onChange, type = 'text', options }) => (
   <div className="flex flex-col gap-1">
@@ -734,6 +452,12 @@ const Field = ({ label, value, onChange, type = 'text', options }) => (
       >
         {options.map(o => <option key={o} value={o}>{o || '-- Select --'}</option>)}
       </select>
+    ) : type === 'date' ? (
+      <DateInput
+        value={value}
+        onChange={onChange}
+        className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+      />
     ) : (
       <input
         type={type}
@@ -765,40 +489,40 @@ const EditProfileModal = ({ data, appointments = [], onClose, onSave }) => {
 
   const initialApptDate = (() => {
     if (activeAppt?.date) {
-      try {
-        const d = new Date(activeAppt.date);
-        if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-      } catch (e) {}
-      return activeAppt.date;
+      return formatDateToYMD(activeAppt.date) || activeAppt.date;
     }
     if (data.appointmentDate) {
-      try {
-        const d = new Date(data.appointmentDate);
-        if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-      } catch (e) {}
-      return data.appointmentDate;
+      return formatDateToYMD(data.appointmentDate) || data.appointmentDate;
     }
     if (data.lastVisit) {
-      try {
-        const d = new Date(data.lastVisit);
-        if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-      } catch (e) {}
-      return data.lastVisit;
+      return formatDateToYMD(data.lastVisit) || data.lastVisit;
     }
     return '';
   })();
 
   const initialApptTime = activeAppt?.time || data.appointmentTime || '';
   const initialApptId = activeAppt?._id || '';
+  const cleanInitialNames = resolveDisplayPatientNames(data);
 
   const [form, setForm] = useState({
     appointmentDate: initialApptDate,
     appointmentTime: initialApptTime,
     appointmentId: initialApptId,
     patientId: data.patientId || '',
-    designation: data.designation || '',
-    firstName: data.firstName || '',
-    lastName: data.lastName || '',
+    designation: cleanInitialNames.designation || '',
+    firstName: cleanInitialNames.firstName || '',
+    middleName: cleanInitialNames.middleName || '',
+    lastName: cleanInitialNames.lastName || '',
+    preferredName: data.preferredName || '',
+    dateOfBirth: data.dateOfBirth ? formatDateToYMD(data.dateOfBirth) : '',
+    sex: data.sex || '',
+    preferredLanguage: data.preferredLanguage || 'English',
+    dateFirstSeen: data.dateFirstSeen || '',
+    relationshipStatus: data.relationshipStatus || '',
+    employmentStatus: data.employmentStatus || '',
+    ethnicity: data.ethnicity || '',
+    patientNotes: data.patientNotes || '',
+    alternateEmail: data.alternateEmail || '',
     age: data.age || '',
     ageType: data.ageType || 'Year',
     gender: data.gender || '',
@@ -836,14 +560,16 @@ const EditProfileModal = ({ data, appointments = [], onClose, onSave }) => {
         lastVisit: form.appointmentDate,
         fullName: (() => {
           const designation = form.designation ? form.designation.trim() : '';
-          let firstName = form.firstName.trim();
+          const firstName = form.firstName.trim();
+          const middleName = (form.middleName || '').trim();
           const lastName = form.lastName.trim();
+          const nameBody = [firstName, middleName, lastName].filter(Boolean).join(' ');
 
           if (designation && firstName.toUpperCase().startsWith(designation.toUpperCase().replace(/\./g, ''))) {
-            return `${firstName} ${lastName}`.trim();
+            return nameBody;
           }
 
-          return `${designation ? designation + ' ' : ''}${firstName} ${lastName}`.trim();
+          return `${designation ? designation + ' ' : ''}${nameBody}`.trim();
         })(),
         contactNumber: form.mobile,
         alternateMobile: form.alternateMobile,
@@ -887,7 +613,19 @@ const EditProfileModal = ({ data, appointments = [], onClose, onSave }) => {
               <Field label="Age" value={form.age} onChange={set('age')} type="number" />
               <Field label="Age Type" value={form.ageType} onChange={set('ageType')} options={['Year', 'Month', 'Days']} />
               <Field label="Blood Group" value={form.bloodGroup} onChange={set('bloodGroup')} options={['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']} />
+              <Field label="Middle Name" value={form.middleName} onChange={set('middleName')} />
+              <Field label="Preferred Name" value={form.preferredName} onChange={set('preferredName')} />
+              <Field label="Date of Birth" value={form.dateOfBirth} onChange={set('dateOfBirth')} type="date" />
+              <Field label="Sex" value={form.sex} onChange={set('sex')} options={['', 'Male', 'Female', 'Intersex', 'Other']} />
+              <Field label="Preferred Language" value={form.preferredLanguage} onChange={set('preferredLanguage')} />
+              <Field label="Date First Seen" value={form.dateFirstSeen} onChange={set('dateFirstSeen')} type="date" />
+              <Field label="Relationship Status" value={form.relationshipStatus} onChange={set('relationshipStatus')} options={['', 'Single', 'Married', 'Divorced', 'Widowed', 'Other']} />
+              <Field label="Employment Status" value={form.employmentStatus} onChange={set('employmentStatus')} options={['', 'Employed', 'Self-Employed', 'Student', 'Retired', 'Unemployed', 'Other']} />
+              <Field label="Ethnicity" value={form.ethnicity} onChange={set('ethnicity')} />
               <Field label="Religion" value={form.religion} onChange={set('religion')} options={['', 'Hindu', 'Muslim', 'Sikh', 'Christian', 'Jain', 'Buddhist', 'Other']} />
+              <div className="col-span-2 md:col-span-4">
+                <TextArea label="Patient Notes" value={form.patientNotes} onChange={set('patientNotes')} />
+              </div>
             </div>
           </section>
 
@@ -922,6 +660,7 @@ const EditProfileModal = ({ data, appointments = [], onClose, onSave }) => {
               <Field label="Mobile Number (Primary)" value={form.mobile} onChange={set('mobile')} type="tel" />
               <Field label="Alternate Mobile Number (Record Only)" value={form.alternateMobile} onChange={set('alternateMobile')} type="tel" />
               <Field label="Email Address" value={form.email} onChange={set('email')} type="email" />
+              <Field label="Alternate Email" value={form.alternateEmail} onChange={set('alternateEmail')} type="email" />
               <Field label="Address" value={form.address} onChange={set('address')} />
               <Field label="City" value={form.city} onChange={set('city')} />
               <Field label="State" value={form.state} onChange={set('state')} />
@@ -1680,7 +1419,50 @@ const TabPrescriptions = ({ appointments = [], medicalRecords = [], onNewPrescri
   );
 };
 
-const TabAppointments = ({ appointments, onRebook, onReschedule, onCancel }) => {
+const TabAppointments = ({ appointments, patientId, patient, onRebook, onReschedule, onCancel, refreshTrigger = 0 }) => {
+  const [patientNotes, setPatientNotes] = useState([]);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
+  const [noteTargetAppt, setNoteTargetAppt] = useState(null);
+  const [editingNote, setEditingNote] = useState(null);
+  const [viewingNote, setViewingNote] = useState(null);
+  const [sharingNote, setSharingNote] = useState(null);
+  const [clinicName, setClinicName] = useState('Oviaan Clinic');
+
+  const fetchPatientNotes = React.useCallback(async () => {
+    if (!patientId) return;
+    try {
+      setNotesLoading(true);
+      const res = await patientNoteApi.list(patientId);
+      setPatientNotes(res?.notes || []);
+    } catch (err) {
+      console.error('Failed to fetch patient notes:', err);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, [patientId]);
+
+  useEffect(() => {
+    fetchPatientNotes();
+  }, [fetchPatientNotes, refreshTrigger]);
+
+  useEffect(() => {
+    api.get('/organizations/current').then(r => {
+      if (r?.data?.name) setClinicName(r.data.name);
+    }).catch(() => {});
+  }, []);
+
+  const handleDeleteApptNote = async (noteId) => {
+    if (!window.confirm('Are you sure you want to delete this note?')) return;
+    try {
+      await patientNoteApi.delete(patientId, noteId);
+      toast.success('Note deleted');
+      fetchPatientNotes();
+    } catch (err) {
+      toast.error('Failed to delete note');
+    }
+  };
+
   const upcoming = appointments.filter(a => a.status?.toLowerCase() === 'pending' || a.status?.toLowerCase() === 'confirmed');
   const past = appointments.filter(a => a.status?.toLowerCase() === 'completed' || a.status?.toLowerCase() === 'cancelled');
 
@@ -1697,7 +1479,7 @@ const TabAppointments = ({ appointments, onRebook, onReschedule, onCancel }) => 
               <CalendarIcon size={16} />
             </div>
             <div>
-              <p className="font-normal text-xs sm:text-sm text-slate-800">{new Date(appt.date).toLocaleDateString()} at {appt.time}</p>
+              <p className="font-normal text-xs sm:text-sm text-slate-800">{formatDateDMY(appt.date)} at {appt.time}</p>
               <p className="text-[11px] text-slate-500 font-normal flex items-center mt-0.5">
                 <Stethoscope size={11} className="mr-1" /> {appt.doctorName} ({appt.specialty || 'General'})
               </p>
@@ -1748,10 +1530,28 @@ const TabAppointments = ({ appointments, onRebook, onReschedule, onCancel }) => 
   };
 
   return (
-    <div className="space-y-3 sm:space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* Top Action Bar with Create Note */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+        <div>
+          <h3 className="text-sm sm:text-base font-semibold text-slate-800">Appointments &amp; Notes</h3>
+          <p className="text-[11px] text-slate-400">Manage scheduled visits and follow-up / call notes for this patient</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setNoteTargetAppt(null);
+            setIsNoteModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-indigo-600/20 cursor-pointer"
+        >
+          <Plus size={14} /> Create Note
+        </button>
+      </div>
+
       <div>
         <div className="flex items-center justify-between mb-2 sm:mb-3">
-          <h3 className="text-sm sm:text-base font-normal text-slate-800">Current & Upcoming</h3>
+          <h3 className="text-sm sm:text-base font-normal text-slate-800">Current &amp; Upcoming</h3>
           <span className="px-2 py-0.5 bg-indigo-100 text-indigo-600 rounded text-[10px] font-normal">{upcoming.length}</span>
         </div>
         <div className="space-y-2">
@@ -1773,6 +1573,89 @@ const TabAppointments = ({ appointments, onRebook, onReschedule, onCancel }) => 
           {past.map(appt => <AppointmentItem key={appt._id} appt={appt} />)}
         </div>
       </div>
+
+      {/* Patient Notes Section (synced across New Appointment, Directory, Profile, and Notes Page) */}
+      <div className="pt-3 border-t border-slate-100">
+        <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center gap-2">
+            <StickyNote size={15} className="text-indigo-600" />
+            <h3 className="text-sm sm:text-base font-normal text-slate-800">Patient Notes</h3>
+            <span className="px-2 py-0.5 bg-indigo-100 text-indigo-600 rounded text-[10px] font-normal">{patientNotes.length}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setNoteTargetAppt(null);
+              setIsNoteModalOpen(true);
+            }}
+            className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline flex items-center gap-1 cursor-pointer"
+          >
+            <Plus size={12} /> Add Note
+          </button>
+        </div>
+
+        {notesLoading ? (
+          <div className="py-6 flex items-center justify-center text-slate-400 text-xs gap-2">
+            <Loader2 size={14} className="animate-spin" /> Loading patient notes...
+          </div>
+        ) : patientNotes.length > 0 ? (
+          <div className="space-y-4">
+            {patientNotes.map((n) => (
+              <ClinicalNoteRichCard
+                key={n._id}
+                note={n}
+                onView={(noteObj) => setViewingNote(noteObj)}
+                onEdit={(noteObj) => {
+                  setEditingNote(noteObj);
+                  setNoteTargetAppt(null);
+                  setIsNoteModalOpen(true);
+                }}
+                onSend={(noteObj) => setSharingNote(noteObj)}
+                onDelete={handleDeleteApptNote}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="text-center py-6 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+            <p className="text-slate-400 text-xs">No notes recorded for this patient yet. Click "Create Note" to add one.</p>
+          </div>
+        )}
+      </div>
+
+      <UnifiedNoteModal
+        isOpen={isNoteModalOpen}
+        onClose={() => {
+          setIsNoteModalOpen(false);
+          setNoteTargetAppt(null);
+          setEditingNote(null);
+        }}
+        patient={patient}
+        patientId={patientId}
+        note={editingNote}
+        appointment={noteTargetAppt}
+        noteScope="patient"
+        onSaved={() => fetchPatientNotes()}
+      />
+
+      <NoteViewerModal
+        isOpen={Boolean(viewingNote)}
+        onClose={() => setViewingNote(null)}
+        note={viewingNote}
+        patient={patient}
+        onEdit={(noteObj) => {
+          setEditingNote(noteObj);
+          setIsNoteModalOpen(true);
+        }}
+        onSend={(noteObj) => setSharingNote(noteObj)}
+      />
+
+      <NoteShareDialog
+        isOpen={Boolean(sharingNote)}
+        onClose={() => setSharingNote(null)}
+        note={sharingNote}
+        patient={patient}
+        clinicName={clinicName}
+      />
     </div>
   );
 };
@@ -1786,7 +1669,7 @@ const CancelAppointmentModal = ({ appointment, patient, onClose, onSuccess }) =>
   const patientName = appointment.patientName || `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim() || patient?.name || 'Patient';
   const patientPhone = appointment.patientPhone || patient?.mobile || patient?.phone || '';
   const doctorName = appointment.doctorName || 'Doctor';
-  const formattedDate = appointment.date ? new Date(appointment.date).toLocaleDateString() : 'N/A';
+  const formattedDate = appointment.date ? formatDateDMY(appointment.date) : 'N/A';
 
   const handleConfirmCancel = async () => {
     setCancelling(true);
@@ -1891,13 +1774,7 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
   const [loadingDoctors, setLoadingDoctors] = useState(true);
   const [selectedDoctorId, setSelectedDoctorId] = useState(appointment?.doctorId || '');
   const [appointmentDate, setAppointmentDate] = useState(() => {
-    if (appointment?.date) {
-      try {
-        const d = new Date(appointment.date);
-        if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-      } catch (e) {}
-    }
-    return new Date().toISOString().split('T')[0];
+    return (appointment?.date && formatDateToYMD(appointment.date)) || getLocalTodayYMD();
   });
   const [appointmentTime, setAppointmentTime] = useState(appointment?.time || '');
   const [availableSlots, setAvailableSlots] = useState([]);
@@ -1905,7 +1782,9 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
   const [slotError, setSlotError] = useState('');
   const [reason, setReason] = useState(appointment?.reason || '');
   const [notes, setNotes] = useState(appointment?.notes || '');
-  const [sendWhatsAppToPatient, setSendWhatsAppToPatient] = useState(true);
+  const [sendWhatsAppToPatient, setSendWhatsAppToPatient] = useState(() =>
+    Boolean(appointment?.patientPhone || patient?.mobile || patient?.phone)
+  );
   const [sendWhatsAppToDoctor, setSendWhatsAppToDoctor] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -1974,26 +1853,22 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
       toast.error('Please select an appointment date');
       return;
     }
-    if (!appointmentTime) {
-      toast.error('Please select a time slot');
-      return;
-    }
 
     setSubmitting(true);
     try {
       await appointmentApi.reschedule(appointment._id, {
         appointmentDate,
-        appointmentTime,
+        appointmentTime: appointmentTime || '',
         doctorId: selectedDoctorId,
         doctorName: selectedDoctorObj?.name || appointment?.doctorName,
         specialty: selectedDoctorObj?.specialty || selectedDoctorObj?.department || appointment?.specialty,
         reason,
         notes,
-        sendWhatsAppToPatient,
+        sendWhatsAppToPatient: Boolean(sendWhatsAppToPatient && patientPhone),
         sendWhatsAppToDoctor
       });
 
-      toast.success("Appointment rescheduled successfully! Messages sent to patient & doctor.");
+      toast.success('Appointment rescheduled successfully!');
       if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
@@ -2083,8 +1958,7 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
               <CalendarIcon size={13} className="text-indigo-600" />
               <span>Appointment Date</span>
             </label>
-            <input
-              type="date"
+            <DateInput
               value={appointmentDate}
               onChange={(e) => {
                 setAppointmentDate(e.target.value);
@@ -2099,7 +1973,7 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                 <Clock size={13} className="text-indigo-600" />
-                <span>Select Time Slot</span>
+                <span>Select Time Slot <span className="text-slate-400 font-normal">(Optional)</span></span>
               </label>
               {appointmentTime && (
                 <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-100">
@@ -2124,7 +1998,7 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
                       key={idx}
                       type="button"
                       disabled={isBooked}
-                      onClick={() => setAppointmentTime(slot.time)}
+                      onClick={() => setAppointmentTime(prev => prev === slot.time ? '' : slot.time)}
                       className={`py-2 px-2.5 rounded-xl text-xs font-bold transition-all text-center ${
                         isSelected
                           ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200 border-indigo-600 scale-[1.02]'
@@ -2173,14 +2047,15 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
             <p className="text-[11px] font-black uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
               <span>🔔</span> WhatsApp Notifications
             </p>
-            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-medium text-slate-700">
+            <label className={`flex items-center gap-2.5 text-xs font-medium text-slate-700 ${!patientPhone ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
               <input
                 type="checkbox"
-                checked={sendWhatsAppToPatient}
+                checked={Boolean(sendWhatsAppToPatient && patientPhone)}
+                disabled={!patientPhone}
                 onChange={(e) => setSendWhatsAppToPatient(e.target.checked)}
-                className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 disabled:opacity-50"
               />
-              <span>Send Reschedule message to Patient ({patientPhone || 'Mobile'})</span>
+              <span>Send Reschedule message to Patient ({patientPhone || 'No mobile number'})</span>
             </label>
             <label className="flex items-center gap-2.5 cursor-pointer text-xs font-medium text-slate-700">
               <input
@@ -2205,11 +2080,11 @@ const RescheduleAppointmentModal = ({ appointment, patient, onClose, onSuccess }
             </button>
             <button
               type="submit"
-              disabled={submitting || !appointmentTime}
+              disabled={submitting}
               className="flex items-center gap-2 px-5 py-2.5 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-lg shadow-indigo-200 hover:shadow-indigo-300 transition-all active:scale-95 disabled:opacity-50"
             >
               {submitting ? <Loader2 size={14} className="animate-spin" /> : <Calendar size={14} />}
-              <span>{submitting ? 'Rescheduling...' : 'Confirm Reschedule & Send Messages'}</span>
+              <span>{submitting ? 'Rescheduling...' : 'Confirm Reschedule'}</span>
             </button>
           </div>
         </form>
@@ -2534,8 +2409,7 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
                         <td className="p-2 font-bold border-r border-slate-200">
                           {editingInstallmentIdx === index ? (
                             <div className="flex items-center gap-1">
-                              <input
-                                type="date"
+                              <DateInput
                                 value={editingInstallmentDate}
                                 onChange={(e) => setEditingInstallmentDate(e.target.value)}
                                 className="p-1 border border-black rounded text-[11px] font-bold bg-white text-black outline-none focus:ring-1 focus:ring-black"
@@ -2689,8 +2563,7 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
                       <label className="block text-[10px] font-black text-black uppercase tracking-wider mb-1">
                         Payment Date
                       </label>
-                      <input
-                        type="date"
+                      <DateInput
                         value={newInstallmentDate}
                         onChange={(e) => setNewInstallmentDate(e.target.value)}
                         className="w-full p-2 border border-black bg-white rounded-lg text-xs font-black text-black outline-none focus:ring-2 focus:ring-black cursor-pointer"
@@ -2872,16 +2745,7 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
 };
 
 const BillEditModal = ({ bill, onClose, onSave }) => {
-  const formatToYMD = (d) => {
-    if (!d) return new Date().toISOString().split('T')[0];
-    try {
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return new Date().toISOString().split('T')[0];
-      return dt.toISOString().split('T')[0];
-    } catch {
-      return new Date().toISOString().split('T')[0];
-    }
-  };
+  const formatToYMD = (d) => formatDateToYMD(d) || getLocalTodayYMD();
 
   const [formData, setFormData] = useState(() => {
     const rawItems = bill?.items && bill.items.length > 0 ? bill.items : [];
@@ -2946,6 +2810,24 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
 
   const [loading, setLoading] = useState(false);
   const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
+  const [serverServices, setServerServices] = useState([]);
+
+  useEffect(() => {
+    const loadServices = () => {
+      dentistApi
+        .getCustomProcedures()
+        .then((res) => setServerServices(Array.isArray(res) ? res : []))
+        .catch(() => {});
+    };
+    loadServices();
+    window.addEventListener('clinicServicesUpdated', loadServices);
+    return () => window.removeEventListener('clinicServicesUpdated', loadServices);
+  }, []);
+
+  const mergedEditServices = React.useMemo(
+    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, serverServices),
+    [serverServices]
+  );
 
   // Recalculates gross, discount, grand total, paid and due from treatment items
   const recalculateTotals = (itemsList, overallDiscountVal) => {
@@ -3260,8 +3142,7 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
               <label className="text-[10px] font-black text-indigo-700 uppercase tracking-widest flex items-center gap-1">
                 <Calendar size={12} className="text-indigo-600" /> Bill Date (Past / Present / Future)
               </label>
-              <input 
-                type="date"
+              <DateInput 
                 value={formData.date}
                 onChange={e => setFormData(p => ({ ...p, date: e.target.value }))}
                 className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 outline-none shadow-2xs"
@@ -3332,13 +3213,21 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                     {/* Procedure description */}
                     <div className="flex-1 w-full min-w-[180px]">
                       <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest sm:hidden">Procedure / Treatment</label>
-                      <input 
-                        type="text"
-                        placeholder="e.g. RCT, Ceramic Crown, Dental Cleaning..."
+                      <ServiceSuggestionInput
                         value={item.description}
-                        onChange={e => handleItemFieldChange(idx, 'description', e.target.value)}
-                        className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                        services={mergedEditServices}
+                        minDropdownWidth={560}
                         required
+                        placeholder="e.g. RCT, Ceramic Crown, Dental Cleaning..."
+                        dropdownHeader="Dental & Clinic Services"
+                        onChange={(val) => handleItemFieldChange(idx, 'description', val)}
+                        onSelectService={(srv) => {
+                          handleItemFieldChange(idx, 'description', srv.name);
+                          if (srv.defaultCost > 0) {
+                            handleItemFieldChange(idx, 'price', srv.defaultCost);
+                          }
+                        }}
+                        className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
 
@@ -3576,6 +3465,10 @@ const TabBilling = ({
   onNewPharmacyBill,
   onBillCreated
 }) => {
+  const { hasPermission } = useAuth();
+  const canCreateBill = hasPermission('billing', 'create');
+  const canEditBill = hasPermission('billing', 'edit');
+  const canDeleteBill = hasPermission('billing', 'delete');
   const [bills, setBills] = useState([]);
   const [summary, setSummary] = useState({ totalBilled: 0, totalPaid: 0, totalDue: 0, invoiceCount: 0 });
   const [loading, setLoading] = useState(true);
@@ -4081,13 +3974,15 @@ const TabBilling = ({
                         colorClass="text-slate-500" 
                         hoverBg="bg-white text-indigo-600 shadow-sm" 
                       />
-                      <ActionButton 
-                        icon={Edit2} 
-                        label="Edit" 
-                        onClick={() => setEditingBill(bill)} 
-                        colorClass="text-slate-500" 
-                        hoverBg="bg-white text-amber-600 shadow-sm" 
-                      />
+                      {canEditBill && (
+                        <ActionButton 
+                          icon={Edit2} 
+                          label="Edit" 
+                          onClick={() => setEditingBill(bill)} 
+                          colorClass="text-slate-500" 
+                          hoverBg="bg-white text-amber-600 shadow-sm" 
+                        />
+                      )}
                     </div>
 
                     <div className="flex p-0.5 sm:p-1 bg-slate-50 rounded-xl sm:rounded-2xl border border-slate-100">
@@ -4114,15 +4009,17 @@ const TabBilling = ({
                       />
                     </div>
 
-                    <div className="flex p-0.5 sm:p-1 bg-slate-50 rounded-xl sm:rounded-2xl border border-slate-100">
-                      <ActionButton 
-                        icon={Trash2} 
-                        label="Delete" 
-                        onClick={() => handleDelete(bill._id)} 
-                        colorClass="text-slate-300 hover:text-rose-600" 
-                        hoverBg="bg-rose-50" 
-                      />
-                    </div>
+                    {canDeleteBill && (
+                      <div className="flex p-0.5 sm:p-1 bg-slate-50 rounded-xl sm:rounded-2xl border border-slate-100">
+                        <ActionButton 
+                          icon={Trash2} 
+                          label="Delete" 
+                          onClick={() => handleDelete(bill._id)} 
+                          colorClass="text-slate-300 hover:text-rose-600" 
+                          hoverBg="bg-rose-50" 
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4137,7 +4034,7 @@ const TabBilling = ({
             <p className="text-slate-400 font-medium max-w-[250px] mx-auto mt-2">
               Generate bills to track patient payments and financial history.
             </p>
-            {billingTab === 'Dental' && (
+            {billingTab === 'Dental' && canCreateBill && (
               <button
                 type="button"
                 onClick={() => setShowDentalBillingModal(true)}
@@ -4303,7 +4200,7 @@ const TabProgressGallery = ({ patientId, user, patientName, appointments = [], o
                   </div>
                   <div className="p-3 border-t border-slate-100">
                     <p className="text-sm font-medium text-slate-900 truncate">{img.title || 'No Title'}</p>
-                    <p className="text-[10px] text-slate-500 uppercase tracking-wider mt-1">{new Date(img.createdAt).toLocaleDateString()}</p>
+                    <p className="text-[10px] text-slate-500 uppercase tracking-wider mt-1">{formatDateDMY(img.createdAt)}</p>
                   </div>
                   <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                     <button onClick={() => setViewingImage(img)} className="p-2 bg-white text-slate-900 hover:bg-slate-50 transition-colors"><Maximize2 size={18} /></button>
@@ -4340,7 +4237,7 @@ const TabProgressGallery = ({ patientId, user, patientName, appointments = [], o
                     <div>
                       <h4 className="text-lg font-medium text-slate-900">{comp.title}</h4>
                       <p className="text-xs text-slate-500 mt-1 flex items-center gap-4">
-                        <span>{new Date(comp.createdAt).toLocaleDateString()}</span>
+                        <span>{formatDateDMY(comp.createdAt)}</span>
                         <span>{comp.treatmentArea || 'General'}</span>
                       </p>
                     </div>
@@ -4962,7 +4859,7 @@ const ProgressImageViewModal = ({ image, onClose }) => {
         <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
           <div>
             <h3 className="text-sm font-medium text-slate-800">{image.title || 'Clinical Image'}</h3>
-            <p className="text-[10px] text-slate-500">{new Date(image.createdAt).toLocaleDateString()} at {new Date(image.createdAt).toLocaleTimeString()}</p>
+            <p className="text-[10px] text-slate-500">{formatDateDMY(image.createdAt)} at {new Date(image.createdAt).toLocaleTimeString()}</p>
           </div>
           <div className="flex items-center gap-2">
             <button 
@@ -5059,7 +4956,7 @@ const ProgressComparisonViewModal = ({ comparison, patientName, onClose, onPrint
               <div>
                 <h3 className="text-sm font-medium text-slate-900">{comparison.title}</h3>
                 <p className="text-[10px] text-slate-500 flex items-center gap-2">
-                  <Calendar size={10} /> {new Date(comparison.createdAt).toLocaleDateString()}
+                  <Calendar size={10} /> {formatDateDMY(comparison.createdAt)}
                   <User size={10} className="ml-1" /> {comparison.doctorName || 'Dr. Assigned'}
                 </p>
               </div>
@@ -5153,6 +5050,15 @@ const ClinicalNoteCard = ({ note, onEdit, onDelete, canSeeInternal }) => {
           <div className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold uppercase tracking-wider ${getTypeColor(note.noteType)}`}>
             {note.noteType?.replace('_', ' ')}
           </div>
+          {note.status && (
+            <div className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
+              note.status === 'signed'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border border-amber-200'
+            }`}>
+              {note.status === 'signed' ? 'Signed' : 'Draft'}
+            </div>
+          )}
           {isHighPriority && (
             <div className="flex items-center gap-1 text-rose-600">
               <AlertCircle size={14} />
@@ -5201,12 +5107,12 @@ const ClinicalNoteCard = ({ note, onEdit, onDelete, canSeeInternal }) => {
         </div>
         <div className="flex items-center gap-1.5">
           <History size={12} />
-          <span>{new Date(note.createdAt).toLocaleDateString()} at {new Date(note.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          <span>{formatDateDMY(note.createdAt)} at {new Date(note.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         </div>
         {note.followUpRequired && (
           <div className="flex items-center gap-1.5 text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">
             <CalendarIcon size={12} />
-            <span>Follow-up: {new Date(note.followUpDate).toLocaleDateString()}</span>
+            <span>Follow-up: {formatDateDMY(note.followUpDate)}</span>
           </div>
         )}
         {note.tags?.length > 0 && (
@@ -5239,7 +5145,7 @@ const NoteModal = ({ isOpen, onClose, onSave, note = null, patientId }) => {
     if (note) {
       setFormData({
         ...note,
-        followUpDate: note.followUpDate ? new Date(note.followUpDate).toISOString().split('T')[0] : '',
+        followUpDate: note.followUpDate ? formatDateToYMD(note.followUpDate) : '',
         tags: note.tags?.join(', ') || ''
       });
     } else {
@@ -5421,8 +5327,7 @@ const NoteModal = ({ isOpen, onClose, onSave, note = null, patientId }) => {
               </div>
             </div>
             {formData.followUpRequired && (
-              <input 
-                type="date"
+              <DateInput 
                 value={formData.followUpDate}
                 onChange={e => setFormData({...formData, followUpDate: e.target.value})}
                 className="px-4 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500"
@@ -5458,13 +5363,26 @@ const NoteModal = ({ isOpen, onClose, onSave, note = null, patientId }) => {
   );
 };
 
-const TabClinicalNotes = ({ patientId, user }) => {
+const TabClinicalNotes = ({ patientId, patient = null, user, refreshTrigger = 0 }) => {
+  const { hasPermission } = useAuth();
+  const canCreateClinicalNote = hasPermission('notes', 'create');
+  const canEditClinicalNote = hasPermission('notes', 'edit');
+  const canDeleteClinicalNote = hasPermission('notes', 'delete');
   const [notes, setNotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editingNote, setEditingNote] = useState(null);
+  const [viewingNote, setViewingNote] = useState(null);
+  const [sharingNote, setSharingNote] = useState(null);
+  const [clinicName, setClinicName] = useState('Oviaan Clinic');
   const [searchQuery, setSearchQuery] = useState('');
   const [filters, setFilters] = useState({ type: '', priority: '', followUp: false });
+
+  useEffect(() => {
+    api.get('/organizations/current').then(r => {
+      if (r?.data?.name) setClinicName(r.data.name);
+    }).catch(() => {});
+  }, []);
 
   const fetchNotes = async () => {
     try {
@@ -5480,7 +5398,7 @@ const TabClinicalNotes = ({ patientId, user }) => {
 
   useEffect(() => {
     fetchNotes();
-  }, [patientId, filters]);
+  }, [patientId, filters, refreshTrigger]);
 
   const handleDelete = async (noteId) => {
     if (!window.confirm('Are you sure you want to delete this clinical note?')) return;
@@ -5503,7 +5421,7 @@ const TabClinicalNotes = ({ patientId, user }) => {
     total: notes.length,
     highPriority: notes.filter(n => n.priority === 'high').length,
     followUp: notes.filter(n => n.followUpRequired).length,
-    lastNote: notes[0]?.createdAt ? new Date(notes[0].createdAt).toLocaleDateString() : 'None'
+    lastNote: notes[0]?.createdAt ? formatDateDMY(notes[0].createdAt) : 'None'
   };
 
   const canSeeInternal = ['admin', 'doctor', 'superadmin'].includes(user?.role);
@@ -5565,12 +5483,14 @@ const TabClinicalNotes = ({ patientId, user }) => {
             </button>
           </div>
         </div>
-        <button 
-          onClick={() => { setEditingNote(null); setShowModal(true); }}
-          className="flex items-center justify-center gap-2 px-6 py-3 bg-slate-900 text-white rounded-[1.25rem] text-sm font-bold hover:bg-indigo-600 transition-all shadow-xl shadow-slate-200"
-        >
-          <Plus size={18} /> Add Clinical Note
-        </button>
+        {canCreateClinicalNote && (
+          <button 
+            onClick={() => { setEditingNote(null); setShowModal(true); }}
+            className="flex items-center justify-center gap-2 px-6 py-3 bg-slate-900 text-white rounded-[1.25rem] text-sm font-bold hover:bg-indigo-600 transition-all shadow-xl shadow-slate-200"
+          >
+            <Plus size={18} /> Add Clinical Note
+          </button>
+        )}
       </div>
 
       {/* Timeline/List */}
@@ -5580,14 +5500,16 @@ const TabClinicalNotes = ({ patientId, user }) => {
           <p className="text-slate-400 text-sm mt-4">Loading clinical history...</p>
         </div>
       ) : filteredNotes.length > 0 ? (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 pb-20">
+        <div className="space-y-5 pb-20">
           {filteredNotes.map(note => (
-            <ClinicalNoteCard 
-              key={note._id} 
-              note={note} 
+            <ClinicalNoteRichCard
+              key={note._id}
+              note={note}
               canSeeInternal={canSeeInternal}
-              onEdit={(n) => { setEditingNote(n); setShowModal(true); }}
-              onDelete={handleDelete}
+              onView={(n) => setViewingNote(n)}
+              onEdit={canEditClinicalNote ? (n) => { setEditingNote(n); setShowModal(true); } : undefined}
+              onSend={(n) => setSharingNote(n)}
+              onDelete={canDeleteClinicalNote ? handleDelete : undefined}
             />
           ))}
         </div>
@@ -5609,12 +5531,31 @@ const TabClinicalNotes = ({ patientId, user }) => {
         </div>
       )}
 
-      <NoteModal 
+      <UnifiedNoteModal 
         isOpen={showModal} 
         onClose={() => { setShowModal(false); setEditingNote(null); }} 
         onSave={fetchNotes} 
         note={editingNote}
         patientId={patientId}
+        patient={patient}
+        noteScope="clinical"
+      />
+
+      <NoteViewerModal
+        isOpen={Boolean(viewingNote)}
+        onClose={() => setViewingNote(null)}
+        note={viewingNote}
+        patient={patient}
+        onEdit={(n) => { setEditingNote(n); setShowModal(true); }}
+        onSend={(n) => setSharingNote(n)}
+      />
+
+      <NoteShareDialog
+        isOpen={Boolean(sharingNote)}
+        onClose={() => setSharingNote(null)}
+        note={sharingNote}
+        patient={patient}
+        clinicName={clinicName}
       />
     </div>
   );
@@ -5743,7 +5684,7 @@ const DoctorVisitReceiptModal = ({ isOpen, onClose, bill, patient, clinicInfo })
                 Doctor Visit Voucher
               </span>
               <p className="text-xs font-mono font-bold text-slate-600 mt-1">Receipt: #{bill.billId || bill.invoiceNumber || 'N/A'}</p>
-              <p className="text-xs text-slate-500 font-medium">Date: {bill.date ? new Date(bill.date).toLocaleDateString() : new Date().toLocaleDateString()}</p>
+              <p className="text-xs text-slate-500 font-medium">Date: {bill.date ? formatDateDMY(bill.date) : formatDateDMY(new Date())}</p>
             </div>
           </div>
 
@@ -5822,8 +5763,6 @@ const DoctorVisitReceiptModal = ({ isOpen, onClose, bill, patient, clinicInfo })
 };
 
 const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clinicInfo }) => {
-  if (!isOpen) return null;
-
   const patientInfo = getPatientInfo(patient);
 
   const [doctorName, setDoctorName] = useState(editingBill?.visitingDoctorDetails?.doctorName || editingBill?.doctorName || '');
@@ -5835,16 +5774,9 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
     invoiceNumber: editingBill?.invoiceNumber || editingBill?.billId || '',
     receiptNumber: editingBill?.receiptNumber || ''
   });
-  const [visitDate, setVisitDate] = useState(() => {
-    if (editingBill?.date) {
-      try {
-        return new Date(editingBill.date).toISOString().slice(0, 16);
-      } catch (e) {
-        return new Date().toISOString().slice(0, 16);
-      }
-    }
-    return new Date().toISOString().slice(0, 16);
-  });
+  const [visitDate, setVisitDate] = useState(() =>
+    editingBill?.date ? formatLocalDateTimeInput(editingBill.date) : formatLocalDateTimeInput()
+  );
   
   // Procedures array (supports multiple procedures with dropdown selection and custom typing)
   const [procedures, setProcedures] = useState(() => {
@@ -5872,6 +5804,24 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
   const [doctorPaymentMode, setDoctorPaymentMode] = useState(editingBill?.visitingDoctorDetails?.doctorPaymentMode || editingBill?.paymentMethod || 'Cash');
   const [notes, setNotes] = useState(editingBill?.notes || '');
   const [submitting, setSubmitting] = useState(false);
+  const [serverServices, setServerServices] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const loadServices = () => {
+      dentistApi.getCustomProcedures()
+        .then((res) => setServerServices(Array.isArray(res) ? res : []))
+        .catch((err) => console.warn('Could not load services catalog:', err));
+    };
+    loadServices();
+    window.addEventListener('clinicServicesUpdated', loadServices);
+    return () => window.removeEventListener('clinicServicesUpdated', loadServices);
+  }, [isOpen]);
+
+  const mergedServices = React.useMemo(
+    () => mergeServiceSuggestions(COMMON_PROCEDURES, serverServices),
+    [serverServices]
+  );
 
   // Procedure list handlers
   const handleAddProcedure = () => {
@@ -5881,7 +5831,16 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
   const handleProcedureChange = (index, field, value) => {
     setProcedures(prev => {
       const copy = [...prev];
-      copy[index] = { ...copy[index], [field]: value };
+      const next = { ...copy[index], [field]: value };
+      if (field === 'name' && (next.amount === '' || next.amount === undefined)) {
+        const match = mergedServices.find(
+          (s) => s.name.toLowerCase() === String(value || '').trim().toLowerCase()
+        );
+        if (match && match.defaultCost > 0) {
+          next.amount = String(match.defaultCost);
+        }
+      }
+      copy[index] = next;
       return copy;
     });
   };
@@ -5984,6 +5943,8 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
       setSubmitting(false);
     }
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
@@ -6098,13 +6059,6 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
               </div>
             </div>
 
-            {/* Datalist for instant autocomplete while allowing custom typing */}
-            <datalist id="doctor-visit-common-procedures">
-              {COMMON_PROCEDURES.map((pName, i) => (
-                <option key={i} value={pName} />
-              ))}
-            </datalist>
-
             {/* Multiple Procedures Rows */}
             <div className="space-y-2.5 bg-slate-50/70 p-4 rounded-2xl border border-slate-200">
               <div className="flex items-center justify-between text-[10px] font-black uppercase text-slate-400 tracking-wider px-1">
@@ -6115,13 +6069,19 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
               {procedures.map((proc, idx) => (
                 <div key={idx} className="flex items-center gap-3">
                   <div className="relative flex-1">
-                    <input
-                      list="doctor-visit-common-procedures"
-                      type="text"
-                      placeholder="Select from dropdown or write custom procedure..."
+                    <ServiceSuggestionInput
                       value={proc.name}
-                      onChange={(e) => handleProcedureChange(idx, 'name', e.target.value)}
+                      services={mergedServices}
                       required
+                      placeholder="Select from dropdown or write custom procedure..."
+                      dropdownHeader="Clinic & Dental Services"
+                      onChange={(val) => handleProcedureChange(idx, 'name', val)}
+                      onSelectService={(srv) => {
+                        handleProcedureChange(idx, 'name', srv.name);
+                        if (srv.defaultCost > 0 && (!proc.amount || Number(proc.amount) === 0)) {
+                          handleProcedureChange(idx, 'amount', String(srv.defaultCost));
+                        }
+                      }}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-purple-500 focus:border-purple-500 bg-white"
                     />
                   </div>
@@ -6262,6 +6222,9 @@ const DoctorVisitModal = ({ isOpen, onClose, onSave, editingBill, patient, clini
 };
 
 const TabOther = ({ patient, patientId, user }) => {
+  const { hasPermission } = useAuth();
+  const canEditVisitBill = hasPermission('billing', 'edit');
+  const canDeleteVisitBill = hasPermission('billing', 'delete');
   const [bills, setBills] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -6425,7 +6388,7 @@ const TabOther = ({ patient, patientId, user }) => {
                 {filteredBills.map((b) => {
                   const v = b.visitingDoctorDetails || {};
                   const dPaid = Number(v.paidToDoctor || b.amount || 0);
-                  const dateStr = b.date ? new Date(b.date).toLocaleDateString() : 'N/A';
+                  const dateStr = b.date ? formatDateDMY(b.date) : 'N/A';
 
                   const procsDisplay = v.procedures && v.procedures.length > 0
                     ? v.procedures.map(p => `${p.name} (₹${Number(p.amount || 0).toLocaleString('en-IN')})`).join(', ')
@@ -6471,20 +6434,24 @@ const TabOther = ({ patient, patientId, user }) => {
                           >
                             <Printer className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => { setEditingBill(b); setShowModal(true); }}
-                            title="Edit Record"
-                            className="p-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(b._id)}
-                            title="Delete Record"
-                            className="p-2 text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canEditVisitBill && (
+                            <button
+                              onClick={() => { setEditingBill(b); setShowModal(true); }}
+                              title="Edit Record"
+                              className="p-2 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-xl transition"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDeleteVisitBill && (
+                            <button
+                              onClick={() => handleDelete(b._id)}
+                              title="Delete Record"
+                              className="p-2 text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -6526,7 +6493,13 @@ const PatientProfile = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, updateUser, isDentistClinic } = useAuth();
+  const { user, updateUser, isDentistClinic, hasPermission } = useAuth();
+  const canEditPatientProfile = hasPermission('patients', 'edit');
+  const canCreatePatientProfile = hasPermission('patients', 'create');
+  const canCreateNoteAction = hasPermission('notes', 'create');
+  const canCreateApptAction = hasPermission('calendar', 'create');
+  const canCreateFollowUpAction = hasPermission('followup', 'create');
+  const canCreateBillingAction = hasPermission('billing', 'create');
   const clinicInfo = user?.organization || user?.organizationId || {};
   const [data, setData] = useState(null);
   const [appointments, setAppointments] = useState([]);
@@ -6537,9 +6510,23 @@ const PatientProfile = () => {
   const [printingStatement, setPrintingStatement] = useState(null);
   const [loading, setLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState(new URLSearchParams(location.search).get('tab') || 'personal');
+  const [activeTab, setActiveTab] = useState(new URLSearchParams(location.search).get('tab') || 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
   const [showFollowUpModal, setShowFollowUpModal] = useState(false);
+  const [showNewNoteModal, setShowNewNoteModal] = useState(false);
+  const [showNoteTypeChooser, setShowNoteTypeChooser] = useState(false);
+  const [newNoteScope, setNewNoteScope] = useState('clinical');
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0);
+
+  const handleOpenHeaderNotePrompt = () => {
+    setShowNoteTypeChooser(true);
+  };
+
+  const handleSelectHeaderNoteScope = (scope) => {
+    setShowNoteTypeChooser(false);
+    setNewNoteScope(scope === 'patient' ? 'patient' : 'clinical');
+    setShowNewNoteModal(true);
+  };
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
   const [showDentalPrescriptionModal, setShowDentalPrescriptionModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
@@ -6547,7 +6534,31 @@ const PatientProfile = () => {
   const [showConsentModal, setShowConsentModal] = useState(false);
   const [consentFormType, setConsentFormType] = useState('general');
   const [consentDropdownOpen, setConsentDropdownOpen] = useState(false);
+  const [newDropdownOpen, setNewDropdownOpen] = useState(false);
+  const newDropdownRef = React.useRef(null);
+  const [showNewPatientModal, setShowNewPatientModal] = useState(false);
+  const [showHeaderBillingModal, setShowHeaderBillingModal] = useState(false);
   const [showAddMedicineModal, setShowAddMedicineModal] = useState(false);
+  const [isAdminSidebarOpen, setIsAdminSidebarOpen] = useState(false);
+  const [isAdminSidebarCollapsed, setIsAdminSidebarCollapsed] = useState(false);
+
+  const isAdminProfileShell =
+    !location.pathname.startsWith('/receptionist') &&
+    ['admin', 'orgadmin', 'superadmin'].includes(String(user?.role || '').toLowerCase());
+
+  const handleAdminSidebarNav = (tabName) => {
+    navigate(`/admin-dashboard?tab=${encodeURIComponent(tabName)}`);
+  };
+
+  useEffect(() => {
+    const handleOutsideNewMenu = (e) => {
+      if (newDropdownRef.current && !newDropdownRef.current.contains(e.target)) {
+        setNewDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideNewMenu);
+    return () => document.removeEventListener('mousedown', handleOutsideNewMenu);
+  }, []);
   const [rescheduleAppointment, setRescheduleAppointment] = useState(null);
   const [cancelAppointmentTarget, setCancelAppointmentTarget] = useState(null);
 
@@ -6589,7 +6600,7 @@ const PatientProfile = () => {
     setSelectedVisitDate(visitDate);
     const targetTab = tabs.find(t => t.key === tabKey);
     if (visitDate) {
-      const dateStr = new Date(visitDate).toLocaleDateString();
+      const dateStr = formatDateDMY(visitDate);
       toast.info(`Navigated to ${targetTab?.name || tabKey} for visit on ${dateStr}`);
     }
   };
@@ -6996,7 +7007,7 @@ const PatientProfile = () => {
       
       if (response && response.url) {
         // Construct full URL pointing to the backend, or use directly if it's already an absolute URL (like S3)
-        const baseUrl = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
+        const baseUrl = getServerUrl();
         let fileUrl = response.url;
         if (!fileUrl.startsWith('http')) {
           fileUrl = fileUrl.startsWith('/') ? `${baseUrl}${fileUrl}` : `${baseUrl}/${fileUrl}`;
@@ -7301,6 +7312,7 @@ const PatientProfile = () => {
   };
 
   const tabs = isDentistClinic ? [
+    { key: 'overview', name: 'Overview', icon: LayoutGrid },
     { key: 'personal', name: 'Personal Info', icon: User },
     { key: 'prescriptions', name: 'Prescriptions', icon: Pill },
     { key: 'appointments', name: 'Appointments', icon: CalendarIcon },
@@ -7314,6 +7326,7 @@ const PatientProfile = () => {
     { key: 'clinical-notes', name: 'Clinical Notes', icon: StickyNote },
     { key: 'other', name: 'Other', icon: MoreHorizontal }
   ] : [
+    { key: 'overview', name: 'Overview', icon: LayoutGrid },
     { key: 'personal', name: 'Personal Info', icon: User },
     { key: 'prescriptions', name: 'Prescriptions', icon: Pill },
     { key: 'appointments', name: 'Appointments', icon: CalendarIcon },
@@ -7509,333 +7522,24 @@ const PatientProfile = () => {
   return (
     <>
       <div className="min-h-screen lg:h-screen lg:max-h-screen bg-[#f8fafc] font-sans print:hidden flex flex-col lg:flex-row lg:overflow-hidden">
-        {/* Today's Appointments Collapsible Left Navigation Sidebar */}
-        <aside 
-          className={`h-screen bg-white border-r border-slate-200 flex flex-col sticky top-0 z-40 transition-all duration-300 shrink-0 ${
-            isTodayApptsCollapsed 
-              ? 'w-14 hidden lg:flex' 
-              : 'w-full lg:w-72 flex'
-          }`}
-        >
-          {isTodayApptsCollapsed ? (
-            /* Collapsed Sidebar View (Slim ribbon) */
-            <div className="flex flex-col items-center h-full py-4 justify-between">
-              <button 
-                onClick={() => setIsTodayApptsCollapsed(false)}
-                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all border border-transparent hover:border-indigo-100"
-                title="Expand Appointments Queue"
-              >
-                <ChevronRight size={18} />
-              </button>
-              
-              <div className="flex-1 flex flex-col items-center justify-center gap-6 py-6 overflow-hidden">
-                <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center text-indigo-600">
-                  <CalendarIcon size={16} />
-                </div>
-                <span 
-                  className="uppercase tracking-[0.25em] text-[9px] font-bold text-slate-400/80 whitespace-nowrap"
-                  style={{ writingMode: 'vertical-lr', transform: 'rotate(180deg)' }}
-                >
-                  {sidebarMode === 'today' ? "Today's Queue" : "Directory"}
-                </span>
-              </div>
-              
-              <div className="w-8 h-8 rounded-full bg-slate-50 flex items-center justify-center text-slate-400 border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold">
-                  {sidebarMode === 'today' ? todayAppointments.length : allPatients.length}
-                </span>
-              </div>
-            </div>
-          ) : (
-            /* Expanded Sidebar View (Interactive Queue) */
-            <div className="flex flex-col h-full overflow-hidden">
-              {/* Sidebar Header */}
-              <div className="p-4 border-b border-slate-100 flex items-center justify-between shrink-0 bg-slate-50/50">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-xs font-bold text-slate-800 tracking-tight uppercase">
-                    {sidebarMode === 'today' ? "Today's Queue" : "Patient Directory"}
-                  </h3>
-                </div>
-                <button 
-                  onClick={() => setIsTodayApptsCollapsed(true)}
-                  className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all border border-transparent hover:border-indigo-100"
-                  title="Collapse Sidebar"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-              </div>
-
-              {/* Segmented Switch Tabs */}
-              <div className="p-2 border-b border-slate-100 bg-slate-50/20 flex gap-1 shrink-0">
-                <button
-                  onClick={() => setSidebarMode('today')}
-                  className={`flex-1 py-1.5 text-[9px] font-extrabold uppercase tracking-wider rounded-lg transition-all border ${
-                    sidebarMode === 'today'
-                      ? 'bg-white text-indigo-600 border-slate-200/60 shadow-sm'
-                      : 'text-slate-500 border-transparent hover:text-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  Today's Queue ({todayAppointments.length})
-                </button>
-                <button
-                  onClick={() => setSidebarMode('all')}
-                  className={`flex-1 py-1.5 text-[9px] font-extrabold uppercase tracking-wider rounded-lg transition-all border ${
-                    sidebarMode === 'all'
-                      ? 'bg-white text-indigo-600 border-slate-200/60 shadow-sm'
-                      : 'text-slate-500 border-transparent hover:text-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  All Patients
-                </button>
-              </div>
-
-              {/* Real-time Search Input */}
-              <div className="p-3 border-b border-slate-100 shrink-0">
-                <div className="relative">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input 
-                    type="text"
-                    placeholder={sidebarMode === 'today' ? "Search name, ID, doc..." : "Search all patients..."}
-                    value={sidebarMode === 'today' ? todaySearch : allSearch}
-                    onChange={sidebarMode === 'today' ? (e) => setTodaySearch(e.target.value) : handleAllSearchChange}
-                    className="w-full pl-9 pr-8 py-1.5 bg-slate-50 hover:bg-slate-100/50 focus:bg-white text-xs border border-slate-200 rounded-lg outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/20 transition-all text-slate-800 placeholder-slate-400"
-                  />
-                  {(sidebarMode === 'today' ? todaySearch : allSearch) && (
-                    <button 
-                      onClick={() => sidebarMode === 'today' ? setTodaySearch('') : setAllSearch('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Appointments / Directory List Container */}
-              <div 
-                ref={sidebarScrollRef}
-                onScroll={handleSidebarScroll}
-                className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2"
-              >
-                {sidebarMode === 'today' ? (
-                  /* Today's Queue List */
-                  loadingTodayAppts ? (
-                    <div className="flex flex-col items-center justify-center py-16 px-4">
-                      <Loader2 size={22} className="text-indigo-600 animate-spin" />
-                      <p className="text-[10px] text-slate-400 mt-2 font-medium">Fetching today's queue...</p>
-                    </div>
-                  ) : (() => {
-                    const filteredAppts = todayAppointments.filter(appt => {
-                      const searchLower = todaySearch.toLowerCase();
-                      const fullName = `${appt.designation || ''} ${appt.firstName || ''} ${appt.lastName || ''} ${appt.patientName || ''}`.toLowerCase();
-                      const phone = (appt.patientPhone || '').toLowerCase();
-                      const doc = (appt.doctorName || '').toLowerCase();
-                      const reason = (appt.reason || '').toLowerCase();
-                      const patId = (appt.patientId || '').toLowerCase();
-                      return fullName.includes(searchLower) || phone.includes(searchLower) || doc.includes(searchLower) || reason.includes(searchLower) || patId.includes(searchLower);
-                    });
-
-                    if (filteredAppts.length === 0) {
-                      return (
-                        <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-                          <div className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-300 mb-3 border border-slate-100">
-                            <CalendarIcon size={18} />
-                          </div>
-                          <p className="text-xs font-semibold text-slate-600">No appointments found</p>
-                          <p className="text-[9px] text-slate-400 mt-0.5">Try a different search query</p>
-                        </div>
-                      );
-                    }
-
-                    return filteredAppts.map(appt => {
-                      const isActive = data && (
-                        appt.patientId === data.patientId ||
-                        appt.patientId === data._id ||
-                        appt.patientId === id
-                      );
-                      
-                      const getStatusStyles = (status) => {
-                        const s = (status || '').toLowerCase();
-                        switch (s) {
-                          case 'confirmed':
-                            return 'bg-emerald-50 text-emerald-700 border-emerald-100';
-                          case 'in-progress':
-                            return 'bg-blue-50 text-blue-700 border-blue-100';
-                          case 'pending':
-                            return 'bg-amber-50 text-amber-700 border-amber-100';
-                          case 'completed':
-                            return 'bg-indigo-50 text-indigo-700 border-indigo-100';
-                          case 'cancelled':
-                            return 'bg-rose-50 text-rose-700 border-rose-100';
-                          default:
-                            return 'bg-slate-50 text-slate-700 border-slate-100';
-                        }
-                      };
-
-                      return (
-                        <button
-                          key={appt._id}
-                          onClick={() => {
-                            const matched = allPatients?.find(p => 
-                              (p.patientId && String(p.patientId) === String(appt.patientId)) ||
-                              (p.mobile && String(p.mobile) === String(appt.patientPhone))
-                            );
-                            handleTodayApptClick(matched?._id || appt.patient?._id || appt.patient || appt.patientId);
-                          }}
-                          className={`w-full text-left p-3 rounded-xl border transition-all duration-200 flex flex-col gap-1.5 shadow-sm group relative ${
-                            isActive 
-                              ? 'bg-indigo-50/30 border-indigo-200 border-l-4 border-l-indigo-600' 
-                              : 'bg-white border-slate-100 hover:border-slate-300 hover:shadow-md'
-                          }`}
-                        >
-                          {/* Name and Designation */}
-                          <div className="flex items-start justify-between gap-1.5 w-full">
-                            <span className={`text-xs font-bold truncate ${isActive ? 'text-indigo-900' : 'text-slate-800 group-hover:text-indigo-600'}`}>
-                              {appt.designation ? `${appt.designation} ` : ''}{appt.firstName || appt.patientName}
-                            </span>
-                            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[8px] font-bold rounded uppercase tracking-wider shrink-0">
-                              {appt.patientId}
-                            </span>
-                          </div>
-
-                          {/* Age and Doctor Details */}
-                          <div className="flex items-center justify-between text-[10px] text-slate-400">
-                            <span>
-                              {appt.patientAge ? `${appt.patientAge} ${appt.ageType || 'Year'}` : 'N/A'}
-                            </span>
-                            <span className="truncate max-w-[120px] font-medium text-slate-500 flex items-center gap-1">
-                              <Stethoscope size={10} className="text-indigo-500/70 shrink-0" />
-                              Dr. {appt.doctorName}
-                            </span>
-                          </div>
-
-                          {/* Time & Status Badges */}
-                          <div className="flex items-center justify-between pt-1.5 border-t border-slate-50 gap-2 mt-0.5">
-                            <div className="flex items-center gap-1 text-[10px] text-slate-500 font-semibold">
-                              <Clock size={10} className="text-slate-400" />
-                              <span>{appt.time}</span>
-                            </div>
-                            
-                            <span className={`px-2 py-0.5 border text-[8px] font-extrabold uppercase rounded tracking-wider ${getStatusStyles(appt.status)}`}>
-                              {appt.status}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    });
-                  })()
-                ) : (
-                  /* All Patients Directory List */
-                  loadingAllPatients ? (
-                    <div className="flex flex-col items-center justify-center py-16 px-4">
-                      <Loader2 size={22} className="text-indigo-600 animate-spin" />
-                      <p className="text-[10px] text-slate-400 mt-2 font-medium">Loading patient directory...</p>
-                    </div>
-                  ) : (() => {
-                    if (allPatients.length === 0) {
-                      return (
-                        <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-                          <div className="w-10 h-10 rounded-full bg-slate-50 flex items-center justify-center text-slate-300 mb-3 border border-slate-100">
-                            <User size={18} />
-                          </div>
-                          <p className="text-xs font-semibold text-slate-600">No patients found</p>
-                          <p className="text-[9px] text-slate-400 mt-0.5">Try searching another name or ID</p>
-                        </div>
-                      );
-                    }
-
-                    return allPatients.map(pat => {
-                      const isActive = data && (
-                        pat.patientId === data.patientId ||
-                        pat._id === data._id ||
-                        pat._id === id ||
-                        pat.patientId === id
-                      );
-
-                      return (
-                        <button
-                          key={pat._id || pat.id}
-                          onClick={() => handleTodayApptClick(pat._id || pat.id || pat.patientId)}
-                          className={`w-full text-left p-3 rounded-xl border transition-all duration-200 flex flex-col gap-1.5 shadow-sm group relative ${
-                            isActive 
-                              ? 'bg-indigo-50/30 border-indigo-200 border-l-4 border-l-indigo-600' 
-                              : 'bg-white border-slate-100 hover:border-slate-300 hover:shadow-md'
-                          }`}
-                        >
-                          {/* Name and Sequential ID */}
-                          <div className="flex items-start justify-between gap-1.5 w-full">
-                            <span className={`text-xs font-bold truncate ${isActive ? 'text-indigo-900' : 'text-slate-800 group-hover:text-indigo-600'}`}>
-                              {pat.name || pat.fullName}
-                            </span>
-                            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[8px] font-bold rounded uppercase tracking-wider shrink-0">
-                              {pat.patientId || pat.id}
-                            </span>
-                          </div>
-
-                          {/* Age, Gender & Blood Group details */}
-                          <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                            <span>
-                              {pat.age ? `${pat.age} ${pat.ageType || 'Year'}` : 'Age N/A'}
-                            </span>
-                            <span className="w-1 h-1 rounded-full bg-slate-200 shrink-0"></span>
-                            <span className="capitalize">{pat.gender || 'Gender N/A'}</span>
-                          </div>
-
-                          {/* Contact & Doctor details */}
-                          <div className="flex items-center justify-between pt-1.5 border-t border-slate-50 gap-2 mt-0.5 text-[10px] text-slate-500">
-                            {pat.phone || pat.contact ? (
-                              <span className="flex items-center gap-1">
-                                <Phone size={10} className="text-slate-400 shrink-0" />
-                                {pat.phone || pat.contact}
-                              </span>
-                            ) : (
-                              <span className="text-slate-300 italic">No contact</span>
-                            )}
-                            
-                            <span className="truncate max-w-[110px] font-medium text-slate-500 flex items-center gap-1">
-                              <Stethoscope size={10} className="text-indigo-500/70 shrink-0" />
-                              Dr. {pat.assignedDoctor || pat.doc || 'Unassigned'}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    });
-                  })()
-                )}
-              </div>
-
-              {/* Sidebar Pagination Footer for directory view */}
-              {sidebarMode === 'all' && allPatientsTotalPages > 1 && (
-                <div className="p-3 border-t border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0 text-slate-600">
-                  <button
-                    onClick={() => setAllPatientsPage(prev => Math.max(1, prev - 1))}
-                    disabled={allPatientsPage === 1}
-                    className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 disabled:opacity-50 disabled:hover:bg-white disabled:hover:text-slate-500 transition-all shadow-sm"
-                    title="Previous Page"
-                  >
-                    <ChevronLeft size={14} />
-                  </button>
-                  
-                  <span className="text-[10px] font-bold text-slate-500">
-                    Page {allPatientsPage} of {allPatientsTotalPages}
-                  </span>
-                  
-                  <button
-                    onClick={() => setAllPatientsPage(prev => Math.min(allPatientsTotalPages, prev + 1))}
-                    disabled={allPatientsPage === allPatientsTotalPages}
-                    className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 disabled:opacity-50 disabled:hover:bg-white disabled:hover:text-slate-500 transition-all shadow-sm"
-                    title="Next Page"
-                  >
-                    <ChevronRight size={14} />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </aside>
+        {/* Admin Panel Collapsible Sidebar (replaces Today's Queue for Admin Profile view) */}
+        {isAdminProfileShell && (
+          <div className="no-print h-full hidden md:block shrink-0 relative z-50">
+            <AdminSidebar
+              isSidebarOpen={isAdminSidebarOpen}
+              toggleSidebar={() => setIsAdminSidebarOpen((prev) => !prev)}
+              isSidebarCollapsed={isAdminSidebarCollapsed}
+              setIsSidebarCollapsed={setIsAdminSidebarCollapsed}
+              activeTab="Patients"
+              setActiveTab={handleAdminSidebarNav}
+              user={user}
+              dashboardMode="admin"
+            />
+          </div>
+        )}
 
         {/* Sidebar */}
-        <aside className={`w-full lg:w-40 bg-white border-r border-slate-200 flex flex-col shrink-0 lg:h-screen relative lg:sticky lg:top-0 z-40 ${profileLoading ? 'opacity-65 transition-opacity duration-200' : ''}`}>
+        <aside className={`w-full lg:w-40 bg-white border-r border-slate-200 flex flex-col shrink-0 lg:h-screen relative lg:sticky lg:top-0 z-20 ${profileLoading ? 'opacity-65 transition-opacity duration-200' : ''}`}>
           {/* Sidebar Header: Patient Info */}
           <div className="p-3 border-b border-slate-100 shrink-0 flex lg:flex-col justify-between lg:justify-start items-center lg:items-stretch">
             <div className="flex items-center gap-2 lg:mb-4">
@@ -7854,11 +7558,14 @@ const PatientProfile = () => {
               </div>
 
               <div>
-                <h1 className="text-xs sm:text-sm lg:text-[14px] font-bold text-slate-900 leading-tight px-1">
-                  {(() => {
-                    const fullName = (data.fullName || `${data.firstName || ''} ${data.lastName || ''}`).trim();
-                    return fullName.replace(/\b(MR|MS|MRS|DR|SHRI|SMT)\.?\s+\1\.?\b/gi, '$1.');
-                  })()}
+                <h1 className="text-xs sm:text-sm lg:text-[14px] font-bold text-slate-900 leading-tight px-1 inline-flex items-center justify-start lg:justify-center gap-1.5 flex-wrap">
+                  <OviaanSourceBadge record={data} size="xs" />
+                  <span>
+                    {(() => {
+                      const fullName = (data.fullName || `${data.firstName || ''} ${data.lastName || ''}`).trim();
+                      return fullName.replace(/\b(MR|MS|MRS|DR|SHRI|SMT)\.?\s+\1\.?\b/gi, '$1.');
+                    })()}
+                  </span>
                 </h1>
                 <div className="flex items-center gap-2 mt-0.5 lg:mt-1 justify-start lg:justify-center">
                   <span className="px-1.5 py-0.5 bg-slate-100 text-slate-500 text-[8px] font-bold rounded uppercase tracking-wider">
@@ -7872,13 +7579,15 @@ const PatientProfile = () => {
             </div>
 
             {/* Mobile Edit Profile Button in Header */}
-            <button
-              onClick={() => setShowEditModal(true)}
-              className="lg:hidden p-2 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 transition-colors"
-              title="Edit Profile"
-            >
-              <Edit2 size={14} />
-            </button>
+            {canEditPatientProfile && (
+              <button
+                onClick={() => setShowEditModal(true)}
+                className="lg:hidden p-2 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 transition-colors"
+                title="Edit Profile"
+              >
+                <Edit2 size={14} />
+              </button>
+            )}
 
             <div className="hidden lg:grid mt-4 grid-cols-2 gap-2">
               <div className="bg-slate-50/50 p-2 rounded-lg border border-slate-100/50">
@@ -7898,6 +7607,12 @@ const PatientProfile = () => {
           <nav className="flex-row overflow-x-auto no-scrollbar lg:overflow-y-auto lg:flex-col flex lg:flex-1 custom-scrollbar w-full border-b lg:border-b-0 border-slate-100">
             {(() => {
               const tabColors = {
+                overview: {
+                  bg: 'bg-violet-50 dark:bg-violet-950/20',
+                  text: 'text-violet-950 dark:text-violet-250',
+                  border: 'lg:border-l-violet-700 border-b-violet-700',
+                  icon: 'text-violet-700'
+                },
                 personal: {
                   bg: 'bg-slate-100 dark:bg-slate-900',
                   text: 'text-slate-950 dark:text-slate-100',
@@ -8009,50 +7724,52 @@ const PatientProfile = () => {
           </nav>
 
           {/* Sidebar Footer (Desktop only) */}
-          <div className="hidden lg:block p-4 border-t border-slate-100 bg-slate-50/20 shrink-0">
-            <button
-              onClick={() => setShowEditModal(true)}
-              className="w-full flex items-center justify-center gap-2 py-3 bg-white border border-slate-200 text-slate-600 rounded-lg text-[10px] font-bold hover:bg-slate-50 transition-all shadow-sm"
-            >
-              <Edit2 size={14} /> Edit Profile
-            </button>
-          </div>
+          {canEditPatientProfile && (
+            <div className="hidden lg:block p-4 border-t border-slate-100 bg-slate-50/20 shrink-0">
+              <button
+                onClick={() => setShowEditModal(true)}
+                className="w-full flex items-center justify-center gap-2 py-3 bg-white border border-slate-200 text-slate-600 rounded-lg text-[10px] font-bold hover:bg-slate-50 transition-all shadow-sm"
+              >
+                <Edit2 size={14} /> Edit Profile
+              </button>
+            </div>
+          )}
         </aside>
 
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-h-0 lg:min-h-screen lg:max-h-screen lg:overflow-hidden bg-[#f8fafc]">
           {/* Top Header */}
-          <header className={`h-14 lg:h-20 bg-white/80 backdrop-blur-md border-b border-slate-200 px-3 lg:px-6 flex items-center justify-between shrink-0 z-30 ${profileLoading ? 'opacity-65 transition-opacity duration-200' : ''}`}>
-            <div className="flex flex-col">
-              <h2 className="text-sm lg:text-xl font-normal lg:font-bold text-slate-800 lg:text-slate-900 tracking-tight capitalize">
+          <header className={`h-14 lg:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200 px-3 lg:px-6 flex items-center justify-between shrink-0 z-30 ${profileLoading ? 'opacity-65 transition-opacity duration-200' : ''}`}>
+            <div className="flex flex-col leading-tight">
+              <h2 className="text-base lg:text-[19px] font-semibold lg:font-bold text-slate-800 lg:text-slate-900 tracking-tight capitalize leading-tight">
                 {activeTab === 'progress' ? 'Treatment Gallery' : tabs.find(t => t.key === activeTab)?.name}
               </h2>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                <span className="text-[9px] lg:text-[10px] font-normal text-slate-400 uppercase tracking-wider">Active Patient Record Session</span>
+                <span className="text-[9px] lg:text-[10px] font-normal text-slate-400 uppercase tracking-wider leading-none">Active Patient Record Session</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 lg:gap-6">
-              <div className="hidden xl:flex flex-col items-end">
-                <div className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-0.5">Primary Contact</div>
-                <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
-                  <Phone size={14} className="text-indigo-500" />
+            <div className="flex items-center gap-2.5 lg:gap-5">
+              <div className="hidden xl:flex flex-col items-end leading-tight">
+                <div className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">Primary Contact</div>
+                <div className="flex items-center gap-1.5 text-xs lg:text-sm font-bold text-slate-700 mt-0.5">
+                  <Phone size={13} className="text-indigo-500" />
                   {data.contactNumber || data.mobile || 'N/A'}
                 </div>
               </div>
               
-              <div className="h-10 w-[1px] bg-slate-200 hidden xl:block"></div>
+              <div className="h-8 w-[1px] bg-slate-200 hidden xl:block"></div>
 
-              <div className="flex items-center gap-2 lg:gap-3">
+              <div className="flex items-center gap-2 lg:gap-2.5">
                 {isDentistClinic && (
                   <div className="relative">
                     <button
                       onClick={() => setConsentDropdownOpen(prev => !prev)}
-                      className="flex items-center gap-2 px-3 py-2.5 lg:px-5 lg:py-3.5 bg-white border-2 border-slate-100 text-slate-700 rounded-[1.25rem] text-xs lg:text-sm font-bold hover:bg-slate-50 hover:border-indigo-200 transition-all shadow-sm active:scale-95"
+                      className="flex items-center gap-2 px-3 py-2 lg:px-4 lg:py-2 bg-white border border-slate-200 text-slate-700 rounded-xl text-xs lg:text-[13px] font-bold hover:bg-slate-50 hover:border-indigo-200 transition-all shadow-2xs active:scale-95 cursor-pointer"
                     >
-                      <FileText size={16} className="text-indigo-600" />
+                      <FileText size={15} className="text-indigo-600" />
                       <span className="hidden sm:inline">Consent Forms</span>
                       <ChevronDown size={14} className="text-slate-400" />
                     </button>
@@ -8099,26 +7816,115 @@ const PatientProfile = () => {
                     )}
                   </div>
                 )}
-                <button
-                  onClick={() => setShowFollowUpModal(true)}
-                  className="flex items-center gap-2 px-3 py-2.5 lg:px-6 lg:py-3.5 bg-white border-2 border-slate-100 text-slate-700 rounded-[1.25rem] text-xs lg:text-sm font-bold hover:bg-slate-50 hover:border-indigo-200 transition-all shadow-sm active:scale-95"
-                >
-                  <Bell size={16} className="text-indigo-600" />
-                  <span className="hidden sm:inline">Add Follow-up</span>
-                </button>
-                <button
-                  onClick={() => handleRebook({ doctorId: data.assignedDoctorId, doctorName: data.assignedDoctor, specialty: 'General' })}
-                  className="flex items-center gap-2 px-3 py-2.5 lg:px-6 lg:py-3.5 bg-slate-900 text-white rounded-[1.25rem] text-xs lg:text-sm font-bold hover:bg-indigo-600 transition-all shadow-xl shadow-slate-200 hover:shadow-indigo-100 group"
-                >
-                  <CalendarIcon size={16} className="group-hover:rotate-12 transition-transform" />
-                  <span className="hidden sm:inline">New Appointment</span>
-                </button>
+                {canCreateNoteAction && (
+                  <button
+                    type="button"
+                    onClick={handleOpenHeaderNotePrompt}
+                    className="flex items-center gap-2 px-3 py-2 lg:px-4 lg:py-2 bg-[#5B21B6] hover:bg-[#4C1D95] text-white rounded-xl text-xs lg:text-[13px] font-bold transition-all shadow-sm active:scale-95 cursor-pointer"
+                    title="Create New Note (Clinical Note or Simple Patient Note)"
+                  >
+                    <FileText size={15} />
+                    <span className="hidden sm:inline">New note</span>
+                  </button>
+                )}
+                <div className="relative" ref={newDropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setNewDropdownOpen(prev => !prev)}
+                    className="flex items-center gap-2 px-3 py-2 lg:px-4 lg:py-2 bg-slate-900 hover:bg-[#5B21B6] text-white rounded-xl text-xs lg:text-[13px] font-bold transition-all shadow-sm cursor-pointer active:scale-95"
+                  >
+                    <Plus size={15} className="stroke-[2.5]" />
+                    <span>New</span>
+                    <ChevronDown size={14} className={`transition-transform duration-200 ${newDropdownOpen ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {newDropdownOpen && (
+                    <div className="absolute right-0 top-full mt-2 w-60 bg-white rounded-2xl shadow-2xl border border-slate-100 py-2 z-50 text-left overflow-hidden">
+                      {canCreateApptAction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDropdownOpen(false);
+                            handleRebook({ doctorId: data.assignedDoctorId, doctorName: data.assignedDoctor, specialty: 'General' });
+                          }}
+                          className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-purple-50 hover:text-[#5B21B6] transition-colors cursor-pointer"
+                        >
+                          <CalendarIcon size={15} className="text-[#5B21B6] shrink-0" />
+                          <span>New Appointment</span>
+                        </button>
+                      )}
+                      {canCreatePatientProfile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDropdownOpen(false);
+                            setShowNewPatientModal(true);
+                          }}
+                          className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-purple-50 hover:text-[#5B21B6] transition-colors cursor-pointer"
+                        >
+                          <UserPlus size={15} className="text-indigo-600 shrink-0" />
+                          <span>New Patient</span>
+                        </button>
+                      )}
+                      {canCreateNoteAction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDropdownOpen(false);
+                            handleOpenHeaderNotePrompt();
+                          }}
+                          className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-purple-50 hover:text-[#5B21B6] transition-colors cursor-pointer"
+                        >
+                          <FileText size={15} className="text-purple-600 shrink-0" />
+                          <span>Notes</span>
+                        </button>
+                      )}
+                      {canCreateFollowUpAction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDropdownOpen(false);
+                            setShowFollowUpModal(true);
+                          }}
+                          className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-purple-50 hover:text-[#5B21B6] transition-colors cursor-pointer"
+                        >
+                          <Bell size={15} className="text-indigo-600 shrink-0" />
+                          <span>Follow-up</span>
+                        </button>
+                      )}
+                      {canCreateBillingAction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewDropdownOpen(false);
+                            setShowHeaderBillingModal(true);
+                          }}
+                          className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 transition-colors cursor-pointer"
+                        >
+                          <IndianRupee size={15} className="text-emerald-600 shrink-0" />
+                          <span>Billing</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewDropdownOpen(false);
+                          handleOpenNewPrescription();
+                        }}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-700 transition-colors cursor-pointer"
+                      >
+                        <Pill size={15} className="text-amber-600 shrink-0" />
+                        <span>Prescription</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </header>
 
           {/* Tab Content Area */}
-          <main className="flex-1 lg:overflow-y-auto p-2 sm:p-6 lg:p-8 pb-24 md:pb-32 lg:pb-16 custom-scrollbar">
+          <main className="flex-1 lg:overflow-y-auto px-2 pt-2 pb-24 sm:px-3 lg:px-4 lg:pt-2 md:pb-24 lg:pb-8 custom-scrollbar">
             {profileLoading ? (
               <div className="flex flex-col items-center justify-center py-16 sm:py-32">
                 <Loader2 size={32} className="text-indigo-600 animate-spin" />
@@ -8132,17 +7938,32 @@ const PatientProfile = () => {
                   animate={{ y: 0, opacity: 1 }}
                   exit={{ y: -20, opacity: 0 }}
                   transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                  className="max-w-[1400px] mx-auto pb-3 sm:pb-8"
+                  className="w-full max-w-full mx-auto pb-3 sm:pb-6"
                 >
-                  {activeTab === 'personal' && (
-                    <TabPersonalInfo 
-                      data={data} 
-                      appointments={appointments} 
-                      onEdit={() => setShowEditModal(true)} 
-                      onRebook={() => handleRebook({ doctorId: data.assignedDoctorId, doctorName: data.assignedDoctor, specialty: 'General' })} 
-                      user={user} 
-                      onNavigateTab={handleVisitNavigation} 
-                      availableTabs={tabs} 
+                  {activeTab === 'overview' && (
+                    <TabOverview
+                      patient={data}
+                      appointments={appointments}
+                      user={user}
+                      onRebook={() => handleRebook({ doctorId: data.assignedDoctorId, doctorName: data.assignedDoctor, specialty: 'General' })}
+                      onNavigateTab={handleVisitNavigation}
+                      onEditProfile={canEditPatientProfile ? () => setShowEditModal(true) : undefined}
+                      onPatientUpdated={(updated) => {
+                        setData(prev => ({ ...prev, ...updated }));
+                        fetchData(false);
+                      }}
+                      availableTabs={tabs}
+                    />
+                  )}
+{activeTab === 'personal' && (
+                    <TabPersonalInfo
+                      data={data}
+                      appointments={appointments}
+                      onEdit={canEditPatientProfile ? () => setShowEditModal(true) : undefined}
+                      onPatientUpdated={(updated) => {
+                        setData(prev => ({ ...prev, ...updated }));
+                        fetchData(false);
+                      }}
                     />
                   )}
 
@@ -8167,14 +7988,25 @@ const PatientProfile = () => {
                   )}
                   {activeTab === 'appointments' && (
                     <TabAppointments 
-                      appointments={appointments} 
+                      appointments={appointments}
+                      patientId={data?._id || id}
+                      patient={data}
                       onRebook={handleRebook} 
                       onReschedule={(appt) => setRescheduleAppointment(appt)}
                       onCancel={(appt) => setCancelAppointmentTarget(appt)}
-                      selectedVisitDate={selectedVisitDate} 
+                      selectedVisitDate={selectedVisitDate}
+                      refreshTrigger={notesRefreshKey}
                     />
                   )}
-                  {activeTab === 'treatment-plan' && <DentalTreatmentTab patientId={data?._id || id} patientData={data} appointments={appointments} selectedVisitDate={selectedVisitDate} />}
+                  {activeTab === 'treatment-plan' && (
+                    <DentalTreatmentTab
+                      patientId={data?._id || id}
+                      patientData={data}
+                      appointments={appointments}
+                      selectedVisitDate={selectedVisitDate}
+                      onOpenDentalChart={() => setActiveTab('dental-chart')}
+                    />
+                  )}
                   {activeTab === 'billing' && (
                     <TabBilling
                       key={`${billingRefreshKey}-${data?._id || id}`}
@@ -8219,9 +8051,11 @@ const PatientProfile = () => {
                   )}
                   {activeTab === 'clinical-notes' && (
                     <TabClinicalNotes
-                      patientId={id}
+                      patientId={data?._id || id}
+                      patient={data}
                       user={user}
                       selectedVisitDate={selectedVisitDate}
+                      refreshTrigger={notesRefreshKey}
                     />
                   )}
                   {activeTab === 'other' && (
@@ -8325,6 +8159,124 @@ const PatientProfile = () => {
             }
           }} 
         />
+        {showNoteTypeChooser && (
+          <div
+            className="fixed inset-0 z-[10040] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
+            onClick={() => setShowNoteTypeChooser(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+            >
+              <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold">Select Note Type</h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Choose where this note should be saved
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNoteTypeChooser(false)}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="p-4 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => handleSelectHeaderNoteScope('clinical')}
+                  className="w-full text-left p-4 rounded-xl border-2 border-indigo-100 hover:border-indigo-500 hover:bg-indigo-50/50 transition-all flex items-start gap-3.5 cursor-pointer group"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                    <Stethoscope size={20} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm text-slate-900 group-hover:text-indigo-700">
+                        Clinical Note
+                      </span>
+                      <ChevronRight size={16} className="text-slate-400 group-hover:text-indigo-600" />
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Doctor findings, diagnosis, treatment notes, or medical observations. Saves strictly inside the Clinical Notes tab.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectHeaderNoteScope('patient')}
+                  className="w-full text-left p-4 rounded-xl border-2 border-sky-100 hover:border-sky-500 hover:bg-sky-50/50 transition-all flex items-start gap-3.5 cursor-pointer group"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                    <StickyNote size={20} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm text-slate-900 group-hover:text-sky-700">
+                        Simple Patient Note
+                      </span>
+                      <ChevronRight size={16} className="text-slate-400 group-hover:text-sky-600" />
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      General patient, appointment, or follow-up note. Saves in Patient Notes and Notes section (not in Clinical Notes).
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        <UnifiedNoteModal
+          isOpen={showNewNoteModal}
+          onClose={() => setShowNewNoteModal(false)}
+          patient={data}
+          patientId={data?._id || id}
+          noteScope={newNoteScope}
+          initialValues={{
+            title: newNoteScope === 'patient' ? 'Patient Note' : 'Untitled note',
+            noteType: 'general',
+          }}
+          onSaved={() => {
+            setNotesRefreshKey(prev => prev + 1);
+            fetchData(false);
+          }}
+        />
+        {showHeaderBillingModal && (
+          <DentalBillingCreatorModal
+            patientId={data?._id || data?.patientId || id}
+            patientData={data}
+            appointments={appointments}
+            onClose={() => setShowHeaderBillingModal(false)}
+            onComplete={() => {
+              setShowHeaderBillingModal(false);
+              setBillingRefreshKey(prev => prev + 1);
+              fetchData(false);
+            }}
+          />
+        )}
+        {showNewPatientModal && (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-6 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+            onClick={() => setShowNewPatientModal(false)}
+          >
+            <div
+              className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <NewAppointmentForm
+                isDashboardIntegrated={false}
+                onClose={() => setShowNewPatientModal(false)}
+                onSuccess={() => {
+                  setShowNewPatientModal(false);
+                  reloadAppointments();
+                }}
+              />
+            </div>
+          </div>
+        )}
         {showFollowUpModal && (
           <AddFollowUpReminderModal 
             isOpen={showFollowUpModal}
@@ -8484,7 +8436,7 @@ const PatientProfile = () => {
         <div id="clinical-report-print-area" className="hidden-print">
           <div className="p-12 bg-white text-slate-900 font-sans">
             <h1 className="text-3xl font-bold mb-2">CLINICAL TREATMENT REPORT</h1>
-            <p className="text-slate-500 mb-8 pb-4 border-b border-slate-200">Date: {new Date(printingClinicalReport.createdAt).toLocaleDateString()}</p>
+            <p className="text-slate-500 mb-8 pb-4 border-b border-slate-200">Date: {formatDateDMY(printingClinicalReport.createdAt)}</p>
             
             <div className="grid grid-cols-2 gap-12 mb-8">
               <div>
@@ -8895,5 +8847,5 @@ const PrintableStatement = ({ bills, patient, clinicInfo }) => {
   );
 };
 
-export { NoteModal as PatientClinicalNoteModal };
+export { UnifiedNoteModal as PatientClinicalNoteModal };
 export default PatientProfile;

@@ -142,16 +142,16 @@ export const syncPatientDataToDependents = async (tenantId, patientIdStr, patien
       const targetTime = updateFields.appointmentTime;
       const specificApptId = updateFields.appointmentId;
 
-      const apptSet = { date: targetDate, appointmentDate: targetDate, status: 'confirmed' };
+      const apptSet = { date: targetDate, appointmentDate: targetDate };
       if (targetTime) apptSet.time = targetTime;
 
       const syncAppointments = async () => {
         try {
           if (specificApptId && mongoose.Types.ObjectId.isValid(specificApptId)) {
             await Promise.all([
-              Appointment.updateOne({ _id: specificApptId }, { $set: apptSet }),
-              PendingAppointment.updateOne({ _id: specificApptId }, { $set: apptSet }),
-              ConfirmedAppointment.updateOne({ _id: specificApptId }, { $set: apptSet })
+              Appointment.updateOne({ _id: specificApptId, organizationId: tenantId }, { $set: apptSet }),
+              PendingAppointment.updateOne({ _id: specificApptId, organizationId: tenantId }, { $set: apptSet }),
+              ConfirmedAppointment.updateOne({ _id: specificApptId, organizationId: tenantId }, { $set: apptSet })
             ]);
           } else {
             const [pendingAppts, confirmedAppts, otherAppts] = await Promise.all([
@@ -165,9 +165,9 @@ export const syncPatientDataToDependents = async (tenantId, patientIdStr, patien
               allAppts.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
               const targetAppt = allAppts[0];
               await Promise.all([
-                Appointment.updateOne({ _id: targetAppt._id }, { $set: apptSet }),
-                PendingAppointment.updateOne({ _id: targetAppt._id }, { $set: apptSet }),
-                ConfirmedAppointment.updateOne({ _id: targetAppt._id }, { $set: apptSet })
+                Appointment.updateOne({ _id: targetAppt._id, organizationId: tenantId }, { $set: apptSet }),
+                PendingAppointment.updateOne({ _id: targetAppt._id, organizationId: tenantId }, { $set: apptSet }),
+                ConfirmedAppointment.updateOne({ _id: targetAppt._id, organizationId: tenantId }, { $set: apptSet })
               ]);
             }
           }

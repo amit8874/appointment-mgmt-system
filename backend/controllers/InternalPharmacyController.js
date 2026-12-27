@@ -12,6 +12,13 @@ import PharmacyBillItem from '../models/PharmacyBillItem.js';
 import Counter from '../models/Counter.js';
 import * as XLSX from 'xlsx';
 import { calculatePharmacyInvoice } from '../utils/pharmacyInvoiceCalculator.js';
+import { moveToTrash } from '../utils/trashHelper.js';
+import { getIstDateYMD } from '../utils/dateUtils.js';
+import { escapeRegex, pickAllowedFields } from '../utils/securityHelpers.js';
+import {
+  deductFefoMedicineBatches,
+  rollbackMedicineBatchDeductions,
+} from '../utils/inventoryStockHelper.js';
 
 // --- Dashboard ---
 export const getPharmacyDashboard = async (req, res) => {
@@ -135,7 +142,7 @@ export const getAllMedicines = async (req, res) => {
         lastMrp: lastBatch?.mrp || 0,
         lastPurchasePrice: lastBatch?.purchasePrice || 0,
         lastSellingPrice: lastBatch?.sellingPrice || 0,
-        lastExpiryDate: lastBatch?.expiryDate ? new Date(lastBatch.expiryDate).toISOString().split('T')[0] : ''
+        lastExpiryDate: lastBatch?.expiryDate ? getIstDateYMD(lastBatch.expiryDate) : ''
       };
     }));
 
@@ -261,7 +268,7 @@ export const getFullInventory = async (req, res) => {
         purchasePrice: displayBatch?.purchasePrice || 0,
         sellingPrice: displayBatch?.sellingPrice || 0,
         batchNo: displayBatch?.batchNo || '',
-        expiryDate: displayBatch?.expiryDate ? new Date(displayBatch.expiryDate).toISOString().split('T')[0] : '',
+        expiryDate: displayBatch?.expiryDate ? getIstDateYMD(displayBatch.expiryDate) : '',
         stockStatus: status,
         expiryStatus: expiryStatusText,
         batches: sortedBatches
@@ -279,18 +286,48 @@ export const getFullInventory = async (req, res) => {
   }
 };
 
+const ALLOWED_MEDICINE_FIELDS = [
+  'name',
+  'genericName',
+  'manufacturer',
+  'category',
+  'type',
+  'dose',
+  'packSize',
+  'unit',
+  'hsnCode',
+  'gstPercentage',
+  'minimumStockAlert',
+  'medicineImage',
+  'description',
+  'status',
+  'salt',
+];
+
+const ALLOWED_SUPPLIER_FIELDS = [
+  'name',
+  'contactPerson',
+  'email',
+  'phone',
+  'gstNumber',
+  'address',
+  'openingBalance',
+  'status',
+];
+
 // --- Medicine CRUD ---
 export const addMedicine = async (req, res) => {
   try {
     const organizationId = req.tenantId;
     const { name } = req.body;
 
-    const existing = await Medicine.findOne({ organizationId, name: { $regex: new RegExp(`^${name}$`, 'i') } });
+    const existing = await Medicine.findOne({ organizationId, name: { $regex: new RegExp(`^${escapeRegex(String(name || '').trim())}$`, 'i') } });
     if (existing) {
       return res.status(400).json({ message: 'Medicine with this name already exists in your pharmacy.' });
     }
 
-    const medicine = new Medicine({ ...req.body, organizationId });
+    const safeData = pickAllowedFields(req.body, ALLOWED_MEDICINE_FIELDS);
+    const medicine = new Medicine({ ...safeData, organizationId });
     await medicine.save();
     res.status(201).json(medicine);
   } catch (error) {
@@ -301,11 +338,13 @@ export const addMedicine = async (req, res) => {
 export const updateMedicine = async (req, res) => {
   try {
     const { id } = req.params;
+    const safeUpdate = pickAllowedFields(req.body, ALLOWED_MEDICINE_FIELDS);
     const medicine = await Medicine.findOneAndUpdate(
       { _id: id, organizationId: req.tenantId },
-      req.body,
-      { new: true }
+      { $set: safeUpdate },
+      { new: true, runValidators: true }
     );
+    if (!medicine) return res.status(404).json({ message: 'Medicine not found' });
     res.json(medicine);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -333,7 +372,7 @@ export const bulkUploadMedicines = async (req, res) => {
         }
 
         // Search within the organization since the global unique index is now removed
-        const existing = await Medicine.findOne({ organizationId, name: { $regex: new RegExp(`^${name}$`, 'i') } });
+        const existing = await Medicine.findOne({ organizationId, name: { $regex: new RegExp(`^${escapeRegex(String(name || '').trim())}$`, 'i') } });
         
         if (preview === 'true') {
           results.previewRows.push({
@@ -446,20 +485,30 @@ export const addOpeningStock = async (req, res) => {
     const organizationId = req.tenantId;
     const { medicineId, batches } = req.body;
 
-    if (!medicineId) {
-      return res.status(400).json({ message: 'Medicine ID is required' });
+    if (!medicineId || !mongoose.Types.ObjectId.isValid(medicineId)) {
+      return res.status(400).json({ message: 'Valid Medicine ID is required' });
     }
     if (!Array.isArray(batches) || batches.length === 0) {
       return res.status(400).json({ message: 'At least one batch is required' });
+    }
+
+    const medicineExists = await Medicine.exists({
+      _id: medicineId,
+      $or: [{ organizationId }, { isGlobal: true }],
+    });
+    if (!medicineExists) {
+      return res.status(404).json({ message: 'Medicine not found for this clinic' });
     }
 
     for (const b of batches) {
       if (!b.batchNo) continue;
       const batchNoTrimmed = String(b.batchNo).trim();
       const expiry = b.expiryDate ? new Date(b.expiryDate) : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+      if (Number.isNaN(expiry.getTime())) {
+        return res.status(400).json({ message: `Invalid expiry date for batch ${batchNoTrimmed}` });
+      }
       const isExpired = expiry <= new Date();
 
-      // Check if this batch already exists (by _id if provided, or by medicineId + batchNo)
       let batch = null;
       if (b._id && mongoose.Types.ObjectId.isValid(b._id)) {
         batch = await MedicineBatch.findOne({ _id: b._id, organizationId });
@@ -474,13 +523,29 @@ export const addOpeningStock = async (req, res) => {
 
       if (batch) {
         const prevStock = Number(batch.stockQuantity) || 0;
-        const targetStock = b.stockQuantity !== undefined ? Number(b.stockQuantity) : prevStock;
-        
+        const parsedTarget = b.stockQuantity !== undefined ? Number(b.stockQuantity) : prevStock;
+        if (!Number.isFinite(parsedTarget) || parsedTarget < 0) {
+          return res.status(400).json({ message: `Invalid negative or non-numeric stock for batch ${batchNoTrimmed}` });
+        }
+        const targetStock = parsedTarget;
+
         batch.batchNo = batchNoTrimmed;
         batch.expiryDate = expiry;
-        if (b.mrp !== undefined) batch.mrp = Number(b.mrp);
-        if (b.purchasePrice !== undefined) batch.purchasePrice = Number(b.purchasePrice);
-        if (b.sellingPrice !== undefined) batch.sellingPrice = Number(b.sellingPrice);
+        if (b.mrp !== undefined) {
+          const mrpVal = Number(b.mrp);
+          if (!Number.isFinite(mrpVal) || mrpVal < 0) return res.status(400).json({ message: 'Invalid MRP' });
+          batch.mrp = mrpVal;
+        }
+        if (b.purchasePrice !== undefined) {
+          const pVal = Number(b.purchasePrice);
+          if (!Number.isFinite(pVal) || pVal < 0) return res.status(400).json({ message: 'Invalid purchase price' });
+          batch.purchasePrice = pVal;
+        }
+        if (b.sellingPrice !== undefined) {
+          const sVal = Number(b.sellingPrice);
+          if (!Number.isFinite(sVal) || sVal < 0) return res.status(400).json({ message: 'Invalid selling price' });
+          batch.sellingPrice = sVal;
+        }
         batch.stockQuantity = Math.max(0, targetStock);
         batch.initialStock = Math.max(batch.initialStock || 0, targetStock);
         batch.status = isExpired ? 'Expired' : 'Active';
@@ -499,14 +564,20 @@ export const addOpeningStock = async (req, res) => {
         }
       } else {
         const newStock = Number(b.stockQuantity) || 0;
+        const mrpVal = Number(b.mrp) || 0;
+        const purchaseVal = Number(b.purchasePrice) || 0;
+        const sellingVal = Number(b.sellingPrice) || 0;
+        if (!Number.isFinite(newStock) || newStock < 0 || mrpVal < 0 || purchaseVal < 0 || sellingVal < 0) {
+          return res.status(400).json({ message: `Negative stock or pricing is not allowed for batch ${batchNoTrimmed}` });
+        }
         const newBatch = new MedicineBatch({
           organizationId,
           medicineId,
           batchNo: batchNoTrimmed,
           expiryDate: expiry,
-          mrp: Number(b.mrp) || 0,
-          purchasePrice: Number(b.purchasePrice) || 0,
-          sellingPrice: Number(b.sellingPrice) || 0,
+          mrp: mrpVal,
+          purchasePrice: purchaseVal,
+          sellingPrice: sellingVal,
           stockQuantity: Math.max(0, newStock),
           initialStock: Math.max(0, newStock),
           status: isExpired ? 'Expired' : 'Active'
@@ -557,15 +628,35 @@ export const updateMedicineBatch = async (req, res) => {
 
     if (batchNo) batch.batchNo = String(batchNo).trim();
     if (expiryDate) {
-      batch.expiryDate = new Date(expiryDate);
+      const parsedExpiry = new Date(expiryDate);
+      if (Number.isNaN(parsedExpiry.getTime())) {
+        return res.status(400).json({ message: 'Invalid expiry date' });
+      }
+      batch.expiryDate = parsedExpiry;
       batch.status = batch.expiryDate > new Date() ? 'Active' : 'Expired';
     }
-    if (mrp !== undefined) batch.mrp = Number(mrp);
-    if (purchasePrice !== undefined) batch.purchasePrice = Number(purchasePrice);
-    if (sellingPrice !== undefined) batch.sellingPrice = Number(sellingPrice);
+    if (mrp !== undefined) {
+      const v = Number(mrp);
+      if (!Number.isFinite(v) || v < 0) return res.status(400).json({ message: 'MRP must be non-negative' });
+      batch.mrp = v;
+    }
+    if (purchasePrice !== undefined) {
+      const v = Number(purchasePrice);
+      if (!Number.isFinite(v) || v < 0) return res.status(400).json({ message: 'Purchase price must be non-negative' });
+      batch.purchasePrice = v;
+    }
+    if (sellingPrice !== undefined) {
+      const v = Number(sellingPrice);
+      if (!Number.isFinite(v) || v < 0) return res.status(400).json({ message: 'Selling price must be non-negative' });
+      batch.sellingPrice = v;
+    }
     if (stockQuantity !== undefined) {
+      const targetQty = Number(stockQuantity);
+      if (!Number.isFinite(targetQty) || targetQty < 0) {
+        return res.status(400).json({ message: 'Stock quantity must be non-negative' });
+      }
       const prev = batch.stockQuantity;
-      batch.stockQuantity = Math.max(0, Number(stockQuantity));
+      batch.stockQuantity = targetQty;
       const diff = batch.stockQuantity - prev;
       if (diff !== 0) {
         await StockTransaction.create({
@@ -578,7 +669,7 @@ export const updateMedicineBatch = async (req, res) => {
         });
       }
     }
-    if (status) batch.status = status;
+    if (status && ['Active', 'Inactive', 'Expired'].includes(status)) batch.status = status;
 
     await batch.save();
     res.json({ message: 'Batch updated successfully', batch });
@@ -591,62 +682,152 @@ export const updateMedicineBatch = async (req, res) => {
 export const createPurchase = async (req, res) => {
   try {
     const organizationId = req.tenantId;
-    const { supplierId, items, ...purchaseData } = req.body;
+    const {
+      supplierId,
+      supplierName,
+      purchaseInvoiceNo,
+      purchaseDate,
+      taxAmount = 0,
+      discountAmount = 0,
+      paymentStatus = 'Unpaid',
+      notes,
+      items,
+    } = req.body;
+
+    if (!supplierId || !mongoose.Types.ObjectId.isValid(supplierId)) {
+      return res.status(400).json({ message: 'Valid supplierId is required' });
+    }
+    if (!purchaseInvoiceNo || !String(purchaseInvoiceNo).trim()) {
+      return res.status(400).json({ message: 'Purchase invoice number is required' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'At least one purchase item is required' });
+    }
+
+    const supplierDoc = await Supplier.findOne({ _id: supplierId, organizationId }).lean();
+    if (!supplierDoc) {
+      return res.status(404).json({ message: 'Supplier not found for this clinic' });
+    }
+
+    let computedTotal = 0;
+    const validatedItems = [];
+    for (const item of items) {
+      if (!item.medicineId || !mongoose.Types.ObjectId.isValid(item.medicineId)) {
+        return res.status(400).json({ message: 'Each purchase item must have a valid medicineId' });
+      }
+      const batchNo = String(item.batchNo || '').trim();
+      if (!batchNo) {
+        return res.status(400).json({ message: 'Each purchase item must specify a batchNo' });
+      }
+      const qty = Number(item.quantity);
+      const freeQty = Number(item.freeQuantity || 0);
+      const mrp = Number(item.mrp || 0);
+      const purchasePrice = Number(item.purchasePrice || 0);
+      const sellingPrice = Number(item.sellingPrice || 0);
+      const expiryDate = item.expiryDate ? new Date(item.expiryDate) : null;
+      if (
+        !Number.isFinite(qty) || qty <= 0 ||
+        !Number.isFinite(freeQty) || freeQty < 0 ||
+        !Number.isFinite(mrp) || mrp < 0 ||
+        !Number.isFinite(purchasePrice) || purchasePrice < 0 ||
+        !Number.isFinite(sellingPrice) || sellingPrice < 0 ||
+        !expiryDate || Number.isNaN(expiryDate.getTime())
+      ) {
+        return res.status(400).json({ message: `Invalid quantity, pricing, or expiry date on batch ${batchNo}` });
+      }
+      const medExists = await Medicine.exists({
+        _id: item.medicineId,
+        $or: [{ organizationId }, { isGlobal: true }],
+      });
+      if (!medExists) {
+        return res.status(404).json({ message: `Medicine ${item.medicineId} not found for this clinic` });
+      }
+      const lineTotal = qty * purchasePrice;
+      computedTotal += lineTotal;
+      validatedItems.push({
+        medicineId: item.medicineId,
+        batchNo,
+        expiryDate,
+        quantity: qty,
+        freeQuantity: freeQty,
+        mrp,
+        purchasePrice,
+        sellingPrice,
+        gstPercentage: Math.max(0, Number(item.gstPercentage || 0)),
+        discountPercentage: Math.max(0, Number(item.discountPercentage || 0)),
+        totalAmount: Number.isFinite(Number(item.totalAmount)) && Number(item.totalAmount) >= 0 ? Number(item.totalAmount) : lineTotal,
+      });
+    }
+
+    const safeTax = Math.max(0, Number(taxAmount) || 0);
+    const safeDisc = Math.max(0, Number(discountAmount) || 0);
+    const safeNet = Math.max(0, computedTotal - safeDisc + safeTax);
+    const allowedPaymentStatuses = ['Paid', 'Unpaid', 'Partial'];
 
     const purchase = new Purchase({
-      ...purchaseData,
       organizationId,
-      supplierId
+      supplierId,
+      supplierName: supplierName || supplierDoc.name || '',
+      purchaseInvoiceNo: String(purchaseInvoiceNo).trim(),
+      purchaseDate: purchaseDate ? new Date(purchaseDate) : new Date(),
+      totalAmount: computedTotal,
+      taxAmount: safeTax,
+      discountAmount: safeDisc,
+      netAmount: safeNet,
+      paymentStatus: allowedPaymentStatuses.includes(paymentStatus) ? paymentStatus : 'Unpaid',
+      notes: notes || '',
     });
     await purchase.save();
 
-    for (const item of items) {
+    for (const item of validatedItems) {
       const pItem = new PurchaseItem({
-        ...item,
         organizationId,
-        purchaseId: purchase._id
+        purchaseId: purchase._id,
+        medicineId: item.medicineId,
+        batchNo: item.batchNo,
+        expiryDate: item.expiryDate,
+        quantity: item.quantity,
+        freeQuantity: item.freeQuantity,
+        mrp: item.mrp,
+        purchasePrice: item.purchasePrice,
+        sellingPrice: item.sellingPrice,
+        gstPercentage: item.gstPercentage,
+        discountPercentage: item.discountPercentage,
+        totalAmount: item.totalAmount,
       });
       await pItem.save();
 
-      // Update or create batch
-      let batch = await MedicineBatch.findOne({ 
-        organizationId, 
-        medicineId: item.medicineId, 
-        batchNo: item.batchNo 
-      });
+      const addedQty = item.quantity + item.freeQuantity;
+      const isNotExpired = item.expiryDate > new Date();
 
-      if (batch) {
-        batch.stockQuantity += (item.quantity + (item.freeQuantity || 0));
-        if (item.expiryDate) batch.expiryDate = new Date(item.expiryDate);
-        if (item.mrp !== undefined) batch.mrp = Number(item.mrp);
-        if (item.purchasePrice !== undefined) batch.purchasePrice = Number(item.purchasePrice);
-        if (item.sellingPrice !== undefined) batch.sellingPrice = Number(item.sellingPrice);
-        if (new Date(batch.expiryDate) > new Date() && batch.status === 'Expired') {
-          batch.status = 'Active';
-        }
-        await batch.save();
-      } else {
-        batch = new MedicineBatch({
-          organizationId,
-          medicineId: item.medicineId,
-          batchNo: item.batchNo,
-          expiryDate: item.expiryDate,
-          mrp: item.mrp,
-          purchasePrice: item.purchasePrice,
-          sellingPrice: item.sellingPrice,
-          stockQuantity: item.quantity + (item.freeQuantity || 0),
-          initialStock: item.quantity + (item.freeQuantity || 0),
-          supplierId
-        });
-        await batch.save();
-      }
+      const batch = await MedicineBatch.findOneAndUpdate(
+        { organizationId, medicineId: item.medicineId, batchNo: item.batchNo },
+        {
+          $inc: { stockQuantity: addedQty },
+          $set: {
+            expiryDate: item.expiryDate,
+            mrp: item.mrp,
+            purchasePrice: item.purchasePrice,
+            sellingPrice: item.sellingPrice,
+            supplierId,
+            ...(isNotExpired ? { status: 'Active' } : {}),
+          },
+          $setOnInsert: {
+            organizationId,
+            medicineId: item.medicineId,
+            batchNo: item.batchNo,
+            initialStock: addedQty,
+          },
+        },
+        { new: true, upsert: true }
+      );
 
       await StockTransaction.create({
         organizationId,
         medicineId: item.medicineId,
         batchId: batch._id,
         transactionType: 'Purchase Stock Added',
-        quantity: item.quantity + (item.freeQuantity || 0),
+        quantity: addedQty,
         referenceId: purchase._id,
         referenceType: 'Purchase',
         date: new Date()
@@ -655,17 +836,75 @@ export const createPurchase = async (req, res) => {
 
     res.status(201).json(purchase);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.code === 11000 ? 409 : 500).json({ message: error.message });
   }
 };
 
 // --- Billing (Internal) ---
 export const createPharmacyBill = async (req, res) => {
+  const organizationId = req.tenantId;
+  const deductions = [];
+  const createdBillItemIds = [];
+  const createdTxIds = [];
   try {
-    const { items, ...billData } = req.body;
-    const organizationId = req.tenantId;
+    const {
+      items,
+      patientId,
+      patientName,
+      patientPhone,
+      patientAddress,
+      age,
+      gender,
+      doctorId,
+      doctorName,
+      paymentMethod,
+      paidAmount,
+      transactionId,
+      notes,
+      invoiceNumber,
+      receiptNumber,
+      date,
+    } = req.body;
 
-    // Generate billId
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'At least one medicine item is required' });
+    }
+
+    // 1. Validate every requested item upfront before mutating any inventory
+    const preparedItems = [];
+    for (const rawItem of items) {
+      if (!rawItem?.medicineId || !mongoose.Types.ObjectId.isValid(rawItem.medicineId)) {
+        return res.status(400).json({ message: 'Each bill item requires a valid medicineId' });
+      }
+      const reqQty = Number(rawItem.quantity ?? rawItem.qty ?? 0);
+      if (!Number.isFinite(reqQty) || reqQty <= 0) {
+        return res.status(400).json({ message: `Invalid quantity for ${rawItem.medicineName || rawItem.name || 'Medicine'}` });
+      }
+      const medicineDoc = await Medicine.findOne({
+        _id: rawItem.medicineId,
+        $or: [{ organizationId }, { isGlobal: true }],
+      }).lean();
+      if (!medicineDoc) {
+        return res.status(404).json({ message: `Medicine not found for ID ${rawItem.medicineId}` });
+      }
+      const discPct = Number(rawItem.discountPercentage ?? 0);
+      const gstOverride = Number(rawItem.gstPercentage);
+      const safeDiscPct = Number.isFinite(discPct) ? Math.min(100, Math.max(0, discPct)) : 0;
+      const safeGstPct = medicineDoc.gstPercentage !== undefined && medicineDoc.gstPercentage !== null
+        ? Math.min(100, Math.max(0, Number(medicineDoc.gstPercentage) || 0))
+        : (Number.isFinite(gstOverride) ? Math.min(100, Math.max(0, gstOverride)) : 0);
+
+      preparedItems.push({
+        medicineId: rawItem.medicineId,
+        medicineName: medicineDoc.name || rawItem.medicineName || rawItem.name || 'Medicine',
+        requestedQty: reqQty,
+        discountPercentage: safeDiscPct,
+        gstPercentage: safeGstPct,
+        fallbackPrice: Number(rawItem.sellingPrice) > 0 ? Number(rawItem.sellingPrice) : 0,
+      });
+    }
+
+    // 2. Generate billId and atomically deduct FEFO unexpired stock with compensating rollback on failure
     const counter = await Counter.findOneAndUpdate(
       { name: `billId_${organizationId}` },
       { $inc: { value: 1 } },
@@ -673,116 +912,110 @@ export const createPharmacyBill = async (req, res) => {
     );
     const billId = `BIL${String(counter.value).padStart(6, '0')}`;
 
-    let totalSubtotal = 0;
-    let totalDiscount = 0;
-    let totalTaxAmount = 0;
-
     const bill = new Billing({
-      ...billData,
       billId,
+      invoiceNumber: invoiceNumber || billId,
+      receiptNumber: receiptNumber || `RCPT-${String(counter.value).padStart(6, '0')}`,
+      date: date ? new Date(date) : new Date(),
       organizationId: new mongoose.Types.ObjectId(organizationId),
       billType: 'Pharmacy',
-      items: [] 
+      patientId: patientId || 'WALKIN',
+      patientName: patientName || 'Walk-in Patient',
+      patientPhone: patientPhone || '',
+      patientAddress: patientAddress || '',
+      age: age ? String(age) : '',
+      gender: gender || '',
+      doctorId: doctorId || '',
+      doctorName: doctorName || '',
+      transactionId: transactionId || null,
+      notes: notes || '',
+      items: [],
     });
 
-    for (const item of items) {
-      const itemPrice = Number(item.sellingPrice || 0);
-      const itemQty = Number(item.quantity || 1);
-      const itemDiscPercent = Number(item.discountPercentage || 0);
-      const itemGstPercent = Number(item.gstPercentage || 0);
+    const serverCalcInputItems = [];
 
-      const itemGross = itemPrice * itemQty;
-      const itemDisc = itemGross * (itemDiscPercent / 100);
-      const itemTaxable = itemGross - itemDisc;
-      const itemTax = itemTaxable * (itemGstPercent / 100);
-
-      totalSubtotal += itemGross;
-      totalDiscount += itemDisc;
-      totalTaxAmount += itemTax;
-
-      let remainingQty = item.quantity;
-      
-      const availableBatches = await MedicineBatch.find({
+    for (const item of preparedItems) {
+      const batchDeductions = await deductFefoMedicineBatches({
         organizationId,
         medicineId: item.medicineId,
-        status: 'Active',
-        expiryDate: { $gt: new Date() },
-        stockQuantity: { $gt: 0 }
-      }).sort({ expiryDate: 1 });
+        quantity: item.requestedQty,
+        medicineName: item.medicineName,
+      });
 
-      const totalAvailable = availableBatches.reduce((acc, b) => acc + b.stockQuantity, 0);
-      if (totalAvailable < item.quantity) {
-        throw new Error(`Insufficient stock for ${item.medicineName || item.name || 'Medicine'}. Available: ${totalAvailable}, Requested: ${item.quantity}`);
-      }
+      for (const { batch: updatedBatch, quantity: takeFromBatch } of batchDeductions) {
+        deductions.push({ batchId: updatedBatch._id, quantity: takeFromBatch });
 
-      for (const batch of availableBatches) {
-        if (remainingQty <= 0) break;
+        // Trust server-stored batch selling price / MRP over client-submitted rates
+        const trustedRate = Number(updatedBatch.sellingPrice) > 0
+          ? Number(updatedBatch.sellingPrice)
+          : (Number(updatedBatch.mrp) > 0 ? Number(updatedBatch.mrp) : item.fallbackPrice);
 
-        const takeFromBatch = Math.min(batch.stockQuantity, remainingQty);
-        batch.stockQuantity -= takeFromBatch;
-        await batch.save();
+        const itemGross = trustedRate * takeFromBatch;
+        const itemDisc = itemGross * (item.discountPercentage / 100);
+        const itemTaxable = Math.max(0, itemGross - itemDisc);
+        const itemTax = itemTaxable * (item.gstPercentage / 100);
+        const itemNet = itemTaxable + itemTax;
 
-        const batchRatio = takeFromBatch / (item.quantity || 1);
-        const batchGross = itemGross * batchRatio;
-        const batchDisc = itemDisc * batchRatio;
-        const batchTax = itemTax * batchRatio;
-        const batchNet = batchGross - batchDisc + batchTax;
+        serverCalcInputItems.push({
+          sellingPrice: trustedRate,
+          quantity: takeFromBatch,
+          discountPercentage: item.discountPercentage,
+          gstPercentage: item.gstPercentage,
+        });
 
-        const description = (item.medicineName && item.medicineName !== '-') ? String(item.medicineName) : (item.name && item.name !== '-') ? String(item.name) : 'Medicine';
-        
-        // Add to standard Billing items for Invoice Printing
-        const billingItem = {
-          description: description,
-          medicineName: description, // Fallback for Pharmacy templates
-          qty: Number(takeFromBatch) || 0,
-          quantity: Number(takeFromBatch) || 0, // Fallback for Pharmacy templates
-          unitPrice: Number(item.sellingPrice || 0),
-          sellingPrice: Number(item.sellingPrice || 0), // Fallback for Pharmacy templates
-          subtotal: Number(batchNet.toFixed(2)),
-          totalAmount: Number(batchNet.toFixed(2)), // Fallback for Pharmacy templates
-          tax: Number(itemGstPercent) || 0,
-          batchNo: String(batch.batchNo || 'N/A'),
-          expiryDate: batch.expiryDate ? new Date(batch.expiryDate).toLocaleDateString('en-GB') : 'N/A',
-          mrp: Number(batch.mrp) || 0,
-          discountPercentage: Number(itemDiscPercent) || 0,
-          gstPercentage: Number(itemGstPercent) || 0
-        };
-        
-        bill.items.push(billingItem);
+        bill.items.push({
+          description: item.medicineName,
+          medicineName: item.medicineName,
+          qty: Number(takeFromBatch),
+          quantity: Number(takeFromBatch),
+          unitPrice: trustedRate,
+          sellingPrice: trustedRate,
+          subtotal: Number(itemNet.toFixed(2)),
+          totalAmount: Number(itemNet.toFixed(2)),
+          tax: item.gstPercentage,
+          batchNo: String(updatedBatch.batchNo || 'N/A'),
+          expiryDate: updatedBatch.expiryDate ? new Date(updatedBatch.expiryDate).toLocaleDateString('en-GB') : 'N/A',
+          mrp: Number(updatedBatch.mrp) || 0,
+          discountPercentage: item.discountPercentage,
+          gstPercentage: item.gstPercentage,
+        });
 
         const pItem = new PharmacyBillItem({
-          ...item,
-          medicineName: item.medicineName || item.name,
+          medicineId: item.medicineId,
+          medicineName: item.medicineName,
           organizationId,
           billId: bill._id,
-          batchId: batch._id,
-          batchNo: batch.batchNo,
-          expiryDate: batch.expiryDate, // Use raw Date from DB
+          batchId: updatedBatch._id,
+          batchNo: updatedBatch.batchNo,
+          expiryDate: updatedBatch.expiryDate,
           quantity: takeFromBatch,
-          totalAmount: Number(batchNet.toFixed(2))
+          sellingPrice: trustedRate,
+          mrp: Number(updatedBatch.mrp) || 0,
+          discountPercentage: item.discountPercentage,
+          gstPercentage: item.gstPercentage,
+          totalAmount: Number(itemNet.toFixed(2)),
         });
         await pItem.save();
+        createdBillItemIds.push(pItem._id);
 
-        await StockTransaction.create({
+        const tx = await StockTransaction.create({
           organizationId,
           medicineId: item.medicineId,
-          batchId: batch._id,
+          batchId: updatedBatch._id,
           transactionType: 'Sale Stock Reduced',
           quantity: -takeFromBatch,
           referenceId: bill._id,
           referenceType: 'Bill',
-          date: new Date()
+          date: new Date(),
         });
-
-        remainingQty -= takeFromBatch;
+        createdTxIds.push(tx._id);
       }
     }
 
-    // Final Bill Totals using Centralized Pharmacy Utility
-    const totals = calculatePharmacyInvoice(items, {
-      method: billData.paymentMethod || 'Cash',
-      isManualPaid: true,
-      manualPaidAmount: Number(billData.paidAmount || 0)
+    const totals = calculatePharmacyInvoice(serverCalcInputItems, {
+      method: paymentMethod || 'Cash',
+      isManualPaid: paidAmount !== undefined && paidAmount !== null && paidAmount !== '',
+      manualPaidAmount: Number(paidAmount || 0),
     });
 
     bill.grossAmount = totals.grossAmount;
@@ -790,20 +1023,25 @@ export const createPharmacyBill = async (req, res) => {
     bill.taxableAmount = totals.taxableAmount;
     bill.taxAmount = totals.taxAmount;
     bill.grandTotal = totals.grandTotal;
-    
-    // Explicit fields for the Oviaan Template to prevent mapping errors
-    bill.totalAmount = totals.grossAmount; // In Oviaan template context, this is the Gross
-    bill.netAmount = totals.grandTotal;    // In Oviaan template context, this is the Final
-    bill.amount = totals.grandTotal;       // Standard fallback
-    
+    bill.totalAmount = totals.grossAmount;
+    bill.netAmount = totals.grandTotal;
+    bill.amount = totals.grandTotal;
     bill.paidAmount = totals.paidAmount;
     bill.dueAmount = totals.dueAmount;
+    bill.paymentMethod = totals.paymentMode;
     bill.status = totals.dueAmount > 0 ? (totals.paidAmount > 0 ? 'Partial' : 'Pending') : 'Paid';
 
     await bill.save();
     res.status(201).json(bill);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    await rollbackMedicineBatchDeductions(deductions, organizationId);
+    if (createdBillItemIds.length > 0) {
+      await PharmacyBillItem.deleteMany({ _id: { $in: createdBillItemIds }, organizationId }).catch(() => {});
+    }
+    if (createdTxIds.length > 0) {
+      await StockTransaction.deleteMany({ _id: { $in: createdTxIds }, organizationId }).catch(() => {});
+    }
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -819,7 +1057,8 @@ export const getSuppliers = async (req, res) => {
 
 export const addSupplier = async (req, res) => {
   try {
-    const supplier = new Supplier({ ...req.body, organizationId: req.tenantId });
+    const safeData = pickAllowedFields(req.body, ALLOWED_SUPPLIER_FIELDS);
+    const supplier = new Supplier({ ...safeData, organizationId: req.tenantId });
     await supplier.save();
     res.status(201).json(supplier);
   } catch (error) {
@@ -947,11 +1186,12 @@ export const getPharmacyReports = async (req, res) => {
 export const updateSupplier = async (req, res) => {
   try {
     const { id } = req.params;
-    const { organizationId } = req.user;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const safeUpdate = pickAllowedFields(req.body, ALLOWED_SUPPLIER_FIELDS);
     const updatedSupplier = await Supplier.findOneAndUpdate(
       { _id: id, organizationId },
-      req.body,
-      { new: true }
+      { $set: safeUpdate },
+      { new: true, runValidators: true }
     );
     if (!updatedSupplier) return res.status(404).json({ message: 'Supplier not found' });
     res.json(updatedSupplier);
@@ -963,7 +1203,7 @@ export const updateSupplier = async (req, res) => {
 export const deleteSupplier = async (req, res) => {
   try {
     const { id } = req.params;
-    const { organizationId } = req.user;
+    const organizationId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
     
     // Check if supplier has any purchases before deleting
     const hasPurchases = await Purchase.findOne({ organizationId, supplierId: id });
@@ -973,6 +1213,17 @@ export const deleteSupplier = async (req, res) => {
 
     const deletedSupplier = await Supplier.findOneAndDelete({ _id: id, organizationId });
     if (!deletedSupplier) return res.status(404).json({ message: 'Supplier not found' });
+    await moveToTrash({
+      req,
+      organizationId: deletedSupplier.organizationId || organizationId,
+      category: 'Pharmacy',
+      itemType: 'Supplier',
+      title: deletedSupplier.name || 'Supplier',
+      subtitle: [deletedSupplier.contactPerson, deletedSupplier.phone].filter(Boolean).join(' • '),
+      location: 'Pharmacy Suppliers',
+      modelName: 'Supplier',
+      doc: deletedSupplier,
+    });
     res.json({ message: 'Supplier deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: error.message });

@@ -41,13 +41,20 @@ import {
   registerPharmacy,
   approvePharmacy
 } from '../controllers/superAdminController.js';
+import { createRateLimiter } from '../utils/securityHelpers.js';
+
+const publicPharmacyRegLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'pharmacy-public-reg',
+});
 
 /**
  * @route   POST /api/superadmin/pharmacies/public-register
  * @desc    Public pharmacy self-registration
  * @access  Public
  */
-router.post('/pharmacies/public-register', registerPharmacy);
+router.post('/pharmacies/public-register', publicPharmacyRegLimiter, registerPharmacy);
 
 // Protected routes require superadmin authentication
 router.use(authenticateToken);

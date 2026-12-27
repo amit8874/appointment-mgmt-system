@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingCart, Plus, Trash2, Save, Search, Calendar, UserPlus, Info, Truck, CheckCircle2 } from 'lucide-react';
 import api from '../../../services/api';
+import DateInput from '../../../components/common/DateInput';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const PurchaseStock = ({ onAddMedicine }) => {
   const [suppliers, setSuppliers] = useState([]);
@@ -10,7 +12,7 @@ const PurchaseStock = ({ onAddMedicine }) => {
   const [purchaseInfo, setPurchaseInfo] = useState({
     supplierId: '',
     purchaseInvoiceNo: '',
-    purchaseDate: new Date().toISOString().split('T')[0],
+    purchaseDate: getLocalTodayYMD(),
     paymentStatus: 'Unpaid',
     notes: ''
   });
@@ -157,7 +159,7 @@ const PurchaseStock = ({ onAddMedicine }) => {
       setPurchaseInfo({
         supplierId: '',
         purchaseInvoiceNo: '',
-        purchaseDate: new Date().toISOString().split('T')[0],
+        purchaseDate: getLocalTodayYMD(),
         paymentStatus: 'Unpaid',
         notes: ''
       });
@@ -222,8 +224,7 @@ const PurchaseStock = ({ onAddMedicine }) => {
             </div>
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider ml-1">Date</label>
-              <input 
-                type="date" 
+              <DateInput 
                 className="w-full px-4 py-2 bg-slate-50 dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-slate-300 transition-all font-bold"
                 value={purchaseInfo.purchaseDate}
                 onChange={(e) => setPurchaseInfo({...purchaseInfo, purchaseDate: e.target.value})}
@@ -364,8 +365,7 @@ const PurchaseStock = ({ onAddMedicine }) => {
                       />
                     </td>
                     <td className="px-3 py-2 min-w-[120px]">
-                      <input 
-                        type="date" 
+                      <DateInput 
                         className="w-full px-2 py-2 bg-white dark:bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-lg text-[11px] outline-none font-bold"
                         value={item.expiryDate}
                         onChange={(e) => handleItemChange(index, 'expiryDate', e.target.value)}

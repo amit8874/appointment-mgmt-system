@@ -1,18 +1,21 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
-import api from "./services/api";
+import { checkSessionDedup } from "./services/api";
+import ErrorBoundary from "./Component/Admin/ErrorBoundary";
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import useUsageTracking from './hooks/useUsageTracking';
 import PremiumLoader from "./components/common/PremiumLoader";
 import ScrollToTop from "./components/common/ScrollToTop";
+import { isOviaanAiActivated, OVIAAN_ACTIVATION_EVENT } from "./utils/oviaanAssistantState";
 
 // Keep landing route eager for fastest First Contentful Paint; code-split dashboards/auth
 import ProtectedRoute from "./Component/ProtectedRoute";
 import LandingPage from "./Pages/LandingPage";
 
 const Login = lazy(() => import("./Pages/Login"));
+const ForgotPassword = lazy(() => import("./Pages/ForgotPassword"));
 const AdminDashboard = lazy(() => import("./Component/Admin/AdminDashboard"));
 const AccountDeactivatedModal = lazy(() => import("./Component/Organization/AccountDeactivatedModal"));
 const SubscriptionLock = lazy(() => import("./Component/Organization/SubscriptionLock"));
@@ -71,6 +74,7 @@ const TermsAndConditions = lazy(() => import("./Pages/TermsAndConditions"));
 const CancellationPolicy = lazy(() => import("./Pages/CancellationPolicy"));
 const About = lazy(() => import("./Pages/About"));
 const Blog = lazy(() => import("./Pages/Blog"));
+const BlogDetail = lazy(() => import("./Pages/BlogDetail"));
 const Careers = lazy(() => import("./Pages/Careers"));
 const Press = lazy(() => import("./Pages/Press"));
 const Contact = lazy(() => import("./Pages/Contact"));
@@ -98,6 +102,7 @@ const PharmacyManagement = lazy(() => import("./Component/SuperAdmin/PharmacyMan
 const Doctors = lazy(() => import("./Component/SuperAdmin/Doctors"));
 const Messages = lazy(() => import("./Component/SuperAdmin/Messages"));
 const SuperAdminCommunityUsers = lazy(() => import("./Component/SuperAdmin/CommunityUsers"));
+const SuperAdminBlogs = lazy(() => import("./Component/SuperAdmin/Blogs"));
 const SubscriptionManagement = lazy(() => import("./Component/Organization/SubscriptionManagement"));
 const OrganizationDashboard = lazy(() => import("./Component/Organization/OrganizationDashboard"));
 const PharmacyLayout = lazy(() => import("./Component/Pharmacy/PharmacyLayout"));
@@ -111,6 +116,25 @@ const OrderOnline = lazy(() => import("./Pages/OrderOnline"));
 const PharmacyRegistration = lazy(() => import("./Pages/PharmacyRegistration"));
 const PatientOrders = lazy(() => import("./Component/Patient/PatientOrders"));
 const FollowUpReminderPanel = lazy(() => import("./Component/Admin/FollowUpReminderPanel"));
+const GetStartedPanel = lazy(() => import("./Component/Admin/GetStartedPanel"));
+const LabWorkDashboard = lazy(() => import("./Component/Admin/LabWork/LabWorkDashboard"));
+const TrashPanel = lazy(() => import("./Component/Admin/TrashPanel"));
+const ExpenseDashboard = lazy(() => import("./Component/Admin/Expenses/ExpenseDashboard"));
+const ExpenseReports = lazy(() => import("./Component/Admin/Expenses/ExpenseReports"));
+const ExpenseAnalytics = lazy(() => import("./Component/Admin/Expenses/ExpenseAnalytics"));
+const DentalEquipment = lazy(() => import("./Component/Admin/Expenses/DentalEquipment"));
+const DentalConsumerProducts = lazy(() => import("./Component/Admin/Expenses/DentalConsumerProducts"));
+const DentalLabExpenses = lazy(() => import("./Component/Admin/Expenses/DentalLabExpenses"));
+const MoreExpenses = lazy(() => import("./Component/Admin/Expenses/MoreExpenses"));
+const ConsultationVisits = lazy(() => import("./Component/Admin/Expenses/ConsultationVisits"));
+
+const PermissionRoute = ({ module, action = "view", children }) => {
+  const { hasPermission } = useAuth();
+  if (!hasPermission(module, action)) {
+    return <Navigate to="/receptionist" replace />;
+  }
+  return children;
+};
 
 // Loading Component
 const LoadingFallback = () => <PremiumLoader />;
@@ -123,12 +147,52 @@ const UsageTracker = () => {
 const SmartNotificationSystem = lazy(() => import("./components/common/SmartNotificationSystem"));
 const GlobalReminderWatcher = lazy(() => import("./components/reminders/GlobalReminderWatcher"));
 const OviaanJarvisHUD = lazy(() => import("./components/voice/OviaanJarvisHUD"));
+const NewYearCelebration = lazy(() => import("./components/common/NewYearCelebration"));
+
+const ShadowModeBanner = ({ user, onExit }) => (
+  <div className="fixed bottom-0 left-0 right-0 bg-red-600 text-white p-3 z-[9999] flex justify-between items-center shadow-2xl animate-bounce-subtle">
+    <div className="flex items-center gap-3 ml-4">
+      <div className="bg-white/20 p-2 rounded-full animate-pulse">
+        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+          <path fillRule="evenodd" d="M2.166 4.999A11.954 11.954 0 0010 1.944 11.954 11.954 0 0017.834 5c.11.65.166 1.32.166 2.001 0 5.225-3.34 9.67-8 11.317C5.34 16.67 2 12.225 2 7c0-.682.057-1.35.166-2.001zm11.541 3.708a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+        </svg>
+      </div>
+      <div>
+        <p className="font-bold text-sm uppercase tracking-wider">Shadow Mode Active</p>
+        <p className="text-xs text-red-100">Viewing as <span className="font-semibold">{user?.name || 'User'}</span> ({user?.role})</p>
+      </div>
+    </div>
+    <button
+      onClick={onExit}
+      className="mr-4 px-5 py-2 bg-white text-red-600 rounded-full font-bold text-sm hover:bg-gray-100 transition shadow-lg flex items-center gap-2"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+        <path fillRule="evenodd" d="M3 3a1 1 0 011-1h12a1 1 0 011 1v12a1 1 0 11-2 0V4H5v12a1 1 0 11-2 0V3z" clipRule="evenodd" />
+      </svg>
+      Exit Shadow Mode
+    </button>
+  </div>
+);
 
 export default function App() {
   const { isAuthenticated, user, login, logout } = useAuth();
   const [showDeactivatedModal, setShowDeactivatedModal] = useState(false);
   const [isSubscriptionExpired, setIsSubscriptionExpired] = useState(false);
   const [isImpersonating, setIsImpersonating] = useState(false);
+  const [oviaanAiActivated, setOviaanAiActivated] = useState(false);
+
+  useEffect(() => {
+    const syncActivation = () => {
+      setOviaanAiActivated(isAuthenticated && isOviaanAiActivated(user));
+    };
+    syncActivation();
+    window.addEventListener(OVIAAN_ACTIVATION_EVENT, syncActivation);
+    window.addEventListener('storage', syncActivation);
+    return () => {
+      window.removeEventListener(OVIAAN_ACTIVATION_EVENT, syncActivation);
+      window.removeEventListener('storage', syncActivation);
+    };
+  }, [isAuthenticated, user]);
 
   useEffect(() => {
     // Check if we are in shadow mode
@@ -150,47 +214,30 @@ export default function App() {
   const handleExitShadowMode = () => {
     const originalToken = localStorage.getItem('originalToken');
     const originalUserData = localStorage.getItem('originalUserData');
-    const originalRole = localStorage.getItem('originalRole');
 
     if (originalToken && originalUserData) {
-      // Restore original session
-      const parsedUserData = JSON.parse(originalUserData);
-      login(parsedUserData);
+      try {
+        const parsedUserData = JSON.parse(originalUserData);
+        login({ ...parsedUserData, token: parsedUserData?.token || originalToken });
+        if (!parsedUserData?.organization?.slug && !parsedUserData?.organizationId?.slug) {
+          localStorage.removeItem('tenantSlug');
+        }
+      } catch {
+        // Fallback cleanup if backed-up session JSON was malformed
+        localStorage.removeItem('tenantSlug');
+      }
 
       // Clean up backup keys
       localStorage.removeItem('originalToken');
       localStorage.removeItem('originalUserData');
       localStorage.removeItem('originalRole');
-      
+
       setIsImpersonating(false);
       window.location.href = '/superadmin/dashboard';
     }
   };
 
-  const ShadowModeBanner = () => (
-    <div className="fixed bottom-0 left-0 right-0 bg-red-600 text-white p-3 z-[9999] flex justify-between items-center shadow-2xl animate-bounce-subtle">
-      <div className="flex items-center gap-3 ml-4">
-        <div className="bg-white/20 p-2 rounded-full animate-pulse">
-          <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-            <path fillRule="evenodd" d="M2.166 4.999A11.954 11.954 0 0010 1.944 11.954 11.954 0 0017.834 5c.11.65.166 1.32.166 2.001 0 5.225-3.34 9.67-8 11.317C5.34 16.67 2 12.225 2 7c0-.682.057-1.35.166-2.001zm11.541 3.708a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-          </svg>
-        </div>
-        <div>
-          <p className="font-bold text-sm uppercase tracking-wider">Shadow Mode Active</p>
-          <p className="text-xs text-red-100">Viewing as <span className="font-semibold">{user?.name || 'User'}</span> ({user?.role})</p>
-        </div>
-      </div>
-      <button
-        onClick={handleExitShadowMode}
-        className="mr-4 px-5 py-2 bg-white text-red-600 rounded-full font-bold text-sm hover:bg-gray-100 transition shadow-lg flex items-center gap-2"
-      >
-        <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M3 3a1 1 0 011-1h12a1 1 0 011 1v12a1 1 0 11-2 0V4H5v12a1 1 0 11-2 0V3z" clipRule="evenodd" />
-        </svg>
-        Exit Shadow Mode
-      </button>
-    </div>
-  );
+
 
   // Listen for account deactivation events
   useEffect(() => {
@@ -218,7 +265,7 @@ export default function App() {
     let isSubscribed = true;
     const checkSession = async () => {
       try {
-        const response = await api.get('/users/check-session');
+        const response = await checkSessionDedup();
         const data = response.data || response;
 
         if (isSubscribed && response.status === 401) {
@@ -250,7 +297,7 @@ export default function App() {
   }, [isAuthenticated, logout]);
 
   return (
-    <>
+    <ErrorBoundary>
       <ToastContainer position="top-right" autoClose={3000} style={{ zIndex: 10000 }} />
       {isAuthenticated && (
         <Suspense fallback={null}>
@@ -258,7 +305,7 @@ export default function App() {
           <GlobalReminderWatcher />
         </Suspense>
       )}
-      {isImpersonating && <ShadowModeBanner />}
+      {isImpersonating && <ShadowModeBanner user={user} onExit={handleExitShadowMode} />}
       <Router>
         <ScrollToTop />
         <UsageTracker />
@@ -273,6 +320,7 @@ export default function App() {
             <Route path="/doctor/:id" element={<DoctorPublicProfile />} />
             <Route path="/booking/checkout/:doctorId" element={<BookingCheckout />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/register-pharmacy" element={<PharmacyRegistration />} />
             <Route path="/order-online-medicine" element={<OrderOnline />} />
             <Route path="/patient/orders" element={<PatientOrders />} />
@@ -303,6 +351,7 @@ export default function App() {
             {/* Company Pages */}
             <Route path="/about" element={<About />} />
             <Route path="/blog" element={<Blog />} />
+            <Route path="/blog/:slug" element={<BlogDetail />} />
             <Route path="/careers" element={<Careers />} />
             <Route path="/press" element={<Press />} />
             <Route path="/contact" element={<Contact />} />
@@ -330,6 +379,7 @@ export default function App() {
               <Route path="audit-logs" element={<AuditLogsPage />} />
               <Route path="messages" element={<Messages />} />
               <Route path="community-users" element={<SuperAdminCommunityUsers />} />
+              <Route path="blogs" element={<SuperAdminBlogs />} />
               <Route path="settings" element={<SuperAdminSettings />} />
             </Route>
 
@@ -358,7 +408,7 @@ export default function App() {
             } />
             <Route path="/admin-profile-page" element={
               <ProtectedRoute allowedRoles={['admin', 'superadmin', 'orgadmin', 'doctor']}>
-                <AdminProfilePage />
+                <AdminDashboard initialTabOverride="Admin Profile" />
               </ProtectedRoute>
             } />
             <Route path="/admin/doctor/:id" element={
@@ -388,22 +438,33 @@ export default function App() {
               </ProtectedRoute>
             }>
               <Route index element={<Dashboard />} />
-              <Route path="appointments" element={<AppointmentTable />} />
-              <Route path="track-appointments" element={<TrackAppointmentView />} />
-              <Route path="patients" element={<ReceptionistPatientPanel />} />
-              <Route path="notes" element={<NotesPage />} />
-              <Route path="community" element={<DoctorCommunityPanel />} />
+              <Route path="appointments" element={<PermissionRoute module="calendar"><AppointmentTable /></PermissionRoute>} />
+              <Route path="track-appointments" element={<PermissionRoute module="calendar"><TrackAppointmentView /></PermissionRoute>} />
+              <Route path="patients" element={<PermissionRoute module="patients"><ReceptionistPatientPanel /></PermissionRoute>} />
+              <Route path="notes" element={<PermissionRoute module="notes"><NotesPage /></PermissionRoute>} />
+              <Route path="community" element={<Navigate to="/receptionist" replace />} />
               <Route path="messages" element={<MessagesView />} />
-              <Route path="billing" element={<BillingMgmt />} />
+              <Route path="billing" element={<PermissionRoute module="billing"><BillingMgmt /></PermissionRoute>} />
               <Route path="doctor" element={<DoctorGrid />} />
               <Route path="doctor/:id" element={<DoctorDetail />} />
-              <Route path="patient/:id" element={<PatientProfile />} />
-              <Route path="new-appointment" element={<NewAppointmentForm />} />
+              <Route path="patient/:id" element={<PermissionRoute module="patients"><PatientProfile /></PermissionRoute>} />
+              <Route path="new-appointment" element={<PermissionRoute module="calendar" action="create"><NewAppointmentForm /></PermissionRoute>} />
               <Route path="add-doctor" element={<AddDoctor />} />
               <Route path="doctor-schedule" element={<DoctorSchedule />} />
               <Route path="whatsapp-credits" element={<WhatsAppCredits />} />
-              <Route path="followup" element={<FollowUpReminderPanel />} />
-              <Route path="reports" element={<ClinicAnalytics />} />
+              <Route path="followup" element={<PermissionRoute module="followup"><FollowUpReminderPanel /></PermissionRoute>} />
+              <Route path="reports" element={<PermissionRoute module="analytics"><ClinicAnalytics /></PermissionRoute>} />
+              <Route path="get-started" element={<PermissionRoute module="getStarted"><div className="p-4 sm:p-6"><GetStartedPanel /></div></PermissionRoute>} />
+              <Route path="lab-work" element={<PermissionRoute module="labWork"><div className="p-4 sm:p-6"><LabWorkDashboard /></div></PermissionRoute>} />
+              <Route path="trash" element={<PermissionRoute module="trash"><div className="p-4 sm:p-6"><TrashPanel /></div></PermissionRoute>} />
+              <Route path="expenses/dashboard" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><ExpenseDashboard /></div></PermissionRoute>} />
+              <Route path="expenses/reports" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><ExpenseReports /></div></PermissionRoute>} />
+              <Route path="expenses/analytics" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><ExpenseAnalytics /></div></PermissionRoute>} />
+              <Route path="expenses/equipment" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><DentalEquipment /></div></PermissionRoute>} />
+              <Route path="expenses/consumables" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><DentalConsumerProducts /></div></PermissionRoute>} />
+              <Route path="expenses/lab" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><DentalLabExpenses /></div></PermissionRoute>} />
+              <Route path="expenses/other" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><MoreExpenses /></div></PermissionRoute>} />
+              <Route path="expenses/consultation-visit" element={<PermissionRoute module="expenses"><div className="p-4 sm:p-6"><ConsultationVisits /></div></PermissionRoute>} />
               <Route path="tele-emergency" element={<TeleEmergencyPanel />} />
               <Route path="intelligence" element={<IntelligenceHub />} />
               <Route path="profile" element={<AdminProfilePage />} />
@@ -435,6 +496,21 @@ export default function App() {
               <Route path="inventory" element={<PharmacyInventory />} />
               <Route path="settings" element={<PharmacySettings />} />
             </Route>
+            <Route
+              path="*"
+              element={
+                <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 px-4 text-center">
+                  <h1 className="text-4xl font-black text-slate-900 mb-2">404</h1>
+                  <p className="text-slate-600 mb-6">The page you are looking for could not be found.</p>
+                  <a
+                    href="/"
+                    className="px-5 py-2.5 bg-indigo-600 text-white rounded-xl font-semibold hover:bg-indigo-700 transition"
+                  >
+                    Return Home
+                  </a>
+                </div>
+              }
+            />
           </Routes>
         </Suspense>
 
@@ -457,12 +533,18 @@ export default function App() {
           </Suspense>
         )}
 
-        {isAuthenticated && ['admin', 'orgadmin', 'doctor', 'receptionist', 'superadmin'].includes(user?.role) && (
+        {isAuthenticated && oviaanAiActivated && ['admin', 'orgadmin', 'doctor', 'receptionist', 'superadmin'].includes(user?.role) && (
           <Suspense fallback={null}>
             <OviaanJarvisHUD />
           </Suspense>
         )}
+
+        {isAuthenticated && !showDeactivatedModal && ['admin', 'orgadmin', 'receptionist'].includes(String(user?.role || '').toLowerCase()) && (
+          <Suspense fallback={null}>
+            <NewYearCelebration />
+          </Suspense>
+        )}
       </Router>
-    </>
+    </ErrorBoundary>
   );
 }

@@ -20,11 +20,13 @@ import {
   Minimize2,
   Maximize2,
   GripHorizontal,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext';
 import { getSocketUrl, subscriptionApi } from '../../services/api';
 import { OviaanAudioEngine } from '../../utils/oviaanAudio';
+import { setOviaanAiActivated } from '../../utils/oviaanAssistantState';
 
 const STAFF_ROLES = new Set(['admin', 'orgadmin', 'doctor', 'receptionist', 'superadmin']);
 const WAKE_REGEX = /\b((hey|hi|hello|ok|okay|he|a)\s+(o\s*v[iy]a*n+|o\s*b[iy]a*n+|a\s*v[iy]a*n+|u\s*v[iy]a*n+|o\s*v[iy]|v[iy]a+n+|r[iy]a+n+|bryan|brian|oh\s*v[iy]a*n+)|oviaan|oviyan|ovian|obian|ovyon)\b/i;
@@ -193,6 +195,9 @@ export default function OviaanJarvisHUD() {
     return getDefaultOrbPosition(vp);
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [isOrbDragging, setIsOrbDragging] = useState(false);
+  const [isOverTrash, setIsOverTrash] = useState(false);
+  const overTrashRef = useRef(false);
   const [expandAnchor, setExpandAnchor] = useState({ placeBelow: false, alignLeft: false });
 
   const socketRef = useRef(null);
@@ -997,8 +1002,15 @@ export default function OviaanJarvisHUD() {
     [expandAnchor]
   );
 
+  const handleDeactivateToTrash = useCallback(() => {
+    stopWakeListener();
+    stopLiveSession();
+    setOviaanAiActivated(user, false);
+    toast.info('Oviaan AI moved to Trash and deactivated. Activate it anytime from Get Started.');
+  }, [stopWakeListener, stopLiveSession, user]);
+
   const startPointerDrag = useCallback(
-    (e, { threshold = 6, clampFn, onDragComplete } = {}) => {
+    (e, { threshold = 6, clampFn, allowTrashDrop = false, onDragComplete } = {}) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       const pointerId = e.pointerId;
@@ -1006,6 +1018,7 @@ export default function OviaanJarvisHUD() {
       const startY = e.clientY;
       const startOrb = orbPosRef.current;
       let moved = false;
+      overTrashRef.current = false;
 
       const handleMove = (moveEvent) => {
         if (moveEvent.pointerId !== pointerId) return;
@@ -1015,13 +1028,29 @@ export default function OviaanJarvisHUD() {
           if (Math.hypot(dx, dy) < threshold) return;
           moved = true;
           setIsDragging(true);
+          if (allowTrashDrop) {
+            setIsOrbDragging(true);
+          }
         }
+        const vp = viewportRef.current;
         const nextRaw = { x: startOrb.x + dx, y: startOrb.y + dy };
         const nextPos = clampFn
-          ? clampFn(nextRaw, viewportRef.current)
-          : clampOrbPosition(nextRaw, viewportRef.current);
+          ? clampFn(nextRaw, vp)
+          : clampOrbPosition(nextRaw, vp);
         orbPosRef.current = nextPos;
         setOrbPos(nextPos);
+
+        if (allowTrashDrop) {
+          const orbCenterX = nextPos.x + ORB_SIZE / 2;
+          const orbCenterY = nextPos.y + ORB_SIZE / 2;
+          const trashCenterX = vp.w / 2;
+          const trashCenterY = vp.h - 56;
+          const isHit = Math.hypot(orbCenterX - trashCenterX, orbCenterY - trashCenterY) <= 72;
+          if (isHit !== overTrashRef.current) {
+            overTrashRef.current = isHit;
+            setIsOverTrash(isHit);
+          }
+        }
       };
 
       const handleEnd = (endEvent) => {
@@ -1029,7 +1058,20 @@ export default function OviaanJarvisHUD() {
         window.removeEventListener('pointermove', handleMove);
         window.removeEventListener('pointerup', handleEnd);
         window.removeEventListener('pointercancel', handleEnd);
+        const droppedInTrash = allowTrashDrop && overTrashRef.current;
         setIsDragging(false);
+        setIsOrbDragging(false);
+        overTrashRef.current = false;
+        setIsOverTrash(false);
+
+        if (droppedInTrash) {
+          orbPosRef.current = startOrb;
+          setOrbPos(startOrb);
+          onDragComplete?.();
+          handleDeactivateToTrash();
+          return;
+        }
+
         if (moved) {
           hasCustomPosRef.current = true;
           persistOrbPosition(orbPosRef.current);
@@ -1041,7 +1083,7 @@ export default function OviaanJarvisHUD() {
       window.addEventListener('pointerup', handleEnd);
       window.addEventListener('pointercancel', handleEnd);
     },
-    [persistOrbPosition]
+    [persistOrbPosition, handleDeactivateToTrash]
   );
 
   if (!isStaff) return null;
@@ -1683,11 +1725,44 @@ export default function OviaanJarvisHUD() {
         )}
       </div>
 
+      {/* Bottom Drag-to-Trash Drop Zone (shown only while dragging the orb) */}
+      <AnimatePresence>
+        {isOrbDragging && (
+          <motion.div
+            initial={{ opacity: 0, y: 24, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: isOverTrash ? 1.12 : 1 }}
+            exit={{ opacity: 0, y: 24, scale: 0.9 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 26 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9995] pointer-events-none flex flex-col items-center gap-1.5 select-none"
+          >
+            <div
+              className={`w-16 h-16 rounded-full flex items-center justify-center border-2 transition-all duration-150 ${
+                isOverTrash
+                  ? 'bg-rose-600 border-rose-200 text-white shadow-[0_0_32px_rgba(225,29,72,0.7)]'
+                  : 'bg-slate-900/90 border-rose-400/70 text-rose-400 shadow-[0_10px_30px_rgba(15,23,42,0.55)] backdrop-blur-md'
+              }`}
+            >
+              <Trash2 size={isOverTrash ? 26 : 22} className="transition-transform" />
+            </div>
+            <span
+              className={`px-3 py-0.5 rounded-full text-[11px] font-bold tracking-wide shadow-md transition-colors ${
+                isOverTrash
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-slate-900/90 text-slate-200 border border-white/10'
+              }`}
+            >
+              {isOverTrash ? 'Release to Deactivate' : 'Drag here to Delete'}
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Floating Draggable "O" Orb */}
       <button
         onPointerDown={(e) => {
           startPointerDrag(e, {
             threshold: 6,
+            allowTrashDrop: true,
             onDragComplete: () => {
               suppressOrbClickRef.current = true;
               setTimeout(() => {
@@ -1713,10 +1788,10 @@ export default function OviaanJarvisHUD() {
           width: ORB_SIZE,
           height: ORB_SIZE,
         }}
-        title="Hey Oviaan Voice Agent (Alt+O) — Drag to move"
-        className={`fixed z-[9990] select-none touch-none rounded-full bg-gradient-to-br from-[#6D3DF2] via-[#5120C8] to-[#3B159E] text-white shadow-[0_8px_30px_rgba(81,32,200,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
+        title="Hey Oviaan Voice Agent (Alt+O) — Drag to move or drag to Trash to deactivate"
+        className={`fixed z-[9996] select-none touch-none rounded-full bg-gradient-to-br from-[#6D3DF2] via-[#5120C8] to-[#3B159E] text-white shadow-[0_8px_30px_rgba(81,32,200,0.45)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
           isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab'
-        }`}
+        } ${isOverTrash ? 'ring-4 ring-rose-400/90 opacity-85 scale-90' : ''}`}
       >
         {/* Voice pulse ring */}
         {sessionState === 'active' && (

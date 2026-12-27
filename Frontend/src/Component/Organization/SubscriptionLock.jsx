@@ -6,6 +6,7 @@ import { AlertCircle, Crown, ArrowRight, ShieldAlert, PhoneCall } from 'lucide-r
 const SubscriptionLock = ({ isExpired, planName = 'Trial', role = 'admin' }) => {
   const navigate = useNavigate();
   
+  const safePlanName = String(planName || 'Trial');
   const isStaff = role === 'receptionist' || role === 'doctor' || role === 'staff';
 
   if (!isExpired) return null;
@@ -53,8 +54,8 @@ const SubscriptionLock = ({ isExpired, planName = 'Trial', role = 'admin' }) => 
             </div>
             <p className="text-slate-500 font-medium text-lg leading-relaxed">
               {isStaff 
-                ? `Your clinic's ${planName.toLowerCase()} period has ended. Please contact your clinic administrator or owner to renew the subscription and resume work.`
-                : `Your ${planName.toLowerCase()} period has ended. To continue managing your clinic and access your patient data, please subscribe to a plan.`
+                ? `Your clinic's ${safePlanName.toLowerCase()} period has ended. Please contact your clinic administrator or owner to renew the subscription and resume work.`
+                : `Your ${safePlanName.toLowerCase()} period has ended. To continue managing your clinic and access your patient data, please subscribe to a plan.`
               }
             </p>
           </div>
@@ -71,8 +72,10 @@ const SubscriptionLock = ({ isExpired, planName = 'Trial', role = 'admin' }) => 
             ) : (
               <button
                 onClick={() => {
-                  localStorage.clear();
-                  sessionStorage.clear();
+                  ['token', 'role', 'userData', 'patientUser', 'userName', 'tenantSlug', 'originalToken', 'originalUserData', 'originalRole'].forEach((k) => {
+                    localStorage.removeItem(k);
+                    sessionStorage.removeItem(k);
+                  });
                   window.location.href = '/login';
                 }}
                 className="w-full py-5 bg-slate-900 text-white rounded-2xl font-black hover:bg-slate-800 active:scale-[0.98] transition-all shadow-xl shadow-slate-200 flex items-center justify-center gap-3 group uppercase tracking-widest text-sm"

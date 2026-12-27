@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { centralDoctorApi } from '../services/api';
 
 export const useDoctors = () => {
@@ -115,6 +115,7 @@ export const useDoctors = () => {
         fetchDoctorCount()
       ]);
 
+      window.dispatchEvent(new CustomEvent('doctors-updated', { detail: { source: 'useDoctors' } }));
       closeDoctorForm();
     } catch (error) {
       const errorMessage = error.response?.data?.message ||
@@ -163,6 +164,15 @@ export const useDoctors = () => {
     setShowDoctorForm(false);
     setEditingDoctor(null);
   }, []);
+
+  useEffect(() => {
+    const handleExternalDoctorUpdate = (e) => {
+      if (e?.detail?.source === 'useDoctors') return;
+      fetchDoctors();
+    };
+    window.addEventListener('doctors-updated', handleExternalDoctorUpdate);
+    return () => window.removeEventListener('doctors-updated', handleExternalDoctorUpdate);
+  }, [fetchDoctors]);
 
   return {
     // State

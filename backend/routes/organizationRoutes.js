@@ -1,6 +1,7 @@
 import express from 'express';
-import { authenticateToken, requireSuperAdmin, requireOrgAdmin } from '../middleware/auth.js';
-import { detectTenant, requireTenant, loadTenant } from '../middleware/tenant.js';
+import { authenticateToken, requireAdmin, requireAdminOrReceptionistOrDoctor, requireSuperAdmin, requireOrgAdmin } from '../middleware/auth.js';
+import { requireTenant, loadTenant } from '../middleware/tenant.js';
+import { createRateLimiter } from '../utils/securityHelpers.js';
 import {
   registerOrganization,
   getPublicOrganizations,
@@ -13,7 +14,18 @@ import {
   dismissResetNotification,
   verifyRegistrationOTP,
   resendRegistrationOTP,
-  createBranchOrganization
+  createBranchOrganization,
+  getOnboardingStatus,
+  addOnboardingLocation,
+  updateOnboardingLocation,
+  deleteOnboardingLocation,
+  updateOnboardingStep,
+  updateTeamSettings,
+  sendTeamInvites,
+  updateTeamMemberProfile,
+  deleteTeamMemberProfile,
+  getCalendarStatuses,
+  updateCalendarStatuses
 } from '../controllers/organizationController.js';
 import { deleteOrganization } from '../controllers/superAdminController.js';
 
@@ -24,10 +36,32 @@ const router = express.Router();
  * @desc    Register a new organization (onboarding)
  * @access  Public (for registration)
  */
-router.post('/', registerOrganization);
-router.post('/verify-otp', verifyRegistrationOTP);
-router.post('/resend-otp', resendRegistrationOTP);
-router.post('/create-branch', authenticateToken, createBranchOrganization);
+const orgPublicLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'org-register-otp',
+  message: 'Too many registration or OTP requests. Please wait 15 minutes and try again.',
+});
+
+router.post('/', orgPublicLimiter, registerOrganization);
+router.post('/verify-otp', orgPublicLimiter, verifyRegistrationOTP);
+router.post('/resend-otp', orgPublicLimiter, resendRegistrationOTP);
+router.post('/create-branch', authenticateToken, requireOrgAdmin, createBranchOrganization);
+
+// Practice onboarding & locations (must be mounted before /:id)
+router.get('/onboarding', authenticateToken, requireTenant, requireAdminOrReceptionistOrDoctor, getOnboardingStatus);
+router.post('/onboarding/locations', authenticateToken, requireTenant, requireAdmin, addOnboardingLocation);
+router.put('/onboarding/locations/:locationId', authenticateToken, requireTenant, requireAdmin, updateOnboardingLocation);
+router.delete('/onboarding/locations/:locationId', authenticateToken, requireTenant, requireAdmin, deleteOnboardingLocation);
+router.patch('/onboarding/step', authenticateToken, requireTenant, requireAdmin, updateOnboardingStep);
+router.put('/onboarding/team-settings', authenticateToken, requireTenant, requireAdmin, updateTeamSettings);
+router.post('/onboarding/team-invite', authenticateToken, requireTenant, requireAdmin, sendTeamInvites);
+router.put('/onboarding/team-members/:memberType/:memberId', authenticateToken, requireTenant, requireAdmin, updateTeamMemberProfile);
+router.delete('/onboarding/team-members/:memberType/:memberId', authenticateToken, requireTenant, requireAdmin, deleteTeamMemberProfile);
+
+// Per-organization customizable calendar statuses & colors (mounted before /:id)
+router.get('/calendar-statuses', authenticateToken, requireTenant, getCalendarStatuses);
+router.put('/calendar-statuses', authenticateToken, requireTenant, requireAdmin, updateCalendarStatuses);
 
 /**
  * @route   GET /api/organizations/public
@@ -48,14 +82,9 @@ router.get('/', authenticateToken, requireSuperAdmin, getOrganizations);
  * @desc    Get organization by ID
  * @access  Super Admin or Organization Admin
  */
-router.get('/:id', authenticateToken, detectTenant, loadTenant, getOrganization);
+router.get('/:id', authenticateToken, requireTenant, loadTenant, getOrganization);
 
-/**
- * @route   PUT /api/organizations/:id
- * @desc    Update organization
- * @access  Super Admin or Organization Admin
- */
-router.put('/:id', authenticateToken, detectTenant, loadTenant, updateOrganization);
+router.put('/:id', authenticateToken, requireTenant, loadTenant, requireAdmin, updateOrganization);
 
 /**
  * @route   PATCH /api/organizations/:id/status
@@ -76,21 +105,11 @@ router.delete('/:id', authenticateToken, requireSuperAdmin, deleteOrganization);
  * @desc    Get organization statistics
  * @access  Super Admin or Organization Admin
  */
-router.get('/:id/stats', authenticateToken, detectTenant, loadTenant, getOrganizationStats);
+router.get('/:id/stats', authenticateToken, requireTenant, loadTenant, requireAdminOrReceptionistOrDoctor, getOrganizationStats);
 
-/**
- * @route   GET /api/organizations/:id/trial-status
- * @desc    Get organization trial status
- * @access  Organization Admin
- */
-router.get('/:id/trial-status', authenticateToken, detectTenant, loadTenant, getTrialStatus);
+router.get('/:id/trial-status', authenticateToken, requireTenant, loadTenant, getTrialStatus);
 
-/**
- * @route   PATCH /api/organizations/:id/dismiss-reset-notification
- * @desc    Dismiss data reset notification
- * @access  Organization Admin
- */
-router.patch('/:id/dismiss-reset-notification', authenticateToken, detectTenant, loadTenant, dismissResetNotification);
+router.patch('/:id/dismiss-reset-notification', authenticateToken, requireTenant, loadTenant, requireAdmin, dismissResetNotification);
 
 
 export default router;

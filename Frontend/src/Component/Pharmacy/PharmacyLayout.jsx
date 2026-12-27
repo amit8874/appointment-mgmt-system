@@ -9,6 +9,7 @@ import { Menu, Store } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../context/AuthContext';
 import PharmacyMaya from './PharmacyMaya.jsx';
+import { playNotificationChime } from '../../utils/soundUtils';
 
 const PharmacyLayout = () => {
   const navigate = useNavigate();
@@ -22,11 +23,14 @@ const PharmacyLayout = () => {
   // Socket.io Real-time Setup
   useEffect(() => {
     if (!user?._id && !user?.id) return;
+    const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+    if (!token) return;
 
     const pharmacyId = user._id || user.id;
     const socketUrl = getSocketUrl();
     
     const socket = io(socketUrl, {
+      auth: { token },
       transports: ['websocket'],
       upgrade: false
     });
@@ -41,8 +45,8 @@ const PharmacyLayout = () => {
     socket.on('quote_accepted', (data) => {
       console.log("[Pharmacy] Quote Accepted Event Received:", data);
       setWinnerData(data);
-      // Play success sound
-      try { new Audio('/notification.mp3').play().catch(() => {}); } catch(e) {}
+      // Play notification chime
+      playNotificationChime();
     });
 
     socket.on('new-broadcast', (data) => {

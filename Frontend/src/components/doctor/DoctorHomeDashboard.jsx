@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, UserPlus, CalendarPlus, Receipt, FileText, Grid, Users, CalendarCheck, IndianRupee, ClipboardList, Mic, ArrowRight, ChevronRight, BarChart3, PhoneCall, Stethoscope, MessageSquare, Clock, Calendar, Sparkles, FlaskConical, Pill, Wallet, X, Search, Eye } from 'lucide-react';
+import { Bell, UserPlus, CalendarPlus, Receipt, FileText, Grid, Users, CalendarCheck, IndianRupee, ClipboardList, Mic, ArrowRight, ChevronRight, BarChart3, Stethoscope, MessageSquare, Clock, Calendar, Sparkles, FlaskConical, Pill, Wallet, X, Search, Eye, Menu, Rocket, Trash2, ShieldCheck, Activity, HelpCircle, Crown, Send, Settings, Package } from 'lucide-react';
 import { format } from 'date-fns';
 import { useAuth } from '../../context/AuthContext';
 import api, { appointmentApi, billingApi, fetchCounts, centralDoctorApi, notificationApi } from '../../services/api';
@@ -11,6 +11,14 @@ import DentalBillingCreatorModal from '../../Component/Admin/Patient/DentalBilli
 import PatientPickerModal from './PatientPickerModal';
 import { PatientClinicalNoteModal } from '../../Component/Admin/Patient/PatientProfile';
 import PatientForm from '../../Component/Admin/Patient/PatientForm';
+import NotificationDropdownPanel from '../common/NotificationDropdownPanel';
+import OviaanSourceBadge from '../common/OviaanSourceBadge';
+import {
+  InviteSoftwareModal,
+  AdminHelpSupportModal,
+  SubscriptionPlansModal,
+} from '../../Component/Admin/SidebarModals';
+import { YEARLY_DISCOUNT_PERCENT } from '../../constants/pricingPlans';
 
 const getGreeting = () => {
   const hour = new Date().getHours();
@@ -23,6 +31,8 @@ const DoctorHomeDashboard = ({
   onNavigateTab,
   onOpenPatientForm,
   onOpenDoctorForm,
+  onSwitchToPharmacy,
+  onSubscriptionUpgraded,
   patients: propPatients,
   totalPatients: propTotalPatients,
   todayRevenue: propTodayRevenue,
@@ -35,11 +45,12 @@ const DoctorHomeDashboard = ({
   onNotificationClick: propOnNotificationClick,
   onMarkAllNotificationsRead: propOnMarkAllRead,
 }) => {
-  const { user, isDentistClinic } = useAuth();
+  const { user, isDentistClinic, hasPermission } = useAuth();
   const navigate = useNavigate();
 
   const role = (user?.role || '').toLowerCase();
-  const isAdminPanel = ['admin', 'orgadmin', 'superadmin'].includes(role) && window.location.pathname.includes('/admin-dashboard');
+  const isAdminUser = ['admin', 'orgadmin', 'superadmin'].includes(role);
+  const isAdminPanel = isAdminUser && window.location.pathname.includes('/admin-dashboard');
 
   const [loading, setLoading] = useState(true);
   const [todayAppts, setTodayAppts] = useState([]);
@@ -67,6 +78,10 @@ const DoctorHomeDashboard = ({
   const [showNotesPatientPicker, setShowNotesPatientPicker] = useState(false);
   const [selectedNotesPatient, setSelectedNotesPatient] = useState(null);
   const [showLocalPatientForm, setShowLocalPatientForm] = useState(false);
+  const [moduleSearch, setModuleSearch] = useState('');
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
+  const [isPlansModalOpen, setIsPlansModalOpen] = useState(false);
 
   const loadDashboardData = async () => {
     try {
@@ -158,86 +173,406 @@ const DoctorHomeDashboard = ({
       .slice(0, 20);
   }, [patientsList, rxPatientSearch]);
 
+  const canViewPatients = isAdminUser || hasPermission('patients', 'view');
+  const canCreatePatients = isAdminUser || hasPermission('patients', 'create');
+  const canViewCalendar = isAdminUser || hasPermission('calendar', 'view');
+  const canCreateAppointment = isAdminUser || hasPermission('calendar', 'create');
+  const canViewBilling = isAdminUser || hasPermission('billing', 'view');
+  const canCreateBilling = isAdminUser || hasPermission('billing', 'create');
+  const canViewFollowup = isAdminUser || hasPermission('followup', 'view');
+  const canViewNotes = isAdminUser || hasPermission('notes', 'view');
+  const canCreateNotes = isAdminUser || hasPermission('notes', 'create');
+  const canViewDoctors = isAdminUser || hasPermission('doctors', 'view');
+  const canCreateDoctors = isAdminUser || hasPermission('doctors', 'create');
+  const canViewExpenses = isAdminUser || hasPermission('expenses', 'view');
+  const canViewAnalytics = isAdminUser || hasPermission('analytics', 'view');
+  const canViewGetStarted = isAdminUser || hasPermission('getStarted', 'view');
+  const canViewLabWork = isAdminUser || hasPermission('labWork', 'view');
+  const canViewTrash = isAdminUser || hasPermission('trash', 'view');
+
   const quickActions = [
-    {
-      label: 'Book Appointment',
-      icon: CalendarPlus,
-      tone: 'bg-[#E9F9F0] text-[#059669]',
-      onClick: () => goToSection('New Appointment', '/receptionist/new-appointment'),
-    },
-    {
-      label: 'Create Bill',
-      icon: IndianRupee,
-      tone: 'bg-[#EDE7FF] text-[#5120C8]',
-      onClick: () => setShowBillPatientPicker(true),
-    },
-    {
-      label: 'Prescription',
-      icon: FileText,
-      tone: 'bg-[#FFF5E8] text-[#D97706]',
-      onClick: () => setShowPatientPickerForRx(true),
-    },
+    ...(canCreateAppointment
+      ? [
+          {
+            label: 'Book Appointment',
+            icon: CalendarPlus,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('New Appointment', '/receptionist/new-appointment'),
+          },
+        ]
+      : []),
+    ...(canCreateBilling || canViewBilling
+      ? [
+          {
+            label: 'Create Bill',
+            icon: IndianRupee,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () =>
+              canCreateBilling
+                ? setShowBillPatientPicker(true)
+                : goToSection('Billing & Payments', '/receptionist/billing'),
+          },
+        ]
+      : []),
+    ...(canViewCalendar
+      ? [
+          {
+            label: 'Calendar',
+            icon: Calendar,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('Calendar View', '/receptionist/appointments'),
+          },
+        ]
+      : []),
   ];
 
   const moreModules = [
+    ...(canViewPatients
+      ? [
+          {
+            label: 'Prescription',
+            desc: 'Rx & digital dental chart',
+            icon: FileText,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => setShowPatientPickerForRx(true),
+          },
+          {
+            label: 'Patients',
+            desc: 'Directory, profiles & charts',
+            icon: Users,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Patients', '/receptionist/patients'),
+          },
+        ]
+      : []),
+    ...(canCreatePatients
+      ? [
+          {
+            label: 'Add Patient',
+            desc: 'Register new patient',
+            icon: UserPlus,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => (onOpenPatientForm ? onOpenPatientForm() : setShowLocalPatientForm(true)),
+          },
+        ]
+      : []),
+    ...(canViewCalendar
+      ? [
+          {
+            label: 'Calendar View',
+            desc: 'Month, Week, Day & Year',
+            icon: Calendar,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => goToSection('Calendar View', '/receptionist/appointments'),
+          },
+          {
+            label: 'Today Appointment',
+            desc: 'Live queue & visit tracker',
+            icon: Activity,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Today Appointment', '/receptionist/track-appointments'),
+          },
+        ]
+      : []),
+    ...(canCreateAppointment
+      ? [
+          {
+            label: 'Book Appointment',
+            desc: 'Schedule patient visit',
+            icon: CalendarPlus,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('New Appointment', '/receptionist/new-appointment'),
+          },
+        ]
+      : []),
+    ...(canViewGetStarted
+      ? [
+          {
+            label: 'Get Started',
+            desc: 'Locations, services & setup',
+            icon: Rocket,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => goToSection('Get Started', '/receptionist/get-started'),
+          },
+        ]
+      : []),
+    ...(canViewFollowup
+      ? [
+          {
+            label: 'Followup & Reminder',
+            desc: 'Due patient follow-ups',
+            icon: Bell,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('Followup and Reminder', '/receptionist/followup'),
+          },
+        ]
+      : []),
+    ...(canViewBilling
+      ? [
+          {
+            label: 'Billing & Payments',
+            desc: 'Invoices, dues & receipts',
+            icon: Wallet,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('Billing & Payments', '/receptionist/billing'),
+          },
+        ]
+      : []),
+    ...(canViewNotes
+      ? [
+          {
+            label: 'Notes',
+            desc: 'All patient notes',
+            icon: FileText,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('Notes', '/receptionist/notes'),
+          },
+        ]
+      : []),
+    ...(canCreateNotes && canViewPatients
+      ? [
+          {
+            label: 'Clinical Notes',
+            desc: 'Add patient clinical note',
+            icon: ClipboardList,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => setShowNotesPatientPicker(true),
+          },
+        ]
+      : []),
+    ...(canViewAnalytics
+      ? [
+          {
+            label: 'Reports & Analytics',
+            desc: 'Revenue & clinic trends',
+            icon: BarChart3,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('Analysis', '/receptionist/reports'),
+          },
+        ]
+      : []),
+    ...(canViewDoctors
+      ? [
+          {
+            label: 'Doctors',
+            desc: 'Doctor directory & profiles',
+            icon: Stethoscope,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('Doctor', '/receptionist/doctor'),
+          },
+          {
+            label: 'Doctor Schedule',
+            desc: 'Clinic slot timings',
+            icon: Clock,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('Doctor Schedule', '/receptionist/doctor-schedule'),
+          },
+        ]
+      : []),
+    ...(canCreateDoctors
+      ? [
+          {
+            label: 'Add Doctor',
+            desc: 'Onboard a new doctor',
+            icon: UserPlus,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => (onOpenDoctorForm ? onOpenDoctorForm() : navigate('/receptionist/add-doctor')),
+          },
+        ]
+      : []),
+    ...(isDentistClinic && canViewLabWork
+      ? [
+          {
+            label: 'Lab Work',
+            desc: 'Dental lab cases & status',
+            icon: FlaskConical,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Lab Work', '/receptionist/lab-work'),
+          },
+        ]
+      : []),
+    ...(isDentistClinic && canViewExpenses
+      ? [
+          {
+            label: 'Expense Dashboard',
+            desc: 'Clinic spend overview',
+            icon: Wallet,
+            tone: 'bg-[#FFF0F3] text-[#E11D48]',
+            onClick: () => goToSection('Expense Dashboard', '/receptionist/expenses/dashboard'),
+          },
+          {
+            label: 'Expense Reports',
+            desc: 'Monthly expense export',
+            icon: Receipt,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('Expense Reports', '/receptionist/expenses/reports'),
+          },
+          {
+            label: 'Expense Analytics',
+            desc: 'Category spend insights',
+            icon: BarChart3,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Expense Analytics', '/receptionist/expenses/analytics'),
+          },
+          {
+            label: 'Dental Equipment',
+            desc: 'Chairs, tools & assets',
+            icon: Package,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => goToSection('Dental Equipment', '/receptionist/expenses/equipment'),
+          },
+          {
+            label: 'Dental Consumables',
+            desc: 'Clinical stock purchases',
+            icon: Pill,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => goToSection('Dental Consumable Products', '/receptionist/expenses/consumables'),
+          },
+          {
+            label: 'Dental Lab Expenses',
+            desc: 'Lab bills & prosthetics',
+            icon: FlaskConical,
+            tone: 'bg-[#FFF0F3] text-[#E11D48]',
+            onClick: () => goToSection('Dental Lab Expenses', '/receptionist/expenses/lab'),
+          },
+          {
+            label: 'Consultation Visit',
+            desc: 'Specialist consultation pay',
+            icon: Stethoscope,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Consultation Visit', '/receptionist/expenses/consultation-visit'),
+          },
+          {
+            label: 'More Expenses',
+            desc: 'Rent, utilities & salaries',
+            icon: Wallet,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => goToSection('More Expenses', '/receptionist/expenses/other'),
+          },
+        ]
+      : []),
+    ...(role !== 'receptionist'
+      ? [
+          {
+            label: 'Community Q&A',
+            desc: 'Answer patient queries',
+            icon: MessageSquare,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => goToSection('Community Q&A', '/receptionist'),
+          },
+        ]
+      : []),
+    ...(isAdminUser && isAdminPanel
+      ? [
+          {
+            label: 'Your Team',
+            desc: 'Staff & role permissions',
+            icon: Users,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => goToSection('User Management', '/receptionist'),
+          },
+        ]
+      : []),
+    ...(canViewTrash
+      ? [
+          {
+            label: 'Trash',
+            desc: 'Deleted records & restore',
+            icon: Trash2,
+            tone: 'bg-[#FFF0F3] text-[#E11D48]',
+            onClick: () => goToSection('Trash', '/receptionist/trash'),
+          },
+        ]
+      : []),
     {
-      label: 'Calendar View',
-      desc: 'Month, Week, Day & Year',
-      icon: Calendar,
+      label: 'Messages',
+      desc: 'Team & patient messaging',
+      icon: MessageSquare,
+      tone: 'bg-[#E9F9F0] text-[#059669]',
+      onClick: () => goToSection('Messages', '/receptionist/messages'),
+    },
+    {
+      label: 'WhatsApp Credits',
+      desc: 'Credits & message balance',
+      icon: Send,
+      tone: 'bg-[#E9F9F0] text-[#059669]',
+      onClick: () => goToSection('WhatsApp Credits', '/receptionist/whatsapp-credits'),
+    },
+    {
+      label: 'Oviaan Intelligence',
+      desc: 'Smart clinical AI insights',
+      icon: Sparkles,
       tone: 'bg-[#EDE7FF] text-[#5120C8]',
-      onClick: () => goToSection('Calendar View', '/receptionist/appointments'),
-    },
-    {
-      label: 'Reports & Analytics',
-      desc: 'Revenue & clinic trends',
-      icon: BarChart3,
-      tone: 'bg-[#E9F9F0] text-[#059669]',
-      onClick: () => goToSection('Analysis', '/receptionist/reports'),
-    },
-    {
-      label: 'Clinical Notes',
-      desc: 'Add patient clinical note',
-      icon: ClipboardList,
-      tone: 'bg-[#EEF4FF] text-[#2563EB]',
-      onClick: () => setShowNotesPatientPicker(true),
-    },
-    {
-      label: 'Follow-Up Reminders',
-      desc: 'Due patient follow-ups',
-      icon: Clock,
-      tone: 'bg-[#FFF5E8] text-[#D97706]',
-      onClick: () => goToSection('Followup and Reminder', '/receptionist/followup'),
-    },
-    {
-      label: 'Doctor Schedule',
-      desc: 'Clinic slot timings',
-      icon: Stethoscope,
-      tone: 'bg-[#E9F9F0] text-[#059669]',
-      onClick: () => goToSection('Doctor Schedule', '/receptionist/doctor-schedule'),
+      onClick: () => goToSection('Oviaan Intelligence', '/receptionist/intelligence'),
     },
     ...(isAdminPanel
       ? [
           {
             label: 'Internal Pharmacy',
-            desc: 'Stock & billing',
+            desc: 'Inventory & pharmacy POS',
             icon: Pill,
             tone: 'bg-[#EEF4FF] text-[#2563EB]',
-            onClick: () => goToSection('Pharmacy Dashboard', '/admin-dashboard?tab=Pharmacy Dashboard&mode=pharmacy'),
+            onClick: () =>
+              onSwitchToPharmacy
+                ? onSwitchToPharmacy()
+                : goToSection('Pharmacy Dashboard', '/admin-dashboard?tab=Pharmacy Dashboard&mode=pharmacy'),
           },
-          ...(isDentistClinic
-            ? [
-                {
-                  label: 'Clinic Expenses',
-                  desc: 'Equipment & lab spend',
-                  icon: Wallet,
-                  tone: 'bg-[#FFF0F3] text-[#E11D48]',
-                  onClick: () => goToSection('Expense Dashboard', '/admin-dashboard?tab=Expense Dashboard'),
-                },
-              ]
-            : []),
+        ]
+      : []),
+    {
+      label: 'Profile & Theme',
+      desc: 'Clinic details & appearance',
+      icon: Settings,
+      tone: 'bg-[#EDE7FF] text-[#5120C8]',
+      onClick: () => navigate(isAdminPanel ? '/admin-profile-page' : '/receptionist/profile'),
+    },
+    ...(role === 'superadmin'
+      ? [
+          {
+            label: 'Super Admin Panel',
+            desc: 'Platform & blogs control',
+            icon: ShieldCheck,
+            tone: 'bg-[#EDE7FF] text-[#5120C8]',
+            onClick: () => navigate('/superadmin/dashboard'),
+          },
+        ]
+      : []),
+    ...(isAdminUser && isAdminPanel
+      ? [
+          {
+            label: 'Subscription Plans',
+            desc: `${YEARLY_DISCOUNT_PERCENT}% off yearly & upgrades`,
+            icon: Crown,
+            tone: 'bg-[#FFF5E8] text-[#D97706]',
+            onClick: () => setIsPlansModalOpen(true),
+          },
+          {
+            label: 'Invite Clinic',
+            desc: 'Share Oviaan software link',
+            icon: UserPlus,
+            tone: 'bg-[#E9F9F0] text-[#059669]',
+            onClick: () => setIsInviteModalOpen(true),
+          },
+          {
+            label: 'Help & Support',
+            desc: 'Chat or call support team',
+            icon: HelpCircle,
+            tone: 'bg-[#EEF4FF] text-[#2563EB]',
+            onClick: () => setIsHelpModalOpen(true),
+          },
         ]
       : []),
   ];
+
+  const filteredMoreModules = useMemo(() => {
+    const q = moduleSearch.trim().toLowerCase();
+    if (!q) return moreModules;
+    return moreModules.filter(
+      (mod) =>
+        mod.label.toLowerCase().includes(q) ||
+        (mod.desc || '').toLowerCase().includes(q)
+    );
+  }, [moreModules, moduleSearch]);
 
   const handleOpenNotifications = async () => {
     setShowNotificationsDrawer(true);
@@ -277,10 +612,18 @@ const DoctorHomeDashboard = ({
 
   return (
     <div className="oviaan-doctor-surface min-h-full pb-20 md:pb-8">
-      <div className="max-w-5xl mx-auto px-4 pt-3 sm:pt-5 space-y-5">
+      <div className="max-w-5xl mx-auto px-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-5 space-y-5">
         {/* Top App Brand Header (Mobile-first, also clean on desktop) */}
         <div className="flex items-center justify-between gap-3 md:hidden">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('oviaan:toggle-sidebar'))}
+              className="w-10 h-10 rounded-2xl bg-white border border-[#E9E3FF] flex items-center justify-center text-[#1E1B4B] shadow-2xs hover:bg-[#EDE7FF] hover:text-[#5120C8] shrink-0 cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu size={18} />
+            </button>
             <div className="w-10 h-10 rounded-2xl bg-[#EDE7FF] border border-[#DFD5FF] flex items-center justify-center shrink-0 shadow-2xs">
               <img src="/logo.png" alt="Oviaan" className="w-7 h-7 object-contain" />
             </div>
@@ -324,7 +667,7 @@ const DoctorHomeDashboard = ({
           <div className="relative z-10 flex items-center justify-between gap-4">
             <div className="min-w-0">
               <p className="text-xs font-medium text-purple-100/90 uppercase tracking-wider mb-1">
-                {format(new Date(), 'EEEE, MMM d')}
+                {format(new Date(), 'EEEE, d MMM')}
               </p>
               <h2 className="text-xl sm:text-2xl font-bold leading-snug truncate">
                 {getGreeting()}, {displayDoctorName}!
@@ -347,7 +690,10 @@ const DoctorHomeDashboard = ({
             <h3 className="text-sm font-bold text-[#1E1B4B]">Quick Actions</h3>
             <button
               type="button"
-              onClick={() => setShowMoreSheet(true)}
+              onClick={() => {
+                setModuleSearch('');
+                setShowMoreSheet(true);
+              }}
               className="text-xs font-semibold text-[#5120C8] flex items-center gap-1 hover:underline cursor-pointer"
             >
               <Grid size={13} />
@@ -355,7 +701,15 @@ const DoctorHomeDashboard = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+          <div
+            className={`grid gap-2.5 sm:gap-3 ${
+              quickActions.length === 1
+                ? 'grid-cols-1'
+                : quickActions.length === 2
+                ? 'grid-cols-2'
+                : 'grid-cols-3'
+            }`}
+          >
             {quickActions.map((action) => (
               <button
                 key={action.label}
@@ -380,14 +734,16 @@ const DoctorHomeDashboard = ({
         <section>
           <div className="flex items-center justify-between mb-2.5">
             <h3 className="text-sm font-bold text-[#1E1B4B]">Today&apos;s Overview</h3>
-            <button
-              type="button"
-              onClick={() => goToSection('Analysis', '/receptionist/reports')}
-              className="text-xs font-semibold text-[#5120C8] flex items-center gap-1 hover:underline cursor-pointer"
-            >
-              <span>View Details</span>
-              <ArrowRight size={13} />
-            </button>
+            {canViewAnalytics && (
+              <button
+                type="button"
+                onClick={() => goToSection('Analysis', '/receptionist/reports')}
+                className="text-xs font-semibold text-[#5120C8] flex items-center gap-1 hover:underline cursor-pointer"
+              >
+                <span>View Details</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
@@ -396,28 +752,28 @@ const DoctorHomeDashboard = ({
               label="Total Patients"
               value={loading ? '...' : Number(overview.patientsCount || 0).toLocaleString()}
               tone="blue"
-              onClick={() => goToSection('Patients', '/receptionist/patients')}
+              onClick={canViewPatients ? () => goToSection('Patients', '/receptionist/patients') : undefined}
             />
             <DoctorStatTile
               icon={CalendarCheck}
               label="Today's Appts"
               value={loading ? '...' : overview.todayApptsCount}
               tone="green"
-              onClick={() => goToSection('Today Appointment', '/receptionist/track-appointments')}
+              onClick={canViewCalendar ? () => goToSection('Today Appointment', '/receptionist/track-appointments') : undefined}
             />
             <DoctorStatTile
               icon={IndianRupee}
               label="Today's Earnings"
               value={loading ? '...' : `₹${Number(overview.todayEarnings || 0).toLocaleString()}`}
               tone="lavender"
-              onClick={() => goToSection('Billing & Payments', '/receptionist/billing')}
+              onClick={canViewBilling ? () => goToSection('Billing & Payments', '/receptionist/billing') : undefined}
             />
             <DoctorStatTile
               icon={ClipboardList}
               label="Consultations"
               value={loading ? '...' : overview.prescriptionsCount}
               tone="amber"
-              onClick={() => setShowPatientPickerForRx(true)}
+              onClick={canViewPatients ? () => setShowPatientPickerForRx(true) : undefined}
             />
           </div>
         </section>
@@ -445,43 +801,47 @@ const DoctorHomeDashboard = ({
 
         {/* Clinic Shortcut: Reports & Community Q&A */}
         <section className="space-y-2.5">
-          <button
-            type="button"
-            onClick={() => goToSection('Community Q&A', '/receptionist/community')}
-            className="w-full oviaan-card p-3.5 flex items-center justify-between gap-3 text-left hover:border-indigo-400 transition-all cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                <MessageSquare size={18} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-bold text-[#1E1B4B] truncate">
-                  Oviaan Community Q&amp;A
+          {role !== 'receptionist' && isAdminPanel && (
+            <button
+              type="button"
+              onClick={() => goToSection('Community Q&A', '/receptionist')}
+              className="w-full oviaan-card p-3.5 flex items-center justify-between gap-3 text-left hover:border-indigo-400 transition-all cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <MessageSquare size={18} />
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">Answer patient questions &amp; get bookings</div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-[#1E1B4B] truncate">
+                    Oviaan Community Q&amp;A
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">Answer patient questions &amp; get bookings</div>
+                </div>
               </div>
-            </div>
-            <ChevronRight size={16} className="text-slate-400 shrink-0" />
-          </button>
+              <ChevronRight size={16} className="text-slate-400 shrink-0" />
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => goToSection('Analysis', '/receptionist/reports')}
-            className="w-full oviaan-card p-3.5 flex items-center justify-between gap-3 text-left hover:border-[#5120C8]/40 transition-all cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-[#E9F9F0] text-[#059669] flex items-center justify-center shrink-0">
-                <BarChart3 size={18} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-bold text-[#1E1B4B] truncate">
-                  Clinic Reports &amp; Analytics
+          {canViewAnalytics && (
+            <button
+              type="button"
+              onClick={() => goToSection('Analysis', '/receptionist/reports')}
+              className="w-full oviaan-card p-3.5 flex items-center justify-between gap-3 text-left hover:border-[#5120C8]/40 transition-all cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#E9F9F0] text-[#059669] flex items-center justify-center shrink-0">
+                  <BarChart3 size={18} />
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">Revenue, patient stats &amp; trends</div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-[#1E1B4B] truncate">
+                    Clinic Reports &amp; Analytics
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">Revenue, patient stats &amp; trends</div>
+                </div>
               </div>
-            </div>
-            <ChevronRight size={16} className="text-slate-400 shrink-0" />
-          </button>
+              <ChevronRight size={16} className="text-slate-400 shrink-0" />
+            </button>
+          )}
         </section>
 
         {/* Upcoming Appointments / Live Queue */}
@@ -537,7 +897,10 @@ const DoctorHomeDashboard = ({
                         {pName.charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-bold text-[#1E1B4B] truncate">{pName}</div>
+                        <div className="text-sm font-bold text-[#1E1B4B] truncate flex items-center gap-1.5">
+                          <OviaanSourceBadge record={appt} size="xs" />
+                          <span className="truncate">{pName}</span>
+                        </div>
                         <div className="text-xs text-slate-500 truncate">
                           {appt.time || 'Scheduled'} &bull;{' '}
                           {appt.reason || appt.specialty || 'Consultation'}
@@ -560,12 +923,17 @@ const DoctorHomeDashboard = ({
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setShowMoreSheet(false)}
           />
-          <div className="relative z-10 w-full sm:max-w-lg bg-[#F7F5FF] rounded-t-3xl sm:rounded-3xl p-5 max-h-[85vh] overflow-y-auto shadow-2xl border border-[#E9E3FF]">
-            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mb-4 sm:hidden" />
-            <div className="flex items-center justify-between mb-4">
+          <div className="relative z-10 w-full sm:max-w-lg bg-[#F7F5FF] rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] max-h-[86vh] flex flex-col shadow-2xl border border-[#E9E3FF]">
+            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mb-3 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between mb-3 shrink-0">
               <div>
-                <h3 className="text-base font-bold text-[#1E1B4B]">All Clinic Modules</h3>
-                <p className="text-xs text-slate-500">Quick access to every doctor &amp; clinic tool</p>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-[#1E1B4B]">All Clinic Modules</h3>
+                  <span className="px-2 py-0.5 rounded-full bg-[#EDE7FF] text-[#5120C8] text-[10px] font-bold">
+                    {filteredMoreModules.length}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500">All sidebar, patient, billing &amp; clinic tools</p>
               </div>
               <button
                 type="button"
@@ -576,28 +944,56 @@ const DoctorHomeDashboard = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              {moreModules.map((mod) => (
+            <div className="relative mb-3 shrink-0">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={moduleSearch}
+                onChange={(e) => setModuleSearch(e.target.value)}
+                placeholder="Search any tool (Calendar, Lab, Team, Expenses...)"
+                className="w-full pl-8.5 pr-8 py-2 bg-white border border-[#E9E3FF] rounded-xl text-xs font-medium text-[#1E1B4B] placeholder-slate-400 focus:outline-none focus:border-[#5120C8]"
+              />
+              {moduleSearch && (
                 <button
-                  key={mod.label}
                   type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    mod.onClick();
-                  }}
-                  className="oviaan-card p-3 flex items-center gap-2.5 text-left hover:border-[#5120C8]/40 cursor-pointer"
+                  onClick={() => setModuleSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${mod.tone}`}
-                  >
-                    <mod.icon size={17} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#1E1B4B] truncate">{mod.label}</div>
-                    <div className="text-[10px] text-slate-500 truncate">{mod.desc}</div>
-                  </div>
+                  <X size={14} />
                 </button>
-              ))}
+              )}
+            </div>
+
+            <div className="overflow-y-auto flex-1 pr-0.5 -mr-0.5">
+              {filteredMoreModules.length === 0 ? (
+                <div className="text-center py-8 text-xs text-slate-500">
+                  No matching clinic module found.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5 pb-1">
+                  {filteredMoreModules.map((mod) => (
+                    <button
+                      key={mod.label}
+                      type="button"
+                      onClick={() => {
+                        setShowMoreSheet(false);
+                        mod.onClick();
+                      }}
+                      className="oviaan-card p-3 flex items-center gap-2.5 text-left hover:border-[#5120C8]/40 cursor-pointer"
+                    >
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${mod.tone}`}
+                      >
+                        <mod.icon size={17} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#1E1B4B] truncate">{mod.label}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{mod.desc}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -756,113 +1152,48 @@ const DoctorHomeDashboard = ({
 
       {/* Notifications Drawer / Modal */}
       {showNotificationsDrawer && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
           <div
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
             onClick={() => setShowNotificationsDrawer(false)}
           />
-          <div className="relative z-10 w-full sm:max-w-md bg-[#F7F5FF] rounded-t-3xl sm:rounded-3xl p-5 max-h-[82vh] flex flex-col shadow-2xl border border-[#E9E3FF]">
-            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mb-3 sm:hidden" />
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E9E3FF]">
-              <div>
-                <h3 className="text-base font-bold text-[#1E1B4B]">
-                  Notifications ({activeNotifications.length})
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  {effectiveUnreadCount > 0 ? `${effectiveUnreadCount} unread` : 'All caught up'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {activeNotifications.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        if (propOnMarkAllRead) {
-                          await propOnMarkAllRead();
-                        } else {
-                          await notificationApi.markAllAsRead();
-                          setLocalNotifications((prev) =>
-                            prev.map((n) => ({ ...n, isRead: true, read: true }))
-                          );
-                        }
-                      } catch {}
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#EDE7FF] text-[#5120C8] text-xs font-semibold hover:bg-[#E1D7FF] cursor-pointer"
-                  >
-                    Mark all read
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowNotificationsDrawer(false)}
-                  className="p-2 rounded-full bg-white text-slate-500 hover:text-[#5120C8] cursor-pointer"
-                >
-                  <X size={17} />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto pt-3 space-y-2 min-h-[180px]">
-              {(propNotificationsLoading || localNotifLoading) ? (
-                <div className="space-y-2">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="oviaan-card p-3.5 h-16 animate-pulse bg-white" />
-                  ))}
-                </div>
-              ) : activeNotifications.length === 0 ? (
-                <DoctorEmptyState
-                  icon={Bell}
-                  title="No notifications yet"
-                  description="Updates for appointments and patient activity will appear here."
-                />
-              ) : (
-                activeNotifications.map((n, idx) => {
-                  const unread = !n.isRead && !n.read;
-                  return (
-                    <button
-                      key={n.id || n._id || `notif-${idx}`}
-                      type="button"
-                      onClick={async () => {
-                        setShowNotificationsDrawer(false);
-                        if (propOnNotificationClick) {
-                          propOnNotificationClick(n);
-                        } else {
-                          const nid = n._id || n.id;
-                          if (nid) {
-                            notificationApi.markAsRead(nid).catch(() => {});
-                            setLocalNotifications((prev) =>
-                              prev.map((item) =>
-                                (item._id || item.id) === nid
-                                  ? { ...item, isRead: true, read: true }
-                                  : item
-                              )
-                            );
-                          }
-                        }
-                      }}
-                      className={`w-full text-left oviaan-card p-3.5 flex items-start gap-3 transition-all cursor-pointer ${
-                        unread ? 'border-[#5120C8]/40 bg-white' : 'bg-white/80 opacity-85'
-                      }`}
-                    >
-                      <div
-                        className={`w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${
-                          unread ? 'bg-[#5120C8]' : 'bg-slate-300'
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-[#1E1B4B] leading-snug">
-                          {n.message || n.title || 'Notification'}
-                        </p>
-                        <p className="text-[11px] text-slate-400 mt-1">
-                          {n.time || (n.createdAt ? format(new Date(n.createdAt), 'MMM d, h:mm a') : '')}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+          <div className="relative z-10 w-full sm:max-w-md">
+            <NotificationDropdownPanel
+              notifications={activeNotifications}
+              loading={propNotificationsLoading || localNotifLoading}
+              onNotificationClick={async (n) => {
+                setShowNotificationsDrawer(false);
+                if (propOnNotificationClick) {
+                  propOnNotificationClick(n);
+                } else {
+                  const nid = n._id || n.id;
+                  if (nid) {
+                    notificationApi.markAsRead(nid).catch(() => {});
+                    setLocalNotifications((prev) =>
+                      prev.map((item) =>
+                        (item._id || item.id) === nid
+                          ? { ...item, isRead: true, read: true }
+                          : item
+                      )
+                    );
+                  }
+                }
+              }}
+              onMarkAllAsRead={async () => {
+                try {
+                  if (propOnMarkAllRead) {
+                    await propOnMarkAllRead();
+                  } else {
+                    await notificationApi.markAllAsRead();
+                    setLocalNotifications((prev) =>
+                      prev.map((n) => ({ ...n, isRead: true, read: true }))
+                    );
+                  }
+                } catch {}
+              }}
+              onClose={() => setShowNotificationsDrawer(false)}
+              className="rounded-t-3xl sm:rounded-2xl"
+            />
           </div>
         </div>
       )}
@@ -914,6 +1245,26 @@ const DoctorHomeDashboard = ({
             />
           </div>
         </div>
+      )}
+
+      {isAdminUser && isAdminPanel && (
+        <>
+          <InviteSoftwareModal
+            isOpen={isInviteModalOpen}
+            onClose={() => setIsInviteModalOpen(false)}
+          />
+          <AdminHelpSupportModal
+            isOpen={isHelpModalOpen}
+            onClose={() => setIsHelpModalOpen(false)}
+            user={user}
+          />
+          <SubscriptionPlansModal
+            isOpen={isPlansModalOpen}
+            onClose={() => setIsPlansModalOpen(false)}
+            user={user}
+            onUpgraded={onSubscriptionUpgraded}
+          />
+        </>
       )}
     </div>
   );

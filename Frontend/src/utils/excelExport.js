@@ -1,4 +1,15 @@
 import * as XLSX from 'xlsx';
+import { exportFileSafely } from './mobileExport';
+import { formatDateDDMMYYYY, getLocalTodayYMD } from './dateUtils';
+
+const saveWorkbook = (workbook, filename) => {
+  const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  exportFileSafely({
+    bytes: wbout,
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    filename,
+  });
+};
 
 /**
  * Exports patient data to an Excel file.
@@ -19,7 +30,7 @@ export const exportPatientsToExcel = (patients) => {
     "Phone Number": p.mobile || p.phone || p.contactNumber || p.contact || "-",
     "Email": p.email || "-",
     "Address": `${p.address || ''} ${p.city || ''} ${p.state || ''} ${p.zip || ''}`.trim() || "-",
-    "Appointment Date": p.lastVisit || p.date || "-",
+    "Appointment Date": formatDateDDMMYYYY(p.lastVisit || p.date, "-"),
     "Payment Status": (p.paymentStatus || p.status || "Pending").toUpperCase(),
     "Assigned Doctor": p.doc || p.assignedDoctor || "Unassigned",
     "Disease/Reason": p.disease || "Not Specified"
@@ -49,11 +60,11 @@ export const exportPatientsToExcel = (patients) => {
   XLSX.utils.book_append_sheet(workbook, worksheet, "Patients");
 
   // Generate filename with current date
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   const filename = `Patients_Report_${dateStr}.xlsx`;
 
-  // Download the file
-  XLSX.writeFile(workbook, filename);
+  // Download the file safely across desktop, mobile & Android WebView
+  saveWorkbook(workbook, filename);
 };
 
 /**
@@ -98,7 +109,7 @@ export const exportDoctorsToExcel = (doctors) => {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Doctors");
 
-  const dateStr = new Date().toISOString().split('T')[0];
+  const dateStr = getLocalTodayYMD();
   const filename = `Doctors_Schedule_${dateStr}.xlsx`;
 
   XLSX.writeFile(workbook, filename);

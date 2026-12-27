@@ -5,6 +5,7 @@ import {
   Monitor, Smartphone, Globe, Shield, User,
   FileText, CreditCard, CheckCircle, Clock
 } from 'lucide-react';
+import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const ActivityLogsTab = ({ logs = [] }) => {
   const [filter, setFilter] = useState('all');
@@ -52,7 +53,7 @@ const ActivityLogsTab = ({ logs = [] }) => {
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     link.setAttribute("href", url);
-    link.setAttribute("download", `activity_logs_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute("download", `activity_logs_${getLocalTodayYMD()}.csv`);
     link.style.visibility = 'hidden';
     document.body.appendChild(link);
     link.click();
