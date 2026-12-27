@@ -533,22 +533,54 @@ export const getOrganizations = async (req, res) => {
   }
 };
 
+// Get currently active tenant organization (for /api/organizations/current)
+export const getCurrentOrganization = async (req, res) => {
+  try {
+    const rawOrgId = req.tenantId || req.user?.organizationId?._id || req.user?.organizationId;
+    const orgIdStr = rawOrgId ? String(rawOrgId) : '';
+    if (!orgIdStr || !mongoose.Types.ObjectId.isValid(orgIdStr)) {
+      return res.status(404).json({ message: 'Current organization not found' });
+    }
+    const org =
+      req.organization ||
+      (await Organization.findById(orgIdStr)
+        .populate('ownerId', 'name email')
+        .populate('subscriptionId'));
+    if (!org) {
+      return res.status(404).json({ message: 'Organization not found' });
+    }
+    const resolvedOrg = await resolveOrganizationUrls(org);
+    return res.json(resolvedOrg);
+  } catch (error) {
+    console.error('Get current organization error:', error);
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 // Get organization by ID
 export const getOrganization = async (req, res) => {
   try {
+    const requestedId = String(req.params.id || '').trim();
+    if (requestedId === 'current') {
+      return getCurrentOrganization(req, res);
+    }
+    if (!mongoose.Types.ObjectId.isValid(requestedId)) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
+
     // Superadmin can access any organization
     // Any user (orgadmin, receptionist, doctor, patient) can access their own organization
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
     let hasOrgAccess =
       req.user.role === 'superadmin' ||
-      userOrgId === req.params.id ||
-      req.tenantId?.toString() === req.params.id;
+      userOrgId === requestedId ||
+      req.tenantId?.toString() === requestedId;
 
     if (!hasOrgAccess) {
-      const targetOrg = await Organization.findById(req.params.id).select('ownerId').lean();
+      const targetOrg = await Organization.findById(requestedId).select('ownerId').lean();
       if (targetOrg?.ownerId && String(targetOrg.ownerId) === String(req.user._id)) {
         hasOrgAccess = true;
-      } else if (userOrgId && targetOrg?.ownerId) {
+      } else if (userOrgId && mongoose.Types.ObjectId.isValid(userOrgId) && targetOrg?.ownerId) {
         const userOrg = await Organization.findById(userOrgId).select('ownerId').lean();
         if (userOrg?.ownerId && String(userOrg.ownerId) === String(targetOrg.ownerId)) {
           hasOrgAccess = true;
@@ -557,7 +589,7 @@ export const getOrganization = async (req, res) => {
     }
 
     if (hasOrgAccess) {
-      const organization = await Organization.findById(req.params.id)
+      const organization = await Organization.findById(requestedId)
         .populate('ownerId', 'name email')
         .populate('subscriptionId');
       
@@ -632,6 +664,9 @@ export const getOrganization = async (req, res) => {
 // Update organization
 export const updateOrganization = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id || ''))) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
     let organization;
 
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
@@ -743,6 +778,9 @@ export const updateOrganization = async (req, res) => {
 // Update organization status (Super Admin only)
 export const updateOrganizationStatus = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id || ''))) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
     const { status } = req.body;
 
     if (!['active', 'inactive', 'suspended', 'trial'].includes(status)) {
@@ -768,6 +806,9 @@ export const updateOrganizationStatus = async (req, res) => {
 export const getOrganizationStats = async (req, res) => {
   try {
     const orgId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(orgId || ''))) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
 
     // Check access (superadmin, active tenant, home clinic, or sister clinic)
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
@@ -831,6 +872,9 @@ export const getOrganizationStats = async (req, res) => {
 export const getTrialStatus = async (req, res) => {
   try {
     const orgId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(orgId || ''))) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
 
     // Check access: Allow if superadmin, or if it matches user's primary organization, or if it matches req.tenantId (switched session), or if it is owned by the same owner
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
@@ -929,6 +973,9 @@ export const getTrialStatus = async (req, res) => {
 export const dismissResetNotification = async (req, res) => {
   try {
     const orgId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(orgId || ''))) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
     const userOrgId = req.user.organizationId?._id ? req.user.organizationId._id.toString() : req.user.organizationId?.toString();
     
     let hasAccess = req.user.role === 'superadmin' || userOrgId === orgId || req.tenantId?.toString() === orgId;

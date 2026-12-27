@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Organization from '../models/Organization.js';
 
 /**
@@ -187,8 +188,12 @@ export const loadTenant = async (req, res, next) => {
     if (!req.tenantId) {
       return next();
     }
+    const tenantIdStr = String(req.tenantId);
+    if (!mongoose.Types.ObjectId.isValid(tenantIdStr)) {
+      return res.status(400).json({ message: 'Invalid organization ID' });
+    }
 
-    const organization = await Organization.findById(req.tenantId)
+    const organization = await Organization.findById(tenantIdStr)
       .populate('ownerId', 'name email')
       .populate('subscriptionId');
 

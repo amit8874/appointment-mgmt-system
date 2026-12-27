@@ -6,6 +6,7 @@ import {
   registerOrganization,
   getPublicOrganizations,
   getOrganizations,
+  getCurrentOrganization,
   getOrganization,
   updateOrganization,
   updateOrganizationStatus,
@@ -76,6 +77,9 @@ router.get('/public', getPublicOrganizations);
  * @access  Super Admin
  */
 router.get('/', authenticateToken, requireSuperAdmin, getOrganizations);
+
+// Active clinic shortcut (must be mounted before /:id)
+router.get('/current', authenticateToken, requireTenant, loadTenant, getCurrentOrganization);
 
 /**
  * @route   GET /api/organizations/:id

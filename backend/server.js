@@ -1,5 +1,6 @@
 import "./config/loadEnv.js";
 import express from "express";
+import mongoose from "mongoose";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import cors from "cors";
@@ -175,6 +176,7 @@ const canAccessSocketRoom = async (user, decodedOrgId, requestedRoom) => {
   if (roomStr.startsWith('patient_')) {
     const targetPatientId = roomStr.slice('patient_'.length);
     if (String(user._id) === targetPatientId) return true;
+    if (!mongoose.Types.ObjectId.isValid(targetPatientId)) return false;
     const ownedPatient = await Patient.exists({
       _id: targetPatientId,
       $or: [
@@ -190,11 +192,14 @@ const canAccessSocketRoom = async (user, decodedOrgId, requestedRoom) => {
   if (activeOrgId && roomStr === activeOrgId) return true;
   if (userOrgId && roomStr === userOrgId) return true;
 
-  if (['orgadmin', 'admin', 'doctor', 'receptionist'].includes(String(user.role || '').toLowerCase())) {
+  if (
+    mongoose.Types.ObjectId.isValid(roomStr) &&
+    ['orgadmin', 'admin', 'doctor', 'receptionist'].includes(String(user.role || '').toLowerCase())
+  ) {
     const targetOrg = await Organization.findById(roomStr).select('ownerId').lean();
     if (!targetOrg) return false;
     if (String(targetOrg.ownerId) === String(user._id)) return true;
-    if (userOrgId) {
+    if (userOrgId && mongoose.Types.ObjectId.isValid(userOrgId)) {
       const userOrg = await Organization.findById(userOrgId).select('ownerId').lean();
       if (userOrg?.ownerId && targetOrg.ownerId && String(userOrg.ownerId) === String(targetOrg.ownerId)) {
         return true;
@@ -516,45 +521,60 @@ Serve Frontend (Production)
 -------------------------------------------------- */
 
 if (process.env.NODE_ENV === "production") {
-  const distCandidate = path.join(__dirname, "..", "Frontend", "dist");
-  const staticRoot = fs.existsSync(path.join(distCandidate, "index.html")) ? distCandidate : __dirname;
+  const distCandidates = [
+    process.env.FRONTEND_DIST_DIR,
+    path.join(__dirname, "..", "Frontend", "dist"),
+    path.join(__dirname, "..", "Slotify_client", "dist"),
+    path.join(__dirname, "public"),
+  ].filter(Boolean);
 
-  const BLOCKED_BACKEND_PATH_RE = /^\/(?:config|controllers|cron|middleware|models|node_modules|routes|scratch|scripts|services|socket|utils)(?:\/|$)|^\/(?:\.env.*|server\.js|createSuperAdmin\.js|package(?:-lock)?\.json|web\.config|.*\.traineddata)$/i;
+  const staticRoot = distCandidates.find((dir) =>
+    fs.existsSync(path.join(dir, "index.html"))
+  );
 
-  app.use((req, res, next) => {
-    if (BLOCKED_BACKEND_PATH_RE.test(req.path)) {
-      return res.sendStatus(404);
-    }
-    return next();
-  });
+  if (staticRoot) {
+    const BLOCKED_BACKEND_PATH_RE = /^\/(?:config|controllers|cron|middleware|models|node_modules|routes|scratch|scripts|services|socket|utils)(?:\/|$)|^\/(?:\.env.*|server\.js|createSuperAdmin\.js|package(?:-lock)?\.json|web\.config|.*\.traineddata)$/i;
 
-  app.use(express.static(staticRoot, { index: false, dotfiles: "deny" }));
-
-  const PRIVATE_SEO_PREFIXES = [
-    "/api",
-    "/admin",
-    "/superadmin",
-    "/organization",
-    "/receptionist",
-    "/patient-dashboard",
-    "/pharmacy",
-    "/login"
-  ];
-
-  app.get("*", async (req, res) => {
-    const indexPath = path.join(staticRoot, "index.html");
-    const isPrivate = PRIVATE_SEO_PREFIXES.some(prefix => req.path.startsWith(prefix));
-    if (!isPrivate) {
-      try {
-        const html = await fs.promises.readFile(indexPath, "utf8");
-        const enrichedHtml = await injectSeoMeta(html, req);
-        return res.type("html").send(enrichedHtml);
-      } catch (e) {
-        console.error("SEO HTML injection fallback:", e.message);
+    app.use((req, res, next) => {
+      if (BLOCKED_BACKEND_PATH_RE.test(req.path)) {
+        return res.sendStatus(404);
       }
-    }
-    res.sendFile(indexPath);
-  });
+      return next();
+    });
+
+    app.use(express.static(staticRoot, { index: false, dotfiles: "deny" }));
+
+    const PRIVATE_SEO_PREFIXES = [
+      "/api",
+      "/admin",
+      "/superadmin",
+      "/organization",
+      "/receptionist",
+      "/patient-dashboard",
+      "/pharmacy",
+      "/login"
+    ];
+
+    app.get("*", async (req, res) => {
+      const indexPath = path.join(staticRoot, "index.html");
+      const isPrivate = PRIVATE_SEO_PREFIXES.some(prefix => req.path.startsWith(prefix));
+      if (!isPrivate) {
+        try {
+          const html = await fs.promises.readFile(indexPath, "utf8");
+          const enrichedHtml = await injectSeoMeta(html, req);
+          return res.type("html").send(enrichedHtml);
+        } catch (e) {
+          console.error("SEO HTML injection fallback:", e.message);
+        }
+      }
+      res.sendFile(indexPath);
+    });
+  } else {
+    // Separate API-only deployment (Frontend hosted on another EC2/CDN): return clean 404 instead of missing index.html ENOENT
+    app.use((req, res) => {
+      res.status(404).json({ message: "Route not found" });
+    });
+  }
 }
 
 /* --------------------------------------------------

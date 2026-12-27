@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import Doctor from "../models/Doctor.js";
 import Organization from "../models/Organization.js";
 import { createGroqChatCompletion } from "../utils/groqHelper.js";
@@ -87,12 +88,21 @@ export const chatWithMaya = async (req, res) => {
 
     // 1. Process Context
     if (organizationId) {
-      const [org, doctors] = await Promise.all([
-        Organization.findById(organizationId).select('name address'),
-        Doctor.find({ organizationId, status: { $in: ['Active', 'Verified'] } }).select('name specialization doctorId fee workingHours availability addressInfo serviceLocation photo experience languages')
-      ]);
-      if (org) contextInfo += `\nCURRENT CLINIC: ${org.name}`;
-      doctorList = doctors;
+      const orgStr = String(organizationId).trim();
+      const org = mongoose.Types.ObjectId.isValid(orgStr)
+        ? await Organization.findById(orgStr).select('name address _id').lean()
+        : await Organization.findOne({ slug: orgStr }).select('name address _id').lean();
+      if (org) {
+        contextInfo += `\nCURRENT CLINIC: ${org.name}`;
+        doctorList = await Doctor.find({
+          organizationId: org._id,
+          status: { $in: ['Active', 'Verified'] },
+        }).select('name specialization doctorId fee workingHours availability addressInfo serviceLocation photo experience languages');
+      } else {
+        doctorList = await Doctor.find({
+          status: { $in: ['Active', 'Verified'] },
+        }).select('name specialization doctorId fee workingHours availability addressInfo serviceLocation photo experience languages');
+      }
     } else {
       // Landing page: Fetch all active doctors globally
       doctorList = await Doctor.find({ status: { $in: ['Active', 'Verified'] } }).select('name specialization doctorId fee workingHours availability addressInfo serviceLocation photo experience languages');
