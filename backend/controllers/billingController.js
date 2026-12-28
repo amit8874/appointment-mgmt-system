@@ -28,7 +28,7 @@ import { getIstDateYMD, getIstDayBounds } from '../utils/dateUtils.js';
 import { upsertServicesBulk } from '../utils/serviceCatalogHelper.js';
 import { moveToTrash, formatShortDate } from '../utils/trashHelper.js';
 import { saveMedicineNames } from './medicineController.js';
-import { calculateInvoiceTotals } from '../utils/billingCalculations.js';
+import { calculateInvoiceTotals, parseBillTypeFilter, extractServiceCatalogCandidates } from '../utils/billingCalculations.js';
 import {
   deductFefoMedicineBatches,
   rollbackMedicineBatchDeductions,
@@ -201,6 +201,20 @@ const syncDoctorVisitExpense = async (bill, tenantId, userId) => {
   }
 };
 
+/**
+ * Persists custom service/procedure line items and org pricing when creating or updating a bill.
+ */
+const syncBillItemsToServiceCatalog = async (tenantId, billType, items, syncServiceCatalog = false) => {
+  const candidateItems = extractServiceCatalogCandidates(billType, items, syncServiceCatalog);
+  if (candidateItems.length === 0) return;
+
+  try {
+    await upsertServicesBulk(tenantId, candidateItems);
+  } catch (masterErr) {
+    console.warn('Could not auto-save service master from billing:', masterErr.message);
+  }
+};
+
 export const getAllBills = async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -210,8 +224,9 @@ export const getAllBills = async (req, res) => {
 
     const query = { organizationId: req.tenantId };
     
-    // Support filtering in the query
-    if (req.query.billType) query.billType = req.query.billType;
+    // Support filtering in the query (single or comma-separated bill types)
+    const billTypeFilter = parseBillTypeFilter(req.query.billType);
+    if (billTypeFilter) query.billType = billTypeFilter;
     if (req.query.patientId) query.patientId = req.query.patientId;
     if (req.query.status) query.status = req.query.status;
     if (req.query.paymentMethod) query.paymentMethod = req.query.paymentMethod;
@@ -474,7 +489,7 @@ export const createBill = async (req, res) => {
     const {
       patientId, patientName, patientPhone, doctorId, doctorName, amount, items, status, notes,
       paymentMethod, paymentMode, transactionId, appointmentId, appointmentDate, appointmentTime,
-      paidAmount, dueAmount, billType, discount, installments, date, billDate, visitingDoctorDetails,
+      paidAmount, dueAmount, billType, discount, installments, date, billDate, visitingDoctorDetails, syncServiceCatalog,
       billId: rawCustomBillId, invoiceNumber: rawCustomInvoiceNumber, receiptNumber: rawCustomReceiptNumber
     } = req.body;
 
@@ -816,19 +831,7 @@ export const createBill = async (req, res) => {
     }
 
     // Auto-save custom procedure/service names globally & update this organization's unit pricing
-    if ((billType === 'Dental' || billType === 'DoctorVisit') && Array.isArray(items) && items.length > 0) {
-      try {
-        await upsertServicesBulk(
-          req.tenantId,
-          items.map((item) => ({
-            name: item.procedureName || item.description || '',
-            defaultCost: Number(item.unitPrice ?? item.price ?? item.cost ?? 0),
-          }))
-        );
-      } catch (masterErr) {
-        console.warn('Could not auto-save service master from billing:', masterErr.message);
-      }
-    }
+    await syncBillItemsToServiceCatalog(req.tenantId, billType, items, syncServiceCatalog);
 
     // Sync with Appointment paymentStatus
     await syncAppointmentStatus(appointmentId, status, req.tenantId || bill.organizationId);
@@ -1211,19 +1214,7 @@ export const updateBill = async (req, res) => {
     }
 
     // Auto-save updated procedure/service names globally & update this organization's unit pricing
-    if ((bill.billType === 'Dental' || bill.billType === 'DoctorVisit') && Array.isArray(bill.items) && bill.items.length > 0) {
-      try {
-        await upsertServicesBulk(
-          req.tenantId,
-          bill.items.map((item) => ({
-            name: item.procedureName || item.description || '',
-            defaultCost: Number(item.unitPrice ?? item.price ?? item.cost ?? 0),
-          }))
-        );
-      } catch (masterErr) {
-        console.warn('Could not auto-save service master on bill update:', masterErr.message);
-      }
-    }
+    await syncBillItemsToServiceCatalog(req.tenantId, bill.billType, bill.items);
 
     // Sync with Appointment status
     if (bill.appointmentId) {
@@ -1666,8 +1657,9 @@ export const getBillsByPatient = async (req, res) => {
 
     let query = { organizationId: req.tenantId, patientId: { $in: patientIds } };
 
-    // Support filtering in the query
-    if (req.query.billType) query.billType = req.query.billType;
+    // Support filtering in the query (single or comma-separated bill types)
+    const billTypeFilter = parseBillTypeFilter(req.query.billType);
+    if (billTypeFilter) query.billType = billTypeFilter;
     if (req.query.status) query.status = req.query.status;
     
     // Support search

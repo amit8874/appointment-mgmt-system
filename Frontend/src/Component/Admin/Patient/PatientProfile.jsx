@@ -2745,6 +2745,7 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
 };
 
 const BillEditModal = ({ bill, onClose, onSave }) => {
+  const { isDentistClinic } = useAuth();
   const formatToYMD = (d) => formatDateToYMD(d) || getLocalTodayYMD();
 
   const [formData, setFormData] = useState(() => {
@@ -2779,7 +2780,7 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
           };
         })
       : [{
-          description: 'Consultation / Dental Treatment',
+          description: isDentistClinic ? 'Consultation / Dental Treatment' : 'Consultation / Clinical Service',
           toothNumber: '',
           paymentMode: bill?.paymentMethod || 'Cash',
           qty: 1,
@@ -2825,8 +2826,8 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
   }, []);
 
   const mergedEditServices = React.useMemo(
-    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, serverServices),
-    [serverServices]
+    () => mergeServiceSuggestions(isDentistClinic ? STANDARD_DENTAL_PROCEDURES : [], serverServices),
+    [serverServices, isDentistClinic]
   );
 
   // Recalculates gross, discount, grand total, paid and due from treatment items
@@ -3218,8 +3219,10 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                         services={mergedEditServices}
                         minDropdownWidth={560}
                         required
-                        placeholder="e.g. RCT, Ceramic Crown, Dental Cleaning..."
-                        dropdownHeader="Dental & Clinic Services"
+                        placeholder={isDentistClinic
+                          ? 'e.g. RCT, Ceramic Crown, Dental Cleaning...'
+                          : 'e.g. Consultation Fee, Procedure, Clinical Service...'}
+                        dropdownHeader={isDentistClinic ? 'Dental & Clinic Services' : 'Clinic Services & Procedures'}
                         onChange={(val) => handleItemFieldChange(idx, 'description', val)}
                         onSelectService={(srv) => {
                           handleItemFieldChange(idx, 'description', srv.name);
@@ -3231,18 +3234,20 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
                       />
                     </div>
 
-                    {/* Tooth number */}
-                    <div className="w-full sm:w-20">
-                      <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest sm:hidden">Tooth #</label>
-                      <input 
-                        type="text"
-                        placeholder="Tooth #"
-                        value={item.toothNumber || ''}
-                        onChange={e => handleItemFieldChange(idx, 'toothNumber', e.target.value)}
-                        className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500 text-center"
-                        title="Tooth Number (e.g. 18, 36, or All)"
-                      />
-                    </div>
+                    {/* Tooth number (dental clinics only) */}
+                    {isDentistClinic && (
+                      <div className="w-full sm:w-20">
+                        <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest sm:hidden">Tooth #</label>
+                        <input 
+                          type="text"
+                          placeholder="Tooth #"
+                          value={item.toothNumber || ''}
+                          onChange={e => handleItemFieldChange(idx, 'toothNumber', e.target.value)}
+                          className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500 text-center"
+                          title="Tooth Number (e.g. 18, 36, or All)"
+                        />
+                      </div>
+                    )}
 
                     {/* Delete button */}
                     <button
@@ -3490,7 +3495,12 @@ const TabBilling = ({
   const fetchBills = async (page = 1) => {
     setLoading(true);
     try {
-      const billType = billingTab === 'Consultant' ? 'General' : (billingTab === 'Pharmacy' ? 'Pharmacy' : 'Dental');
+      const billType =
+        billingTab === 'Consultant'
+          ? (isDentistClinic ? 'General' : 'General,Dental')
+          : billingTab === 'Pharmacy'
+          ? 'Pharmacy'
+          : 'Dental';
       const lookupId = patient?._id || patient?.patientId || '';
       const response = await billingApi.getByPatient(lookupId, { 
         page, 
@@ -3512,8 +3522,14 @@ const TabBilling = ({
   };
 
   useEffect(() => {
+    if (!isDentistClinic && billingTab === 'Dental') {
+      setBillingTab('Consultant');
+    }
+  }, [isDentistClinic, billingTab]);
+
+  useEffect(() => {
     if (patient) fetchBills(1);
-  }, [patient, filterStatus, billingTab]);
+  }, [patient, filterStatus, billingTab, isDentistClinic]);
 
   // Debounced search
   useEffect(() => {
@@ -3654,7 +3670,7 @@ const TabBilling = ({
             billingTab === 'Consultant' ? 'text-indigo-600' : 'text-slate-400 hover:text-slate-600'
           }`}
         >
-          Consultant Billing
+          {isDentistClinic ? 'Consultant Billing' : 'Services Billing'}
           {billingTab === 'Consultant' && (
             <motion.div layoutId="activeBillingTab" className="absolute bottom-0 left-0 right-0 h-0.5 sm:h-1 bg-indigo-600 rounded-full" />
           )}
@@ -3767,12 +3783,12 @@ const TabBilling = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {billingTab === 'Dental' && (
+          {(isDentistClinic ? billingTab === 'Dental' : billingTab === 'Consultant') && canCreateBill && (
             <button 
               type="button"
               className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
               onClick={() => setShowDentalBillingModal(true)}
-              title="Create Dental Bill"
+              title={isDentistClinic ? 'Create Dental Bill' : 'Create Services Bill'}
             >
               <IndianRupee size={15} />
               Create Bill
@@ -3912,7 +3928,7 @@ const TabBilling = ({
                               </span>
                               {bill.billType && (
                                 <span className="px-2 py-0.5 bg-slate-100 text-slate-500 text-[9px] font-bold uppercase tracking-widest rounded-full">
-                                  {bill.billType}
+                                  {!isDentistClinic && (bill.billType === 'General' || bill.billType === 'Dental') ? 'Services' : bill.billType}
                                 </span>
                               )}
                             </div>
@@ -4034,14 +4050,14 @@ const TabBilling = ({
             <p className="text-slate-400 font-medium max-w-[250px] mx-auto mt-2">
               Generate bills to track patient payments and financial history.
             </p>
-            {billingTab === 'Dental' && canCreateBill && (
+            {(isDentistClinic ? billingTab === 'Dental' : billingTab === 'Consultant') && canCreateBill && (
               <button
                 type="button"
                 onClick={() => setShowDentalBillingModal(true)}
                 className="mt-4 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
               >
                 <IndianRupee size={15} />
-                Create Dental Bill
+                {isDentistClinic ? 'Create Dental Bill' : 'Create Services Bill'}
               </button>
             )}
           </div>
@@ -8586,7 +8602,7 @@ const PrintableInvoice = ({ bill, patient, orgDetails, user }) => {
             {bill.items?.map((item, idx) => (
               <tr key={idx} className="border-b border-slate-50 last:border-0">
                 <td className="py-4 px-4 font-bold text-slate-800">
-                  {item.description || item.procedureName || 'Dental Procedure'}
+                  {item.description || item.procedureName || (bill.billType === 'Dental' ? 'Dental Procedure' : 'Clinical Service')}
                   {item.toothNumber ? <span className="text-xs text-indigo-600 ml-2 font-semibold font-mono">(Tooth #{item.toothNumber})</span> : null}
                   {(item.paymentMode || item.paymentMethod) && (
                     <span className="text-[10px] ml-2 px-2 py-0.5 font-bold rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">

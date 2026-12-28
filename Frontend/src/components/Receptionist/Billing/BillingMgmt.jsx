@@ -505,7 +505,7 @@ const InputField = ({ label, name, type = 'text', value, onChange, placeholder =
 );
 
 const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [], doctors = [], billType = 'General' }) => {
-  const { user } = useAuth();
+  const { user, isDentistClinic } = useAuth();
   const [billData, setBillData] = useState({
     ...getInitialBillState(),
     billType
@@ -777,7 +777,9 @@ const GenerateBillForm = ({ onSave, onCancel, setStatusMessage, appointments = [
 
           <div className="p-6 bg-sky-50 rounded-xl shadow-lg border border-sky-200">
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-xl font-bold text-gray-800">{billType} Details</h3>
+              <h3 className="text-xl font-bold text-gray-800">
+                {!isDentistClinic && billType === 'General' ? 'Services' : billType} Details
+              </h3>
               {billType !== 'General' && (
                 <button onClick={handleAddItem} className="flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white text-[10px] font-black uppercase rounded-lg">
                   <PlusCircleIcon className="w-3 h-3" /> Add {billType === 'Pharmacy' ? 'Medicine' : 'Test'}
@@ -1210,8 +1212,14 @@ const BillingMgmt = () => {
   const [showDentalPatientPicker, setShowDentalPatientPicker] = useState(false);
   const [selectedDentalPatient, setSelectedDentalPatient] = useState(null);
 
+  const resolveApiBillType = useCallback((tab) => {
+    if (tab === 'General' && !isDentistClinic) return 'General,Dental';
+    return tab;
+  }, [isDentistClinic]);
+
   const fetchData = useCallback(async (page = 1, overrideBillType) => {
-    const currentBillType = overrideBillType !== undefined ? overrideBillType : billingTab;
+    const requestedTab = overrideBillType !== undefined ? overrideBillType : billingTab;
+    const currentBillType = resolveApiBillType(requestedTab);
     try {
       setLoading(true);
       const [billingResponse, appointmentData, doctorData] = await Promise.all([
@@ -1246,11 +1254,17 @@ const BillingMgmt = () => {
     } finally {
       setLoading(false);
     }
-  }, [searchTerm, activeFilter, billingTab]);
+  }, [searchTerm, activeFilter, billingTab, resolveApiBillType]);
+
+  useEffect(() => {
+    if (!isDentistClinic && billingTab === 'Dental') {
+      setBillingTab('General');
+    }
+  }, [isDentistClinic, billingTab]);
 
   useEffect(() => {
     fetchData(1, billingTab);
-  }, [activeFilter, billingTab]);
+  }, [activeFilter, billingTab, isDentistClinic]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -1365,9 +1379,9 @@ const BillingMgmt = () => {
 
               <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
                 {[
-                  { id: 'General', label: 'Consultation', icon: User },
+                  { id: 'General', label: isDentistClinic ? 'Consultation' : 'Services', icon: User },
                   { id: 'Pharmacy', label: 'Pharmacy', icon: PlusCircle },
-                  { id: 'Dental', label: 'Dental', icon: FileText }
+                  ...(isDentistClinic ? [{ id: 'Dental', label: 'Dental', icon: FileText }] : [])
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = billingTab === tab.id;
@@ -1430,15 +1444,15 @@ const BillingMgmt = () => {
 
         <div className={`grid grid-cols-1 ${isDentistClinic ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 mb-6`}>
           {[
-            { id: 'General', label: 'Consultation', icon: User, color: 'sky' },
-            { id: 'Pharmacy', label: 'Pharmacy', icon: PlusCircle, color: 'indigo' },
-            ...(isDentistClinic ? [{ id: 'Dental', label: 'Dental', icon: FileText, color: 'emerald' }] : [])
+            { id: 'General', label: isDentistClinic ? 'Consultation' : 'Services', icon: User, color: 'sky', subtitle: isDentistClinic ? 'Manage General Bills' : 'Manage Services & Procedure Bills' },
+            { id: 'Pharmacy', label: 'Pharmacy', icon: PlusCircle, color: 'indigo', subtitle: 'Manage Pharmacy Bills' },
+            ...(isDentistClinic ? [{ id: 'Dental', label: 'Dental', icon: FileText, color: 'emerald', subtitle: 'Manage Dental Bills' }] : [])
           ].map(tab => (
             <button key={tab.id} onClick={() => { setBillingTab(tab.id); setViewMode('list'); }}
               className={`p-5 rounded-2xl border-2 text-left transition-all ${billingTab === tab.id ? `bg-white border-${tab.color}-500 shadow-xl ring-4 ring-${tab.color}-500/10` : 'bg-slate-50 border-slate-100 hover:bg-white'}`}>
               <div className="flex items-center gap-4">
                 <div className={`p-3 rounded-xl ${billingTab === tab.id ? `bg-${tab.color}-600 text-white` : 'bg-white text-slate-400 shadow-sm'}`}><tab.icon size={24} /></div>
-                <div><h3 className="text-sm font-black uppercase tracking-tight">{tab.label} Billing</h3><p className="text-[10px] font-bold text-slate-400 uppercase">Manage {tab.id} Bills</p></div>
+                <div><h3 className="text-sm font-black uppercase tracking-tight">{tab.label} Billing</h3><p className="text-[10px] font-bold text-slate-400 uppercase">{tab.subtitle}</p></div>
               </div>
             </button>
           ))}
@@ -1471,7 +1485,7 @@ const BillingMgmt = () => {
           isOpen={showDentalPatientPicker}
           onClose={() => setShowDentalPatientPicker(false)}
           title="Select Patient for Bill"
-          subtitle="Creates a bill in the Dental Billing section"
+          subtitle={isDentistClinic ? 'Creates a bill in the Dental Billing section' : 'Creates a bill in the Services Billing section'}
           onSelectPatient={(p) => {
             setShowDentalPatientPicker(false);
             setSelectedDentalPatient(p);
@@ -1486,10 +1500,11 @@ const BillingMgmt = () => {
             )}
             onClose={() => setSelectedDentalPatient(null)}
             onComplete={() => {
+              const targetTab = isDentistClinic ? 'Dental' : 'General';
               setSelectedDentalPatient(null);
-              setBillingTab('Dental');
+              setBillingTab(targetTab);
               setViewMode('list');
-              fetchData(1, 'Dental');
+              fetchData(1, targetTab);
             }}
           />
         )}

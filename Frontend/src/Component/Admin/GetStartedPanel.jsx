@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Rocket,
+  RefreshCw,
   Power,
   Loader2,
   Calendar as CalendarIcon,
@@ -27,8 +28,9 @@ import {
   UserCircle,
   AlertCircle,
 } from 'lucide-react';
+import { format } from 'date-fns';
 import { toast } from 'react-toastify';
-import { centralDoctorApi, commonApi, blogApi, getServerUrl } from '../../services/api';
+import { googleCalendarApi, centralDoctorApi, commonApi, blogApi, getServerUrl } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import {
   isOviaanAiActivated,
@@ -73,16 +75,6 @@ const buildDoctorSlug = (doctor) => {
 };
 
 const COMING_SOON_FEATURES = {
-  calendar: {
-    Icon: CalendarIcon,
-    title: 'Sync your calendar',
-    subtitle: 'Google Calendar Integration',
-    heading: 'Coming Soon!',
-    highlight: 'Google Calendar sync is currently under setup — we will notify you as soon as this feature goes live.',
-    description:
-      'Automatic syncing between your clinic appointments and Google Calendar will be available here soon. Stay tuned!',
-    buttonLabel: 'Got it',
-  },
   video: {
     Icon: Video,
     title: 'Start video calls',
@@ -165,6 +157,18 @@ const ComingSoonFeatureModal = ({ feature, onClose }) => {
 const GetStartedPanel = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [gcalStatus, setGcalStatus] = useState({
+    loading: true,
+    configured: true,
+    canManage: false,
+    connected: false,
+    googleEmail: '',
+    syncEnabled: true,
+    lastSyncedAt: null,
+    lastSyncCount: 0,
+    lastSyncError: '',
+  });
+  const [actionLoading, setActionLoading] = useState(false);
   const [getStartedStories, setGetStartedStories] = useState([]);
 
   const fetchGetStartedStories = useCallback(async () => {
@@ -257,10 +261,59 @@ const GetStartedPanel = () => {
     return () => window.removeEventListener('doctors-updated', onDoctorsUpdated);
   }, [fetchDoctors]);
 
+  const fetchStatus = useCallback(async () => {
+    try {
+      const data = await googleCalendarApi.getStatus();
+      setGcalStatus({
+        loading: false,
+        configured: data.configured !== false,
+        canManage: Boolean(data.canManage),
+        connected: Boolean(data.connected),
+        googleEmail: data.googleEmail || '',
+        syncEnabled: data.syncEnabled !== false,
+        lastSyncedAt: data.lastSyncedAt || null,
+        lastSyncCount: data.lastSyncCount || 0,
+        lastSyncError: data.lastSyncError || '',
+      });
+    } catch {
+      setGcalStatus((prev) => ({ ...prev, loading: false, canManage: false }));
+    }
+  }, []);
+
   useEffect(() => {
+    fetchStatus();
     fetchDoctors();
     fetchGetStartedStories();
-  }, [fetchDoctors, fetchGetStartedStories]);
+
+    const params = new URLSearchParams(window.location.search);
+    const gcalResult = params.get('gcal');
+    if (gcalResult) {
+      const synced = Number(params.get('synced') || 0);
+      if (gcalResult === 'connected') {
+        toast.success(
+          synced > 0
+            ? `Google Calendar connected! Synced ${synced} upcoming appointment${synced === 1 ? '' : 's'}.`
+            : 'Google Calendar connected successfully!'
+        );
+      } else if (gcalResult === 'denied') {
+        toast.info('Google Calendar authorization was cancelled.');
+      } else {
+        toast.error('Failed to connect Google Calendar. Please try again.');
+      }
+
+      params.delete('gcal');
+      params.delete('synced');
+      const remaining = params.toString();
+      const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [fetchStatus, fetchDoctors, fetchGetStartedStories]);
+
+  useEffect(() => {
+    const onGcalUpdated = () => fetchStatus();
+    window.addEventListener('oviaan:gcal-updated', onGcalUpdated);
+    return () => window.removeEventListener('oviaan:gcal-updated', onGcalUpdated);
+  }, [fetchStatus]);
 
   const activeDoctor =
     clinicDoctors.find((d) => String(d._id) === String(selectedDoctorId)) || clinicDoctors[0] || null;
@@ -362,6 +415,49 @@ const GetStartedPanel = () => {
     }
   };
 
+  const handleConnect = async () => {
+    try {
+      setActionLoading(true);
+      const data = await googleCalendarApi.getAuthUrl('Get Started');
+      if (data?.url) {
+        window.location.href = data.url;
+      } else {
+        toast.error('Could not generate Google authorization URL.');
+      }
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Unable to connect Google Calendar.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleToggleSync = async () => {
+    try {
+      setActionLoading(true);
+      const nextState = !gcalStatus.syncEnabled;
+      await googleCalendarApi.toggleSync(nextState);
+      setGcalStatus((prev) => ({ ...prev, syncEnabled: nextState }));
+      toast.success(nextState ? 'Google Calendar auto-sync enabled.' : 'Google Calendar auto-sync paused.');
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Failed to update sync setting.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleSyncUpcoming = async () => {
+    try {
+      setActionLoading(true);
+      const res = await googleCalendarApi.syncUpcoming();
+      toast.success(res?.message || 'Upcoming appointments synced to Google Calendar.');
+      await fetchStatus();
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Failed to sync upcoming appointments.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-full w-full bg-[#faf8f5] dark:bg-gray-900 p-4 sm:p-6 pb-24 md:pb-8">
 
@@ -386,21 +482,35 @@ const GetStartedPanel = () => {
           </h2>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {/* Sync your calendar Card (Coming Soon) */}
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => setComingSoonFeature('calendar')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setComingSoonFeature('calendar');
+            {gcalStatus.loading ? (
+              <div className="rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-6 flex items-center gap-3 text-sm text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                <span>Loading calendar integration status...</span>
+              </div>
+            ) : gcalStatus.canManage ? (
+              /* Sync your calendar Card (Google Calendar integration) */
+              <div
+                role={!gcalStatus.connected ? 'button' : undefined}
+                tabIndex={!gcalStatus.connected ? 0 : undefined}
+                onClick={!gcalStatus.connected && !actionLoading ? handleConnect : undefined}
+                onKeyDown={
+                  !gcalStatus.connected
+                    ? (e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && !actionLoading) {
+                          e.preventDefault();
+                          handleConnect();
+                        }
+                      }
+                    : undefined
                 }
-              }}
-              className="rounded-2xl border border-slate-200/90 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-sm overflow-hidden flex flex-col sm:flex-row min-h-[168px] cursor-pointer hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-400 transition-all group"
-            >
-              {/* Left Soft Purple Visual Panel */}
-              <div className="sm:w-36 bg-[#ebe5fc] dark:bg-indigo-950/40 p-4 flex items-center justify-center shrink-0">
+                className={`rounded-2xl border border-slate-200/90 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-sm overflow-hidden flex flex-col sm:flex-row min-h-[168px] transition-all ${
+                  !gcalStatus.connected
+                    ? 'cursor-pointer hover:border-indigo-300 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-400'
+                    : ''
+                }`}
+              >
+                {/* Left Soft Purple Visual Panel */}
+                <div className="sm:w-36 bg-[#ebe5fc] dark:bg-indigo-950/40 p-4 flex items-center justify-center shrink-0">
                 <div className="bg-white dark:bg-gray-800 rounded-xl border border-indigo-100/80 dark:border-gray-700 shadow-sm px-4 py-3.5 flex items-center gap-2.5">
                   {/* Google G Icon */}
                   <svg className="w-6 h-6 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -438,22 +548,93 @@ const GetStartedPanel = () => {
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       Sync your calendar
                     </h3>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                      Coming Soon
-                    </span>
+                    {gcalStatus.connected && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                          gcalStatus.syncEnabled
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            gcalStatus.syncEnabled ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
+                        {gcalStatus.syncEnabled ? 'Connected' : 'Paused'}
+                      </span>
+                    )}
                   </div>
 
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-gray-300 mt-1.5 leading-relaxed">
-                    Connect Google Calendar so your clinic appointments stay synced automatically for faster updates.
-                  </p>
+                  {!gcalStatus.connected ? (
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-gray-300 mt-1.5 leading-relaxed">
+                      Connect Google Calendar so your clinic appointments stay synced automatically for faster updates.
+                    </p>
+                  ) : (
+                    <div className="mt-1.5 space-y-1">
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-gray-300 leading-relaxed">
+                        Connected to{' '}
+                        <span className="font-semibold text-slate-800 dark:text-white">
+                          {gcalStatus.googleEmail || 'your Google account'}
+                        </span>
+                        . Appointments sync with Google Calendar and your Google events appear in Calendar View.
+                      </p>
+                      {gcalStatus.lastSyncedAt && (
+                        <p className="text-[11px] text-slate-400">
+                          Last synced {format(new Date(gcalStatus.lastSyncedAt), 'dd/MM/yyyy • h:mm a')}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Action Row */}
                 <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                  <span className="text-sm font-bold text-[#5B21B6] group-hover:text-[#4C1D95] dark:text-indigo-400 transition-colors">
-                    Coming Soon
-                  </span>
+                  {!gcalStatus.connected ? (
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-indigo-600 group-hover:text-indigo-700 dark:text-indigo-400 transition-colors">
+                      {actionLoading ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Connecting...</span>
+                        </>
+                      ) : (
+                        <span>Connect</span>
+                      )}
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleSyncUpcoming}
+                        disabled={actionLoading}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:bg-slate-50 text-slate-700 dark:text-gray-200 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${actionLoading ? 'animate-spin' : ''}`} />
+                        <span>Sync Upcoming</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleSync}
+                        disabled={actionLoading}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          gcalStatus.syncEnabled
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                        }`}
+                      >
+                        <span>{gcalStatus.syncEnabled ? 'Auto-Sync: On' : 'Auto-Sync: Paused'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => navigate('/admin-profile-page?profileTab=connected-apps')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <span>Manage in Profile → Connected Apps</span>
+                      </button>
+                    </div>
+                  )}
 
                   <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
                     <ShieldCheck className="w-3.5 h-3.5" />
@@ -462,6 +643,11 @@ const GetStartedPanel = () => {
                 </div>
               </div>
             </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5 text-xs text-slate-600 dark:text-gray-300">
+              Google Calendar integration can only be connected and managed by the organization owner.
+            </div>
+          )}
 
             {/* Share your booking link Card (exact layout & size matching screenshot) */}
             <div

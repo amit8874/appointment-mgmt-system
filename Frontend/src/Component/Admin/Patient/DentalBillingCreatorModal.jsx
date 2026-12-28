@@ -16,7 +16,7 @@ import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestion
 import DateInput from '../../../components/common/DateInput';
 import { getLocalTodayYMD } from '../../../utils/dateUtils';
 
-const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect }) => {
+const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect, dropdownHeader = 'Dental & Clinic Services' }) => {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState({ top: 0, bottom: undefined, left: 0, width: 540, maxHeight: 420 });
   const triggerRef = useRef(null);
@@ -98,7 +98,7 @@ const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect }) =>
           >
             <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
               <span className="text-[11px] font-black uppercase tracking-wider text-slate-600">
-                Dental & Clinic Services
+                {dropdownHeader}
               </span>
               <span className="text-[11px] font-semibold text-slate-500">
                 {presets.length} services
@@ -145,7 +145,7 @@ const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect }) =>
 };
 
 const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments = [], onClose, onComplete }) => {
-  const { user } = useAuth();
+  const { user, isDentistClinic } = useAuth();
   const clinicInfo = user?.organization || user?.organizationId || {};
 
   const [items, setItems] = useState([
@@ -167,10 +167,10 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
     return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
   }, [patientData?.assignedDoctorId]);
 
-  // Merge custom procedures and standard presets, prioritizing current org default prices
+  // Merge custom procedures and standard presets, keeping dental-only defaults restricted to dental clinics
   const mergedPresets = React.useMemo(
-    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, customProcedures),
-    [customProcedures]
+    () => mergeServiceSuggestions(isDentistClinic ? STANDARD_DENTAL_PROCEDURES : [], customProcedures),
+    [customProcedures, isDentistClinic]
   );
   const [billDate, setBillDate] = useState(() => getLocalTodayYMD());
   const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
@@ -434,7 +434,8 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
         return uniqueModes.length > 1 ? 'Multiple' : (uniqueModes[0] || paymentMode || 'UPI');
       })(),
       transactionId: transactionId.trim() || null,
-      billType: 'Dental',
+      billType: isDentistClinic ? 'Dental' : 'General',
+      syncServiceCatalog: true,
       status,
       ...(allowCustomBillNumbers ? buildCustomBillNumbersPayload(customNumbers) : {}),
       installments: (() => {
@@ -571,7 +572,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
         <div className="bg-indigo-600 p-6 text-white flex justify-between items-center shrink-0">
           <div>
             <h4 className="text-lg font-black uppercase tracking-tight flex items-center gap-2">
-              <IndianRupee className="w-5 h-5 animate-pulse" /> Create Dental Invoice
+              <IndianRupee className="w-5 h-5 animate-pulse" /> {isDentistClinic ? 'Create Dental Invoice' : 'Create Services Invoice'}
             </h4>
             <p className="text-xs opacity-90 font-semibold mt-0.5">
               Generate custom bill for {patientName} (ID: {patientId || 'WALKIN'})
@@ -607,7 +608,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
               <p className="text-sm font-black text-black mt-1">{patientPhone || '—'}</p>
             </div>
             <div>
-              <p className="text-[10px] font-black text-black uppercase tracking-widest">Attending Dentist</p>
+              <p className="text-[10px] font-black text-black uppercase tracking-widest">
+                {isDentistClinic ? 'Attending Dentist' : 'Attending Doctor'}
+              </p>
               <p className="text-sm font-black text-black mt-1">
                 {patientData.assignedDoctor || user?.name || 'General Clinic'}
               </p>
@@ -661,7 +664,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                         {idx + 1}
                       </span>
                       <label className="text-[10px] font-black text-slate-800 uppercase tracking-wider">
-                        Procedure / Cap / Clinical Service
+                        {isDentistClinic ? 'Procedure / Cap / Clinical Service' : 'Procedure / Consultation / Clinical Service'}
                       </label>
                     </div>
 
@@ -673,6 +676,7 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                           presets={mergedPresets}
                           selectedName={item.description}
                           onSelect={(val) => handlePresetSelect(idx, val)}
+                          dropdownHeader={isDentistClinic ? 'Dental & Clinic Services' : 'Clinic Services & Procedures'}
                         />
                       </div>
 
@@ -696,10 +700,12 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                     services={mergedPresets}
                     required
                     minDropdownWidth={620}
-                    placeholder="Type procedure name, cap specification, tooth #, or custom treatment description..."
+                    placeholder={isDentistClinic
+                      ? 'Type procedure name, cap specification, tooth #, or custom treatment description...'
+                      : 'Type service, procedure, consultation, or treatment description...'}
                     onChange={(val) => handleItemChange(idx, 'description', val)}
                     onSelectService={(srv) => handlePresetSelect(idx, srv.name)}
-                    dropdownHeader="Dental & Clinic Services"
+                    dropdownHeader={isDentistClinic ? 'Dental & Clinic Services' : 'Clinic Services & Procedures'}
                     className="w-full border border-slate-300 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none bg-white shadow-inner placeholder:text-slate-400 transition-all leading-normal"
                   />
 
@@ -998,7 +1004,9 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
                   <label className="text-[9px] font-black text-white uppercase tracking-widest">Billing & Treatment Notes</label>
                   <textarea
                     rows={3}
-                    placeholder="Enter custom clinical notes, details of dental materials used, or terms of service..."
+                    placeholder={isDentistClinic
+                      ? 'Enter custom clinical notes, details of dental materials used, or terms of service...'
+                      : 'Enter custom clinical notes, procedure details, or terms of service...'}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     className="border-0 rounded-2xl px-4 py-2.5 text-xs font-black text-black outline-none resize-none bg-white/95 w-full font-sans shadow-inner placeholder:text-slate-400"

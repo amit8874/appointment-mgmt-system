@@ -134,3 +134,50 @@ export const calculateInvoiceTotals = (invoice) => {
     taxValue: taxValue || (taxableAmount > 0 ? (taxAmount / taxableAmount) * 100 : 0)
   };
 };
+
+const GENERIC_GENERAL_BILL_BUCKET_NAMES = new Set([
+  'Tests/Lab Fees',
+  'Medicines/Pharmacy',
+  'Additional Charges',
+]);
+
+/**
+ * Parses a single or comma-separated `billType` query filter into a MongoDB match condition.
+ */
+export const parseBillTypeFilter = (rawBillType) => {
+  if (!rawBillType) return null;
+  const types = String(rawBillType)
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (types.length === 0) return null;
+  return types.length === 1 ? types[0] : { $in: types };
+};
+
+/**
+ * Extracts service catalog items to persist when creating/updating service or dental bills,
+ * while ignoring generic lump-sum buckets from consultation forms.
+ */
+export const extractServiceCatalogCandidates = (billType, items = [], syncServiceCatalog = false) => {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const isExplicitServiceBill = billType === 'Dental' || billType === 'DoctorVisit';
+  const hasServiceItems =
+    isExplicitServiceBill ||
+    syncServiceCatalog === true ||
+    items.some((it) => Boolean(it?.procedureName));
+  if (!hasServiceItems) return [];
+
+  return (billType === 'General'
+    ? items.filter((it) => {
+        const name = String(it?.procedureName || it?.description || '').trim();
+        return Boolean(name) && (Boolean(it?.procedureName) || !GENERIC_GENERAL_BILL_BUCKET_NAMES.has(name));
+      })
+    : items
+  )
+    .map((item) => ({
+      name: item?.procedureName || item?.description || '',
+      defaultCost: Number(item?.unitPrice ?? item?.price ?? item?.cost ?? 0),
+    }))
+    .filter((entry) => String(entry.name).trim().length > 0);
+};

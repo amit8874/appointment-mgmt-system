@@ -23,7 +23,7 @@ import { resolveSessionExpiresIn } from '../utils/jwtConfig.js';
 import OTP from '../models/OTP.js';
 import { hashOtp } from '../utils/otpHelper.js';
 import { calculatePharmacyInvoice } from '../utils/pharmacyInvoiceCalculator.js';
-import { calculateInvoiceTotals } from '../utils/billingCalculations.js';
+import { calculateInvoiceTotals, parseBillTypeFilter, extractServiceCatalogCandidates } from '../utils/billingCalculations.js';
 import { formatDateDDMMYYYY, getIstDateYMD } from '../utils/dateUtils.js';
 import { WHATSAPP_CREDIT_PACKS, getPlanMonthlyCredits } from '../services/whatsappCreditService.js';
 import { OVIAAN_AI_PLANS, OVIAAN_AI_TOPUPS } from '../services/oviaanPlanService.js';
@@ -262,4 +262,49 @@ test('OTP & otpHelper: supports password_reset purpose and binds OTP hashes to r
     if (prevSecret !== undefined) process.env.JWT_SECRET = prevSecret;
     else delete process.env.JWT_SECRET;
   }
+});
+
+test('billingCalculations: parseBillTypeFilter supports single and comma-separated bill types', () => {
+  assert.equal(parseBillTypeFilter(''), null);
+  assert.equal(parseBillTypeFilter(undefined), null);
+  assert.equal(parseBillTypeFilter('General'), 'General');
+  assert.deepEqual(parseBillTypeFilter('General, Dental'), { $in: ['General', 'Dental'] });
+  assert.deepEqual(parseBillTypeFilter('General,Dental,'), { $in: ['General', 'Dental'] });
+});
+
+test('billingCalculations: extractServiceCatalogCandidates syncs non-dental procedure bills cleanly', () => {
+  // Consultation summary bucket form without procedureName or sync flag should not auto-create catalog entries
+  assert.deepEqual(
+    extractServiceCatalogCandidates('General', [
+      { description: 'Consultation Fee', unitPrice: 500 },
+      { description: 'Tests/Lab Fees', unitPrice: 300 },
+      { description: 'Additional Charges', unitPrice: 100 },
+    ]),
+    []
+  );
+
+  // Non-dental procedure bill saved with billType General + procedureName/syncServiceCatalog syncs procedures
+  assert.deepEqual(
+    extractServiceCatalogCandidates(
+      'General',
+      [
+        { description: 'Chemical Peel', procedureName: 'Chemical Peel', unitPrice: 2500 },
+        { description: 'Laser Toning', price: 4000 },
+        { description: 'Additional Charges', unitPrice: 100 },
+      ],
+      true
+    ),
+    [
+      { name: 'Chemical Peel', defaultCost: 2500 },
+      { name: 'Laser Toning', defaultCost: 4000 },
+    ]
+  );
+
+  // Dental bills continue syncing all procedure items
+  assert.deepEqual(
+    extractServiceCatalogCandidates('Dental', [
+      { description: 'Root Canal Treatment', unitPrice: 4500 },
+    ]),
+    [{ name: 'Root Canal Treatment', defaultCost: 4500 }]
+  );
 });

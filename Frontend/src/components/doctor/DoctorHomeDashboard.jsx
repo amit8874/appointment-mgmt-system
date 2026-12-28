@@ -999,13 +999,13 @@ const DoctorHomeDashboard = ({
         </div>
       )}
 
-      {/* Patient Picker for Create Bill (Dental Billing) */}
+      {/* Patient Picker for Create Bill */}
       <PatientPickerModal
         isOpen={showBillPatientPicker}
         onClose={() => setShowBillPatientPicker(false)}
         initialPatients={patientsList}
         title="Select Patient for Bill"
-        subtitle="Creates a bill in the Dental Billing section"
+        subtitle={isDentistClinic ? 'Creates a bill in the Dental Billing section' : 'Creates a bill in the Services Billing section'}
         onSelectPatient={async (p) => {
           setShowBillPatientPicker(false);
           setSelectedBillPatient(p);
