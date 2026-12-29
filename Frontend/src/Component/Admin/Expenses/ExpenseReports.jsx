@@ -6,6 +6,7 @@ import {
 import { motion } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { expenseApi } from '../../../services/api';
+import { useAuth } from '../../../context/AuthContext';
 import {
   exportUnifiedExpensesExcel,
   downloadExpensePdfResponse
@@ -14,6 +15,7 @@ import DateInput from '../../../components/common/DateInput';
 import { formatDateDDMMYYYY } from '../../../utils/dateUtils';
 
 const ExpenseReports = () => {
+  const { isDentistClinic } = useAuth();
   const [expenses, setExpenses] = useState([]);
   const [summary, setSummary] = useState({
     equipmentTotal: 0,
@@ -66,7 +68,7 @@ const ExpenseReports = () => {
       return;
     }
     try {
-      exportUnifiedExpensesExcel({ expenses, summary });
+      exportUnifiedExpensesExcel({ expenses, summary, isDentistClinic });
       toast.success('Multi-sheet Excel report exported successfully!');
     } catch (error) {
       console.error('Error exporting Excel:', error);
@@ -195,14 +197,16 @@ const ExpenseReports = () => {
       </div>
 
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-6">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isDentistClinic ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-6`}>
         {/* Equipment Total */}
         <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center gap-4">
           <div className="p-3 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 rounded-xl">
             <Tag size={20} />
           </div>
           <div>
-            <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Equipment Expenses</p>
+            <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">
+              {isDentistClinic ? 'Equipment Expenses' : 'Clinic Equipment & Machines'}
+            </p>
             <h3 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{summary.equipmentTotal.toLocaleString('en-IN')}</h3>
           </div>
         </div>
@@ -213,21 +217,25 @@ const ExpenseReports = () => {
             <Tag size={20} />
           </div>
           <div>
-            <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Consumer Products</p>
+            <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">
+              {isDentistClinic ? 'Consumer Products' : 'Consumables & Products'}
+            </p>
             <h3 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{summary.consumerTotal.toLocaleString('en-IN')}</h3>
           </div>
         </div>
 
-        {/* Lab Expenses Total */}
-        <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 rounded-xl">
-            <Tag size={20} />
+        {/* Lab Expenses Total (Dental only) */}
+        {isDentistClinic && (
+          <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center gap-4">
+            <div className="p-3 bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 rounded-xl">
+              <Tag size={20} />
+            </div>
+            <div>
+              <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Lab case Expenses</p>
+              <h3 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{summary.labTotal.toLocaleString('en-IN')}</h3>
+            </div>
           </div>
-          <div>
-            <p className="text-[10px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Lab case Expenses</p>
-            <h3 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{summary.labTotal.toLocaleString('en-IN')}</h3>
-          </div>
-        </div>
+        )}
 
         {/* More Expenses Total */}
         <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center gap-4">
@@ -260,7 +268,9 @@ const ExpenseReports = () => {
               <tr>
                 <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[5%]">Sr.No</th>
                 <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[12%]">Category</th>
-                <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[20%]">Item Name / Lab</th>
+                <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[20%]">
+                  {isDentistClinic ? 'Item Name / Lab' : 'Item / Expense Name'}
+                </th>
                 <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[18%]">Details / Spec</th>
                 <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[15%]">Vendor / Supplier</th>
                 <th className="p-4 font-black uppercase tracking-widest text-[10px] w-[10%]">Date</th>

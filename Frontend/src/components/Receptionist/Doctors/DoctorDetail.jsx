@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { centralDoctorApi } from '../../../services/api';
 import { useAuth } from '../../../context/AuthContext';
+import {
+    resolveDayScheduleForWeekday,
+    generateTimeSlotsFromShifts,
+    WEEKDAYS,
+} from '../../../utils/doctorScheduleUtils';
 
 const DoctorDetail = () => {
     const { id } = useParams();
@@ -32,12 +37,11 @@ const DoctorDetail = () => {
                 const data = await centralDoctorApi.getById(id);
                 setDoctor(data);
 
-                // Set initial active tab based on availability
-                if (data.availability) {
-                    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-                    const firstAvailableDay = days.find(day => data.availability[day.toLowerCase()]);
-                    if (firstAvailableDay) setActiveTab(firstAvailableDay);
-                }
+                // Set initial active tab based on day-wise availability
+                const firstAvailableDay = WEEKDAYS.find(
+                    ({ key }) => resolveDayScheduleForWeekday(data, key).isAvailable
+                );
+                if (firstAvailableDay) setActiveTab(firstAvailableDay.label);
             } catch (error) {
                 console.error('Error fetching doctor details:', error);
             } finally {
@@ -46,35 +50,6 @@ const DoctorDetail = () => {
         };
         fetchDoctor();
     }, [id]);
-
-    const generateTimeSlots = (workingHours) => {
-        const slots = [];
-        try {
-            // Normalize workingHours to an array
-            const shifts = Array.isArray(workingHours) ? workingHours : 
-                          (workingHours?.start ? [workingHours] : [{ start: '09:00', end: '17:00' }]);
-
-            shifts.forEach(shift => {
-                const start = shift.start || '09:00';
-                const end = shift.end || '17:00';
-                
-                let current = new Date(`1970-01-01T${start}:00`);
-                const last = new Date(`1970-01-01T${end}:00`);
-
-                if (isNaN(current.getTime()) || isNaN(last.getTime())) return;
-
-                while (current < last) {
-                    const startTime = current.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-                    current.setMinutes(current.getMinutes() + 30);
-                    const endTime = current.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-                    slots.push(`${startTime} - ${endTime}`);
-                }
-            });
-        } catch (e) {
-            console.error("Error generating slots:", e);
-        }
-        return slots;
-    };
 
     if (loading) {
         return (
@@ -95,9 +70,13 @@ const DoctorDetail = () => {
         );
     }
 
-    const allDaysOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const availableDays = allDaysOrder.filter(day => doctor.availability?.[day.toLowerCase()]);
-    const slots = generateTimeSlots(doctor.workingHours);
+    const availableDays = WEEKDAYS
+        .filter(({ key }) => resolveDayScheduleForWeekday(doctor, key).isAvailable)
+        .map(({ label }) => label);
+    const activeDaySchedule = resolveDayScheduleForWeekday(doctor, activeTab);
+    const slots = activeDaySchedule.isAvailable
+        ? generateTimeSlotsFromShifts(activeDaySchedule.workingHours, doctor.slotDuration || 30)
+        : [];
 
     return (
         <div className="p-6 bg-gray-100 min-h-screen space-y-6">

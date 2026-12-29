@@ -90,6 +90,11 @@ const patientProgressComparisonSchema = new mongoose.Schema({
     type: String,
     trim: true
   },
+  photoPrivacy: {
+    type: String,
+    enum: ['medical_only', 'educational_masked', 'declined'],
+    default: 'medical_only'
+  },
   uploadedBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'

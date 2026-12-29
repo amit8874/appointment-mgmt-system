@@ -10,9 +10,11 @@ import {
   Legend, BarChart, Bar, LineChart, Line, CartesianGrid
 } from 'recharts';
 import { expenseApi } from '../../../services/api';
+import { useAuth } from '../../../context/AuthContext';
 import DateInput from '../../../components/common/DateInput';
 
 const ExpenseAnalytics = () => {
+  const { isDentistClinic } = useAuth();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [filterType, setFilterType] = useState('year'); // default: this year
@@ -190,7 +192,7 @@ const ExpenseAnalytics = () => {
           <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-6 rounded-3xl shadow-sm space-y-4">
             <div>
               <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
-                🛠️ Dental Equipment Expenses
+                {isDentistClinic ? '🛠️ Dental Equipment Expenses' : '🛠️ Clinic Equipment & Machines'}
               </h3>
               <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">Purchases of capital assets, machinery & tools</p>
             </div>
@@ -210,7 +212,7 @@ const ExpenseAnalytics = () => {
           <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-6 rounded-3xl shadow-sm space-y-4">
             <div>
               <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
-                📦 Dental Consumer Product Expenses
+                {isDentistClinic ? '📦 Dental Consumer Product Expenses' : '📦 Consumables & Products Expenses'}
               </h3>
               <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">Purchases of daily supplies, consumables & materials</p>
             </div>
@@ -220,31 +222,33 @@ const ExpenseAnalytics = () => {
                   <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 'bold' }} axisLine={false} tickLine={false} />
                   <YAxis tickFormatter={(val) => `₹${val}`} tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
                   <Tooltip content={<CustomTooltip />} />
-                  <Bar dataKey="consumer" name="Consumer Products" fill="#06b6d4" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="consumer" name={isDentistClinic ? 'Consumer Products' : 'Consumables & Products'} fill="#06b6d4" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          {/* Chart 5: Lab Expenses (Bar Chart) */}
-          <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-6 rounded-3xl shadow-sm space-y-4">
-            <div>
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
-                🧪 Dental Lab case Expenses
-              </h3>
-              <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">Payments sent to external prosthetics & crown labs</p>
+          {/* Chart 5: Lab Expenses (Bar Chart — Dental only) */}
+          {isDentistClinic && (
+            <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-6 rounded-3xl shadow-sm space-y-4">
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
+                  🧪 Dental Lab case Expenses
+                </h3>
+                <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">Payments sent to external prosthetics & crown labs</p>
+              </div>
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                    <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 'bold' }} axisLine={false} tickLine={false} />
+                    <YAxis tickFormatter={(val) => `₹${val}`} tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<CustomTooltip />} />
+                    <Bar dataKey="lab" name="Lab Expenses" fill="#a855f7" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                  <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 'bold' }} axisLine={false} tickLine={false} />
-                  <YAxis tickFormatter={(val) => `₹${val}`} tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<CustomTooltip />} />
-                  <Bar dataKey="lab" name="Lab Expenses" fill="#a855f7" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+          )}
 
           {/* Chart 5.1: More Expenses (Bar Chart) */}
           <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-6 rounded-3xl shadow-sm space-y-4">

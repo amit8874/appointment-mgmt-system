@@ -18,6 +18,7 @@ import { moveToTrash } from '../utils/trashHelper.js';
 import { getTeamPlanAllowance } from '../utils/teamPlanHelper.js';
 import { ensureConsultationFeeServiceForOrg, syncConsultationFeeServicePrice } from '../utils/serviceCatalogHelper.js';
 import { getIstDateYMD } from '../utils/dateUtils.js';
+import { resolveDoctorScheduleForDate, syncDoctorSchedulePayload } from '../utils/doctorScheduleHelper.js';
 
 // Helper function to generate time slots with range format
 const generateTimeSlots = (workingHours, intervalMinutes = 30) => {
@@ -278,6 +279,7 @@ export const getGlobalPublicDoctors = async (req, res) => {
         qualification: doctor.qualification,
         workingHours: doctor.workingHours,
         availability: doctor.availability,
+        weeklySchedule: doctor.weeklySchedule,
         photo: await resolveS3UrlIfNeeded(doctor.photo),
         address: displayAddress,
         clinicName: displayClinic,
@@ -391,6 +393,7 @@ export const getPublicDoctors = async (req, res) => {
         qualification: doctor.qualification,
         workingHours: doctor.workingHours,
         availability: doctor.availability,
+        weeklySchedule: doctor.weeklySchedule,
         photo: await resolveS3UrlIfNeeded(doctor.photo),
         address: displayAddress,
         clinicName: displayClinic,
@@ -437,39 +440,23 @@ export const getDoctorSlots = async (req, res) => {
       return res.json({ available: false, slots: [], message: 'Doctor is not available' });
     }
 
-    // Check for availability overrides for this specific date
-    const override = doctor.availabilityOverrides?.find(o => o.date === date);
-
-    let isAvailable = false;
-    let workingHours = [];
-
-    if (override) {
-      isAvailable = override.isAvailable;
-      workingHours = override.workingHours;
-    } else {
-      // Parse date and get day of week in UTC to avoid timezone shifts
-      const appointmentDate = new Date(date);
-      const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-      const dayOfWeek = days[appointmentDate.getUTCDay()];
-
-      isAvailable = doctor.availability?.[dayOfWeek] || false;
-      workingHours = doctor.workingHours && doctor.workingHours.length > 0
-        ? doctor.workingHours
-        : [{ start: '09:00', end: '17:00' }];
-
-      // If staff is booking with allowPast, allow fallback working hours even if off-day was set
-      if (!isAvailable && allowPast) {
-        isAvailable = true;
-      }
-    }
+    // Resolve day-wise schedule: single-date override > weeklySchedule > legacy availability + workingHours
+    const {
+      isAvailable,
+      workingHours,
+      isOverride,
+    } = resolveDoctorScheduleForDate(doctor, date, {
+      allowPast: Boolean(allowPast),
+      defaultShifts: [{ start: '09:00', end: '17:00' }],
+    });
 
     // Check availability
     if (!isAvailable) {
       return res.json({
         available: false,
         slots: [],
-        message: override ? 'Doctor is marked as unavailable for this date' : 'Doctor is not available on this day of the week',
-        isOverride: !!override
+        message: isOverride ? 'Doctor is marked as unavailable for this date' : 'Doctor is not available on this day of the week',
+        isOverride
       });
     }
 
@@ -481,7 +468,7 @@ export const getDoctorSlots = async (req, res) => {
         available: false,
         slots: [],
         message: 'Doctor has no working hours configured',
-        workingHours: { start: startTime, end: endTime }
+        workingHours: workingHours || []
       });
     }
 
@@ -671,22 +658,10 @@ export const getDoctorAvailabilitySummary = async (req, res) => {
       const date = new Date(today);
       date.setUTCDate(today.getUTCDate() + i);
       const dateStr = date.toISOString().split('T')[0];
-      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toLowerCase();
 
-      const override = doctor.availabilityOverrides?.find(o => o.date === dateStr);
-
-      let isAvailable = false;
-      let workingHours = [];
-
-      if (override) {
-        isAvailable = override.isAvailable;
-        workingHours = override.workingHours;
-      } else {
-        isAvailable = doctor.availability?.[dayOfWeek] || false;
-        workingHours = doctor.workingHours && doctor.workingHours.length > 0
-          ? doctor.workingHours
-          : [{ start: '09:00', end: '17:00' }];
-      }
+      const { isAvailable, workingHours } = resolveDoctorScheduleForDate(doctor, dateStr, {
+        defaultShifts: [{ start: '09:00', end: '17:00' }],
+      });
 
       let slotCount = 0;
 
@@ -837,6 +812,7 @@ export const getAllDoctors = async (req, res) => {
       qualification: doctor.qualification,
       workingHours: doctor.workingHours,
       availability: doctor.availability,
+      weeklySchedule: doctor.weeklySchedule,
       dob: doctor.dob,
       gender: doctor.gender,
       department: doctor.department,
@@ -903,12 +879,13 @@ export const getDoctorCount = async (req, res) => {
 // Add a new doctor
 export const createDoctor = async (req, res) => {
   try {
-    const doctorData = req.body;
+    const doctorData = syncDoctorSchedulePayload({ ...req.body });
     // If claiming an existing directory doctor, adopt and update that record
     const targetClaimId = doctorData.directoryDoctorId || doctorData.claimedDoctorId;
     if (targetClaimId) {
       const existingDirDoc = await Doctor.findById(targetClaimId);
       if (existingDirDoc && (!existingDirDoc.organizationId || existingDirDoc.isSuperAdminCreated)) {
+        syncDoctorSchedulePayload(doctorData, existingDirDoc);
         Object.assign(existingDirDoc, doctorData, {
           organizationId: req.tenantId,
           status: doctorData.status || 'Verified',
@@ -992,7 +969,7 @@ export const createDoctor = async (req, res) => {
 // Update a doctor
 const ALLOWED_DOCTOR_UPDATE_FIELDS = new Set([
   'name', 'firstName', 'lastName', 'specialization', 'experience', 'fee', 'email',
-  'phone', 'address', 'qualification', 'workingHours', 'availability', 'dob', 'gender',
+  'phone', 'address', 'qualification', 'workingHours', 'availability', 'weeklySchedule', 'dob', 'gender',
   'department', 'licenseNumber', 'photo', 'startDate', 'lastReviewDate', 'emergencyContact',
   'licenseExpiry', 'designation', 'slotDuration', 'bio', 'about', 'languages', 'facilities',
   'clinicImages', 'clinicName', 'addressInfo', 'serviceLocation', 'council', 'registrationNumber',
@@ -1045,6 +1022,8 @@ export const updateDoctor = async (req, res) => {
     if (!existingDoc) {
       return res.status(404).json({ message: 'Doctor not found' });
     }
+
+    syncDoctorSchedulePayload(updateData, existingDoc);
 
     if (req.user?.role === 'doctor') {
       const ownsProfile =
@@ -1126,14 +1105,22 @@ export const updateDoctorProfileMe = async (req, res) => {
       }
     }
 
+    const existingProfile = await Doctor.findOne({
+      organizationId: req.tenantId,
+      $or: [
+        { email: req.user.email },
+        { phone: req.user.mobile }
+      ]
+    });
+
+    if (!existingProfile) {
+      return res.status(404).json({ message: 'Doctor profile not found for this user' });
+    }
+
+    syncDoctorSchedulePayload(updateData, existingProfile);
+
     const doctor = await Doctor.findOneAndUpdate(
-      {
-        organizationId: req.tenantId,
-        $or: [
-          { email: req.user.email },
-          { phone: req.user.mobile }
-        ]
-      },
+      { _id: existingProfile._id },
       { $set: updateData },
       { new: true }
     );
@@ -1301,6 +1288,16 @@ export const getPublicDoctorCheckoutDetails = async (req, res) => {
   }
 };
 
+const findTenantDoctorByParam = async (tenantId, id) => {
+  const query = { organizationId: tenantId };
+  if (/^[0-9a-fA-F]{24}$/.test(String(id || ''))) {
+    query.$or = [{ _id: id }, { doctorId: id }];
+  } else {
+    query.doctorId = id;
+  }
+  return Doctor.findOne(query);
+};
+
 // Update doctor availability override
 export const updateAvailabilityOverride = async (req, res) => {
   try {
@@ -1311,7 +1308,7 @@ export const updateAvailabilityOverride = async (req, res) => {
       return res.status(400).json({ message: 'Date is required' });
     }
 
-    const doctor = await Doctor.findOne({ organizationId: req.tenantId, doctorId: id });
+    const doctor = await findTenantDoctorByParam(req.tenantId, id);
     if (!doctor) {
       return res.status(404).json({ message: 'Doctor not found' });
     }
@@ -1352,7 +1349,7 @@ export const removeAvailabilityOverride = async (req, res) => {
       return res.status(400).json({ message: 'Date is required' });
     }
 
-    const doctor = await Doctor.findOne({ organizationId: req.tenantId, doctorId: id });
+    const doctor = await findTenantDoctorByParam(req.tenantId, id);
     if (!doctor) {
       return res.status(404).json({ message: 'Doctor not found' });
     }
@@ -1511,6 +1508,7 @@ export const getPublicDoctorProfile = async (req, res) => {
       qualification: doctor.qualification,
       workingHours: doctor.workingHours,
       availability: doctor.availability,
+      weeklySchedule: doctor.weeklySchedule,
       photo: await resolveS3UrlIfNeeded(doctor.photo),
       address: displayAddress,
       clinicName: displayClinic,

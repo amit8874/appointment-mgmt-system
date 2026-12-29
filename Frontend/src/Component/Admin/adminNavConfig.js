@@ -115,13 +115,14 @@ export const ADMIN_NAV_ITEMS = [
     tourId: 'tour-admin-expenses',
     icon: Wallet,
     kind: 'expenses_dropdown',
-    requiresDentistClinic: true,
     activeChildTabs: [
       'Expense Dashboard',
       'Expense Reports',
       'Expense Analytics',
       'Dental Equipment',
+      'Clinic Equipment & Machines',
       'Dental Consumable Products',
+      'Consumables & Products',
       'Dental Lab Expenses',
       'More Expenses',
       'Consultation Visit',
@@ -262,6 +263,31 @@ export const ADMIN_NAV_ITEMS = [
 ];
 
 export const ADMIN_NAV_BY_ID = new Map(ADMIN_NAV_ITEMS.map((item) => [item.id, item]));
+
+export const getExpensesMenuItems = ({ isDentistClinic = false } = {}) => [
+  { tab: 'Expense Dashboard', name: 'Expense Dashboard', label: 'Expense Dashboard', emoji: '📊', icon: LayoutDashboard },
+  { tab: 'Expense Reports', name: 'Expense Reports', label: 'Expense Reports', emoji: '📂', icon: BarChart3 },
+  { tab: 'Expense Analytics', name: 'Expense Analytics', label: 'Expense Analytics', emoji: '📈', icon: Activity },
+  {
+    tab: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines',
+    name: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines',
+    label: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines',
+    emoji: '🛠️',
+    icon: Wallet,
+  },
+  {
+    tab: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products',
+    name: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products',
+    label: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products',
+    emoji: '📦',
+    icon: ShieldCheck,
+  },
+  ...(isDentistClinic
+    ? [{ tab: 'Dental Lab Expenses', name: 'Dental Lab Expenses', label: 'Dental Lab Expenses', emoji: '🧪', icon: FileText }]
+    : []),
+  { tab: 'More Expenses', name: 'More Expenses', label: 'More Expenses', emoji: '💸', icon: Wallet },
+  { tab: 'Consultation Visit', name: 'Consultation Visit', label: 'Consultation Visit', emoji: '🩺', icon: Calendar, borderTop: true },
+];
 
 export const getEligibleAdminNavIds = ({ role = '', isDentistClinic = false, canManageGetStarted = false }) => {
   const normRole = String(role || '').toLowerCase();

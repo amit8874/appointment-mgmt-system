@@ -7,6 +7,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { expenseApi, commonApi } from '../../../services/api';
+import { useAuth } from '../../../context/AuthContext';
 import {
   exportConsumerProductExpensesExcel,
   downloadExpensePdfResponse
@@ -17,6 +18,7 @@ import ExpenseMonthGroupView from './ExpenseMonthGroupView';
 import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalConsumerProducts = () => {
+  const { isDentistClinic, isDermatologyClinic } = useAuth();
   // Lists and loading states
   const [expenses, setExpenses] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -304,7 +306,7 @@ const DentalConsumerProducts = () => {
       };
       toast.info('Generating PDF Report...');
       const response = await expenseApi.downloadConsumerProductsPdf(params);
-      await downloadExpensePdfResponse(response, 'Dental_Consumer_Product_Expenses');
+      await downloadExpensePdfResponse(response, isDentistClinic ? 'Dental_Consumer_Product_Expenses' : 'Clinic_Consumable_Expenses');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
@@ -312,19 +314,42 @@ const DentalConsumerProducts = () => {
     }
   };
 
-  const categories = [
-    'Gloves',
-    'Masks',
-    'Disposable Items',
-    'Filling Materials',
-    'Endodontics',
-    'Impression Materials',
-    'Cements',
-    'Orthodontics',
-    'Implants',
-    'Sterilization',
-    'Miscellaneous'
-  ];
+  const categories = isDentistClinic
+    ? [
+        'Gloves',
+        'Masks',
+        'Disposable Items',
+        'Filling Materials',
+        'Endodontics',
+        'Impression Materials',
+        'Cements',
+        'Orthodontics',
+        'Implants',
+        'Sterilization',
+        'Miscellaneous'
+      ]
+    : isDermatologyClinic
+    ? [
+        'Peels & Serums',
+        'Laser & Device Consumables',
+        'Injectables & Syringes',
+        'Topical Creams & Gels',
+        'Gloves',
+        'Masks',
+        'Disposable Items',
+        'Sterilization',
+        'Miscellaneous'
+      ]
+    : [
+        'Gloves',
+        'Masks',
+        'Disposable Items',
+        'Diagnostic Supplies',
+        'Injectables & Syringes',
+        'Dressing & Wound Care',
+        'Sterilization',
+        'Miscellaneous'
+      ];
 
   return (
     <div className="p-4 sm:p-6 space-y-6 bg-slate-50/50 dark:bg-gray-900/50 min-h-screen">
@@ -332,10 +357,14 @@ const DentalConsumerProducts = () => {
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-6">
         <div>
           <h1 className="text-xl font-medium text-slate-800 dark:text-white flex items-center gap-2">
-            <span>📦 Dental Consumable Products</span>
+            <span>{isDentistClinic ? '📦 Dental Consumable Products' : '📦 Consumables & Products'}</span>
           </h1>
           <p className="text-xs font-normal text-slate-500 dark:text-gray-400 mt-0.5">
-            Track daily dental consumables, materials, and clinical supplies
+            {isDentistClinic
+              ? 'Track daily dental consumables, materials, and clinical supplies'
+              : isDermatologyClinic
+              ? 'Track peels, serums, injectables, gloves, and skin clinic supplies'
+              : 'Track daily clinical consumables, materials, and supplies'}
           </p>
         </div>
 
@@ -492,7 +521,7 @@ const DentalConsumerProducts = () => {
           itemUnit={(item) => item.unit || ''}
           itemNotes={(item) => item.notes}
           itemInvoiceUrl={(item) => item.invoiceUrl}
-          typeLabel="Consumable Products"
+          typeLabel={isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products'}
           onView={(item) => openModal('view', item)}
           onEdit={(item) => openModal('edit', item)}
           onDelete={handleDelete}
@@ -698,7 +727,7 @@ const DentalConsumerProducts = () => {
                       value={formData.brand}
                       onChange={handleInputChange}
                       disabled={modalMode === 'view'}
-                      placeholder="e.g. 3M ESPE"
+                      placeholder={isDentistClinic ? 'e.g. 3M ESPE' : 'e.g. Clinical / Skincare Brand'}
                       className="w-full px-4 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
                     />
                   </div>
@@ -712,7 +741,7 @@ const DentalConsumerProducts = () => {
                       value={formData.supplier}
                       onChange={handleInputChange}
                       disabled={modalMode === 'view'}
-                      placeholder="e.g. Dental Supplies Corp"
+                      placeholder={isDentistClinic ? 'e.g. Dental Supplies Corp' : 'e.g. Clinic Supplies Corp'}
                       className="w-full px-4 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
                     />
                   </div>

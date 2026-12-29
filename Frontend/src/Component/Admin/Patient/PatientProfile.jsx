@@ -66,7 +66,11 @@ import {
   XCircle,
   AlertTriangle,
   MoreHorizontal,
-  UserPlus
+  UserPlus,
+  Package,
+  Zap,
+  Sliders,
+  PenTool
 } from 'lucide-react';
 import api, { patientApi, appointmentApi, medicalRecordApi, emailApi, whatsappApi, prescriptionTemplateApi, invoiceTemplateApi, organizationApi, centralDoctorApi, billingApi, authApi, patientProgressImageApi, patientProgressComparisonApi, translationApi, clinicalNoteApi, patientNoteApi, progressNoteApi, followUpReminderApi, dentistApi } from '../../../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -92,6 +96,20 @@ import InvoiceTemplate from '../../../components/Shared/InvoiceTemplate';
 import OviaanDefaultPharmacyInvoiceTemplate from '../../../components/billing/templates/OviaanDefaultPharmacyInvoiceTemplate';
 import { useAuth } from '../../../context/AuthContext';
 import DentalConsentFormModal from './DentalConsentFormModal';
+import SkinConsentFormModal from './SkinConsentFormModal';
+import SkinPackagesTab from './SkinPackagesTab';
+import SkinChartTab from './SkinChartTab';
+import SkinProceduresTab from './SkinProceduresTab';
+import {
+  ProComparisonSlider,
+  GhostCameraCaptureModal,
+  ImageAnnotatorModal,
+} from './ProComparisonSlider';
+import {
+  SKIN_CONSENT_FORMS,
+  STANDARD_DERMATOLOGY_PROCEDURES,
+  PHOTO_PRIVACY_OPTIONS,
+} from './dermatologyUtils';
 import AddPharmacyMedicineBillModal from './AddPharmacyMedicineBillModal';
 import CustomBillNumberInputs, { useCustomBillNumbersPermission, buildCustomBillNumbersPayload } from '../../../components/Shared/CustomBillNumberInputs';
 import DentalBillingCreatorModal from './DentalBillingCreatorModal';
@@ -2745,7 +2763,7 @@ const BillViewModal = ({ bill, onClose, clinicInfo, patient, onPrint, onDownload
 };
 
 const BillEditModal = ({ bill, onClose, onSave }) => {
-  const { isDentistClinic } = useAuth();
+  const { isDentistClinic, isDermatologyClinic } = useAuth();
   const formatToYMD = (d) => formatDateToYMD(d) || getLocalTodayYMD();
 
   const [formData, setFormData] = useState(() => {
@@ -2826,8 +2844,12 @@ const BillEditModal = ({ bill, onClose, onSave }) => {
   }, []);
 
   const mergedEditServices = React.useMemo(
-    () => mergeServiceSuggestions(isDentistClinic ? STANDARD_DENTAL_PROCEDURES : [], serverServices),
-    [serverServices, isDentistClinic]
+    () =>
+      mergeServiceSuggestions(
+        isDentistClinic ? STANDARD_DENTAL_PROCEDURES : isDermatologyClinic ? STANDARD_DERMATOLOGY_PROCEDURES : [],
+        serverServices
+      ),
+    [serverServices, isDentistClinic, isDermatologyClinic]
   );
 
   // Recalculates gross, discount, grand total, paid and due from treatment items
@@ -4118,7 +4140,8 @@ const TabBilling = ({
     </div>
   );
 };
-const TabProgressGallery = ({ patientId, user, patientName, appointments = [], onPrintReport }) => {
+const TabProgressGallery = ({ patientId, user, patientName, appointments = [], onPrintReport, isDermatologyClinic = false }) => {
+  const clinicDisplayName = user?.organization?.name || user?.clinicName || '';
   const [images, setImages] = useState([]);
   const [comparisons, setComparisons] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -4282,6 +4305,7 @@ const TabProgressGallery = ({ patientId, user, patientName, appointments = [], o
             organizationId={user?.organization?._id || user?.organizationId}
             defaultDoctorName={appointments[0]?.doctorName}
             defaultAppointmentId={appointments[0]?._id}
+            isDermatologyClinic={isDermatologyClinic}
             onClose={() => { setShowUploadModal(false); setShowComparisonUploadModal(false); }}
             onSuccess={() => { setShowUploadModal(false); setShowComparisonUploadModal(false); fetchGallery(); }}
           />
@@ -4291,6 +4315,7 @@ const TabProgressGallery = ({ patientId, user, patientName, appointments = [], o
             patientId={patientId}
             organizationId={user?.organization?._id || user?.organizationId}
             comparison={editingComparison}
+            isDermatologyClinic={isDermatologyClinic}
             onClose={() => setEditingComparison(null)}
             onSuccess={() => { setEditingComparison(null); fetchGallery(); }}
           />
@@ -4313,6 +4338,8 @@ const TabProgressGallery = ({ patientId, user, patientName, appointments = [], o
           <ProgressComparisonViewModal
             comparison={viewingComparison}
             patientName={patientName}
+            isDermatologyClinic={isDermatologyClinic}
+            clinicName={clinicDisplayName}
             onClose={() => setViewingComparison(null)}
             onPrint={() => onPrintReport(viewingComparison)}
           />
@@ -4447,10 +4474,22 @@ const SavedNotesManager = ({ value, onSelect, fieldType, organizationId, doctorI
 };
 
 
-const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onSuccess, defaultDoctorName, defaultAppointmentId }) => {
+const ProgressCaseModal = ({
+  patientId,
+  organizationId,
+  comparison,
+  onClose,
+  onSuccess,
+  defaultDoctorName,
+  defaultAppointmentId,
+  isDermatologyClinic = false,
+}) => {
   const [loading, setLoading] = useState(false);
   const [dragActiveBefore, setDragActiveBefore] = useState(false);
   const [dragActiveAfter, setDragActiveAfter] = useState(false);
+  const [photoPrivacy, setPhotoPrivacy] = useState(comparison?.photoPrivacy || 'medical_only');
+  const [cameraTarget, setCameraTarget] = useState(null); // null | 'before' | 'after'
+  const [annotatingTarget, setAnnotatingTarget] = useState(null); // null | 'before' | 'after'
   
   const [formData, setFormData] = useState({
     title: comparison?.title || '',
@@ -4519,22 +4558,31 @@ const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onS
     
     setLoading(true);
     try {
-      const data = new FormData();
-      Object.keys(formData).forEach(key => data.append(key, formData[key]));
-      if (beforeFile) data.append('beforeImage', beforeFile);
-      if (afterFile) data.append('afterImage', afterFile);
-
       if (comparison) {
-        await patientProgressComparisonApi.update(patientId, comparison._id, data);
+        await patientProgressComparisonApi.update(patientId, comparison._id, {
+          ...formData,
+          photoPrivacy,
+        });
+        if (beforeFile || afterFile) {
+          const imgData = new FormData();
+          if (beforeFile) imgData.append('beforeImage', beforeFile);
+          if (afterFile) imgData.append('afterImage', afterFile);
+          await patientProgressComparisonApi.replaceImages(patientId, comparison._id, imgData);
+        }
         toast.success('Treatment case updated');
       } else {
+        const data = new FormData();
+        Object.keys(formData).forEach(key => data.append(key, formData[key]));
+        data.append('photoPrivacy', photoPrivacy);
+        if (beforeFile) data.append('beforeImage', beforeFile);
+        if (afterFile) data.append('afterImage', afterFile);
         await patientProgressComparisonApi.create(patientId, data);
         toast.success('New treatment case created');
       }
       onSuccess();
     } catch (error) {
       console.error(error);
-      toast.error('Failed to save treatment case');
+      toast.error(error?.response?.data?.message || 'Failed to save treatment case');
     } finally {
       setLoading(false);
     }
@@ -4628,18 +4676,40 @@ const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onS
                 {beforePreview ? (
                   <div className="w-full h-full bg-slate-900 flex items-center justify-center">
                     <img src={beforePreview} className="max-w-full max-h-full object-contain" alt="Before" />
-                    <button 
-                      onClick={() => { setBeforeFile(null); setBeforePreview(null); }}
-                      className="absolute top-2 right-2 p-1.5 bg-white/90 shadow-sm rounded-md text-rose-600 hover:bg-white z-10"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
+                      {isDermatologyClinic && (
+                        <button
+                          type="button"
+                          onClick={() => setAnnotatingTarget('before')}
+                          className="px-2 py-1 bg-white/95 shadow-sm rounded-md text-slate-700 hover:bg-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          title="Mark spots on image"
+                        >
+                          <PenTool size={12} /> Mark
+                        </button>
+                      )}
+                      <button 
+                        type="button"
+                        onClick={() => { setBeforeFile(null); setBeforePreview(null); }}
+                        className="p-1.5 bg-white/90 shadow-sm rounded-md text-rose-600 hover:bg-white cursor-pointer"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="text-center p-6">
                     <Camera size={32} className="mx-auto text-slate-300 mb-2" />
-                    <p className="text-xs text-slate-500">Drag & Drop or click to upload</p>
+                    <p className="text-xs text-slate-500">Drag &amp; Drop or click to upload</p>
                     <input type="file" onChange={e => handleFileChange(e, setBeforeFile, setBeforePreview)} className="absolute inset-0 opacity-0 cursor-pointer" accept="image/*" />
+                    {isDermatologyClinic && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setCameraTarget('before'); }}
+                        className="relative z-10 mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 bg-slate-900 text-white rounded-md text-[11px] font-semibold hover:bg-rose-600 cursor-pointer"
+                      >
+                        <Camera size={12} /> Live Camera
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -4694,18 +4764,40 @@ const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onS
                 {afterPreview ? (
                   <div className="w-full h-full bg-slate-900 flex items-center justify-center">
                     <img src={afterPreview} className="max-w-full max-h-full object-contain" alt="After" />
-                    <button 
-                      onClick={() => { setAfterFile(null); setAfterPreview(null); }}
-                      className="absolute top-2 right-2 p-1.5 bg-white/90 shadow-sm rounded-md text-rose-600 hover:bg-white z-10"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
+                      {isDermatologyClinic && (
+                        <button
+                          type="button"
+                          onClick={() => setAnnotatingTarget('after')}
+                          className="px-2 py-1 bg-white/95 shadow-sm rounded-md text-slate-700 hover:bg-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          title="Mark spots on image"
+                        >
+                          <PenTool size={12} /> Mark
+                        </button>
+                      )}
+                      <button 
+                        type="button"
+                        onClick={() => { setAfterFile(null); setAfterPreview(null); }}
+                        className="p-1.5 bg-white/90 shadow-sm rounded-md text-rose-600 hover:bg-white cursor-pointer"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="text-center p-6">
                     <Camera size={32} className="mx-auto text-slate-300 mb-2" />
-                    <p className="text-xs text-slate-500">Drag & Drop or click to upload</p>
+                    <p className="text-xs text-slate-500">Drag &amp; Drop or click to upload</p>
                     <input type="file" onChange={e => handleFileChange(e, setAfterFile, setAfterPreview)} className="absolute inset-0 opacity-0 cursor-pointer" accept="image/*" />
+                    {isDermatologyClinic && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setCameraTarget('after'); }}
+                        className="relative z-10 mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 bg-slate-900 text-white rounded-md text-[11px] font-semibold hover:bg-rose-600 cursor-pointer"
+                      >
+                        <Camera size={12} /> {beforePreview ? 'Camera + Ghost Guide' : 'Live Camera'}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -4779,6 +4871,35 @@ const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onS
               />
             </div>
           </div>
+
+          {isDermatologyClinic && (
+            <div className="p-4 rounded-xl bg-rose-50/50 border border-rose-200/80 space-y-2">
+              <label className="text-[10px] font-black uppercase tracking-wider text-rose-700 flex items-center gap-1.5">
+                <Shield size={13} /> Clinical Photo Privacy &amp; Portfolio Consent
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {PHOTO_PRIVACY_OPTIONS.map((opt) => (
+                  <label
+                    key={opt.value}
+                    className={`flex items-center gap-2 p-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                      photoPrivacy === opt.value
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="casePhotoPrivacy"
+                      checked={photoPrivacy === opt.value}
+                      onChange={() => setPhotoPrivacy(opt.value)}
+                      className="sr-only"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-3">
@@ -4792,6 +4913,41 @@ const ProgressCaseModal = ({ patientId, organizationId, comparison, onClose, onS
           </button>
         </div>
       </motion.div>
+
+      <GhostCameraCaptureModal
+        isOpen={Boolean(cameraTarget)}
+        onClose={() => setCameraTarget(null)}
+        ghostImageSrc={cameraTarget === 'after' ? beforePreview : null}
+        title={
+          cameraTarget === 'after' && beforePreview
+            ? 'Capture After Photo (Aligned with Before Ghost Guide)'
+            : 'Capture Clinical Photo'
+        }
+        onCaptureFile={(file) => {
+          if (cameraTarget === 'before') {
+            setBeforeFile(file);
+            setBeforePreview(URL.createObjectURL(file));
+          } else if (cameraTarget === 'after') {
+            setAfterFile(file);
+            setAfterPreview(URL.createObjectURL(file));
+          }
+        }}
+      />
+
+      <ImageAnnotatorModal
+        isOpen={Boolean(annotatingTarget)}
+        onClose={() => setAnnotatingTarget(null)}
+        imageSrc={annotatingTarget === 'before' ? beforePreview : annotatingTarget === 'after' ? afterPreview : null}
+        onSaveAnnotatedFile={(file) => {
+          if (annotatingTarget === 'before') {
+            setBeforeFile(file);
+            setBeforePreview(URL.createObjectURL(file));
+          } else if (annotatingTarget === 'after') {
+            setAfterFile(file);
+            setAfterPreview(URL.createObjectURL(file));
+          }
+        }}
+      />
     </div>
   );
 };
@@ -4902,8 +5058,10 @@ const ProgressImageViewModal = ({ image, onClose }) => {
   );
 };
 
-const ProgressComparisonViewModal = ({ comparison, patientName, onClose, onPrint }) => {
+const ProgressComparisonViewModal = ({ comparison, patientName, onClose, onPrint, isDermatologyClinic = false, clinicName = '' }) => {
   const [loading, setLoading] = useState(false);
+  const [compareMode, setCompareMode] = useState(isDermatologyClinic ? 'slider' : 'side');
+  const [showWatermark, setShowWatermark] = useState(true);
   if (!comparison) return null;
 
   const handlePrint = () => {
@@ -4977,7 +5135,40 @@ const ProgressComparisonViewModal = ({ comparison, patientName, onClose, onPrint
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {isDermatologyClinic && (
+                <>
+                  <div className="flex items-center bg-slate-200/80 p-0.5 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setCompareMode('slider')}
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                        compareMode === 'slider' ? 'bg-white text-rose-700 shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      <Sliders size={13} /> Swipe Slider
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompareMode('side')}
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                        compareMode === 'side' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      <Columns size={13} /> Side by Side
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowWatermark((w) => !w)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold border cursor-pointer ${
+                      showWatermark ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-white border-slate-200 text-slate-500'
+                    }`}
+                  >
+                    Watermark {showWatermark ? 'ON' : 'OFF'}
+                  </button>
+                </>
+              )}
               <button onClick={handlePrint} className="flex items-center gap-2 px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-md text-xs font-medium transition-all"><Printer size={16} /> Print</button>
               <button 
                 onClick={handleDownload} 
@@ -4994,33 +5185,65 @@ const ProgressComparisonViewModal = ({ comparison, patientName, onClose, onPrint
 
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-8 custom-scrollbar">
-            <div className="grid grid-cols-2 gap-8 h-full min-h-[500px]">
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="text-[10px] font-bold text-amber-500 uppercase tracking-widest">Baseline / Before</span>
-                  <Clock size={12} className="text-slate-300" />
-                </div>
-                <div className="flex-1 rounded-md overflow-hidden bg-slate-900 flex items-center justify-center">
-                  <img src={comparison.beforeSignedUrl} className="w-full h-full object-contain" alt="Before" />
-                </div>
-                <div className="p-4 bg-slate-50 border border-slate-100 rounded-md italic text-sm text-slate-600">
-                  "{comparison.beforeNote || 'No baseline notes recorded.'}"
+            {isDermatologyClinic && compareMode === 'slider' ? (
+              <div className="space-y-6">
+                <ProComparisonSlider
+                  beforeSrc={comparison.beforeSignedUrl}
+                  afterSrc={comparison.afterSignedUrl}
+                  clinicWatermark={clinicName}
+                  showWatermark={showWatermark}
+                  photoPrivacy={comparison.photoPrivacy || 'medical_only'}
+                />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 bg-amber-50/60 border border-amber-200/70 rounded-xl text-xs text-slate-700">
+                    <span className="block text-[10px] font-black uppercase text-amber-600 mb-1">Before Notes</span>
+                    "{comparison.beforeNote || 'No baseline notes recorded.'}"
+                  </div>
+                  <div className="p-4 bg-emerald-50/60 border border-emerald-200/70 rounded-xl text-xs text-slate-700">
+                    <span className="block text-[10px] font-black uppercase text-emerald-600 mb-1">After Notes</span>
+                    "{comparison.afterNote || 'No progress notes recorded.'}"
+                  </div>
                 </div>
               </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-8 h-full min-h-[500px]">
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-[10px] font-bold text-amber-500 uppercase tracking-widest">Baseline / Before</span>
+                    <Clock size={12} className="text-slate-300" />
+                  </div>
+                  <div className="flex-1 rounded-md overflow-hidden bg-slate-900 flex items-center justify-center relative">
+                    <img src={comparison.beforeSignedUrl} className="w-full h-full object-contain" alt="Before" />
+                    {isDermatologyClinic && showWatermark && clinicName && (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/50 text-white/90 text-[10px] font-bold rounded">
+                        {clinicName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-4 bg-slate-50 border border-slate-100 rounded-md italic text-sm text-slate-600">
+                    "{comparison.beforeNote || 'No baseline notes recorded.'}"
+                  </div>
+                </div>
 
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest">Progress / After</span>
-                  <Clock size={12} className="text-slate-300" />
-                </div>
-                <div className="flex-1 rounded-md overflow-hidden bg-slate-900 flex items-center justify-center">
-                  <img src={comparison.afterSignedUrl} className="w-full h-full object-contain" alt="After" />
-                </div>
-                <div className="p-4 bg-slate-50 border border-slate-100 rounded-md italic text-sm text-slate-600">
-                  "{comparison.afterNote || 'No progress notes recorded.'}"
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest">Progress / After</span>
+                    <Clock size={12} className="text-slate-300" />
+                  </div>
+                  <div className="flex-1 rounded-md overflow-hidden bg-slate-900 flex items-center justify-center relative">
+                    <img src={comparison.afterSignedUrl} className="w-full h-full object-contain" alt="After" />
+                    {isDermatologyClinic && showWatermark && clinicName && (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/50 text-white/90 text-[10px] font-bold rounded">
+                        {clinicName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-4 bg-slate-50 border border-slate-100 rounded-md italic text-sm text-slate-600">
+                    "{comparison.afterNote || 'No progress notes recorded.'}"
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             <div className="mt-12 p-8 bg-slate-900 text-white rounded-md relative overflow-hidden shadow-xl">
               <div className="relative z-10">
@@ -6509,7 +6732,7 @@ const PatientProfile = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, updateUser, isDentistClinic, hasPermission } = useAuth();
+  const { user, updateUser, isDentistClinic, isDermatologyClinic, hasPermission } = useAuth();
   const canEditPatientProfile = hasPermission('patients', 'edit');
   const canCreatePatientProfile = hasPermission('patients', 'create');
   const canCreateNoteAction = hasPermission('notes', 'create');
@@ -7341,6 +7564,19 @@ const PatientProfile = () => {
     { key: 'lab-work', name: 'Lab Work', icon: FlaskConical },
     { key: 'clinical-notes', name: 'Clinical Notes', icon: StickyNote },
     { key: 'other', name: 'Other', icon: MoreHorizontal }
+  ] : isDermatologyClinic ? [
+    { key: 'overview', name: 'Overview', icon: LayoutGrid },
+    { key: 'personal', name: 'Personal Info', icon: User },
+    { key: 'prescriptions', name: 'Prescriptions', icon: Pill },
+    { key: 'appointments', name: 'Appointments', icon: CalendarIcon },
+    { key: 'packages', name: 'Packages & Sittings', icon: Package },
+    { key: 'skin-chart', name: 'Skin & Face Map', icon: MapPin },
+    { key: 'skin-procedures', name: 'Skin Procedures', icon: Zap },
+    { key: 'billing', name: 'Billing', icon: IndianRupee },
+    { key: 'progress', name: 'Before & After', icon: Camera },
+    { key: 'follow-ups', name: 'Follow-ups', icon: Bell },
+    { key: 'clinical-notes', name: 'Clinical Notes', icon: StickyNote },
+    { key: 'other', name: 'Other', icon: MoreHorizontal }
   ] : [
     { key: 'overview', name: 'Overview', icon: LayoutGrid },
     { key: 'personal', name: 'Personal Info', icon: User },
@@ -7683,6 +7919,24 @@ const PatientProfile = () => {
                   border: 'lg:border-l-orange-650 border-b-orange-650',
                   icon: 'text-orange-600'
                 },
+                packages: {
+                  bg: 'bg-rose-50 dark:bg-rose-950/20',
+                  text: 'text-rose-950 dark:text-rose-250',
+                  border: 'lg:border-l-rose-600 border-b-rose-600',
+                  icon: 'text-rose-600'
+                },
+                'skin-chart': {
+                  bg: 'bg-pink-50 dark:bg-pink-950/20',
+                  text: 'text-pink-950 dark:text-pink-250',
+                  border: 'lg:border-l-pink-600 border-b-pink-600',
+                  icon: 'text-pink-600'
+                },
+                'skin-procedures': {
+                  bg: 'bg-amber-50 dark:bg-amber-950/20',
+                  text: 'text-amber-950 dark:text-amber-250',
+                  border: 'lg:border-l-amber-600 border-b-amber-600',
+                  icon: 'text-amber-600'
+                },
                 'follow-ups': {
                   bg: 'bg-fuchsia-50 dark:bg-fuchsia-950/20',
                   text: 'text-fuchsia-950 dark:text-fuchsia-250',
@@ -7759,7 +8013,9 @@ const PatientProfile = () => {
           <header className={`h-14 lg:h-16 bg-white/90 backdrop-blur-md border-b border-slate-200 px-3 lg:px-6 flex items-center justify-between shrink-0 z-30 ${profileLoading ? 'opacity-65 transition-opacity duration-200' : ''}`}>
             <div className="flex flex-col leading-tight">
               <h2 className="text-base lg:text-[19px] font-semibold lg:font-bold text-slate-800 lg:text-slate-900 tracking-tight capitalize leading-tight">
-                {activeTab === 'progress' ? 'Treatment Gallery' : tabs.find(t => t.key === activeTab)?.name}
+                {activeTab === 'progress'
+                  ? (isDermatologyClinic ? 'Before & After Studio' : 'Treatment Gallery')
+                  : tabs.find(t => t.key === activeTab)?.name}
               </h2>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
@@ -7779,55 +8035,73 @@ const PatientProfile = () => {
               <div className="h-8 w-[1px] bg-slate-200 hidden xl:block"></div>
 
               <div className="flex items-center gap-2 lg:gap-2.5">
-                {isDentistClinic && (
+                {(isDentistClinic || isDermatologyClinic) && (
                   <div className="relative">
                     <button
                       onClick={() => setConsentDropdownOpen(prev => !prev)}
                       className="flex items-center gap-2 px-3 py-2 lg:px-4 lg:py-2 bg-white border border-slate-200 text-slate-700 rounded-xl text-xs lg:text-[13px] font-bold hover:bg-slate-50 hover:border-indigo-200 transition-all shadow-2xs active:scale-95 cursor-pointer"
                     >
-                      <FileText size={15} className="text-indigo-600" />
+                      <FileText size={15} className={isDermatologyClinic ? 'text-rose-600' : 'text-indigo-600'} />
                       <span className="hidden sm:inline">Consent Forms</span>
                       <ChevronDown size={14} className="text-slate-400" />
                     </button>
 
                     {consentDropdownOpen && (
                       <div 
-                        className="absolute right-0 top-full mt-2 w-64 bg-white rounded-2xl shadow-xl border border-slate-100 py-2 z-50 text-left"
+                        className="absolute right-0 top-full mt-2 w-72 bg-white rounded-2xl shadow-xl border border-slate-100 py-2 z-50 text-left"
                         onClick={() => setConsentDropdownOpen(false)}
                       >
                         <div className="px-3 py-1.5 text-[10px] font-black text-slate-400 uppercase tracking-widest border-b border-slate-50">
-                          Select Consent Form
+                          {isDermatologyClinic ? 'Dermatology Consent Forms' : 'Select Consent Form'}
                         </div>
-                        <button
-                          onClick={() => {
-                            setConsentFormType('general');
-                            setShowConsentModal(true);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
-                        >
-                          <FileText size={14} className="text-indigo-500 shrink-0" />
-                          <span>General Dental Consent</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setConsentFormType('endodontic');
-                            setShowConsentModal(true);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
-                        >
-                          <FileText size={14} className="text-indigo-500 shrink-0" />
-                          <span>Endodontic (Root Canal) Consent</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            setConsentFormType('extraction');
-                            setShowConsentModal(true);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
-                        >
-                          <FileText size={14} className="text-indigo-500 shrink-0" />
-                          <span>Removal of Teeth (Extraction) Consent</span>
-                        </button>
+                        {isDentistClinic ? (
+                          <>
+                            <button
+                              onClick={() => {
+                                setConsentFormType('general');
+                                setShowConsentModal(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
+                            >
+                              <FileText size={14} className="text-indigo-500 shrink-0" />
+                              <span>General Dental Consent</span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                setConsentFormType('endodontic');
+                                setShowConsentModal(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
+                            >
+                              <FileText size={14} className="text-indigo-500 shrink-0" />
+                              <span>Endodontic (Root Canal) Consent</span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                setConsentFormType('extraction');
+                                setShowConsentModal(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 text-left transition-colors"
+                            >
+                              <FileText size={14} className="text-indigo-500 shrink-0" />
+                              <span>Removal of Teeth (Extraction) Consent</span>
+                            </button>
+                          </>
+                        ) : (
+                          SKIN_CONSENT_FORMS.map((cf) => (
+                            <button
+                              key={cf.id}
+                              onClick={() => {
+                                setConsentFormType(cf.id);
+                                setShowConsentModal(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-600 text-left transition-colors cursor-pointer"
+                            >
+                              <FileText size={14} className="text-rose-500 shrink-0" />
+                              <span>{cf.title}</span>
+                            </button>
+                          ))
+                        )}
                       </div>
                     )}
                   </div>
@@ -8052,6 +8326,31 @@ const PatientProfile = () => {
                       patientName={data.fullName || `${data.firstName} ${data.lastName}`}
                       appointments={appointments}
                       onPrintReport={(comp) => setPrintingClinicalReport(comp)}
+                      isDermatologyClinic={isDermatologyClinic}
+                    />
+                  )}
+                  {isDermatologyClinic && activeTab === 'packages' && (
+                    <SkinPackagesTab
+                      patientId={data?._id || id}
+                      patientData={data}
+                      appointments={appointments}
+                      user={user}
+                    />
+                  )}
+                  {isDermatologyClinic && activeTab === 'skin-chart' && (
+                    <SkinChartTab
+                      patientId={data?._id || id}
+                      patientData={data}
+                      appointments={appointments}
+                      user={user}
+                    />
+                  )}
+                  {isDermatologyClinic && activeTab === 'skin-procedures' && (
+                    <SkinProceduresTab
+                      patientId={data?._id || id}
+                      patientData={data}
+                      appointments={appointments}
+                      user={user}
                     />
                   )}
                   {activeTab === 'dental-chart' && <DentalChart patientId={data?._id || id} patientData={data} appointments={appointments} selectedVisitDate={selectedVisitDate} />}
@@ -8100,12 +8399,23 @@ const PatientProfile = () => {
               }} 
             />
           )}
-        <DentalConsentFormModal 
-          isOpen={showConsentModal} 
-          onClose={() => setShowConsentModal(false)} 
-          patientData={data} 
-          initialFormType={consentFormType}
-        />
+        {isDentistClinic && (
+          <DentalConsentFormModal 
+            isOpen={showConsentModal} 
+            onClose={() => setShowConsentModal(false)} 
+            patientData={data} 
+            initialFormType={consentFormType}
+          />
+        )}
+        {isDermatologyClinic && (
+          <SkinConsentFormModal
+            isOpen={showConsentModal}
+            onClose={() => setShowConsentModal(false)}
+            patientData={data}
+            initialFormType={consentFormType}
+            onSaved={() => fetchData(false)}
+          />
+        )}
         <AddPharmacyMedicineBillModal 
           isOpen={showAddMedicineModal} 
           onClose={() => setShowAddMedicineModal(false)} 

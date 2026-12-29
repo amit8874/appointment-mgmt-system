@@ -31,6 +31,7 @@ import { sendWhatsAppTemplate } from './whatsappService.js';
 import { sanitizePhone } from '../utils/phoneUtils.js';
 import { emitClinicActivityNotification } from '../utils/clinicActivityNotifier.js';
 import { checkToolPermissionForTier } from './oviaanPlanService.js';
+import { resolveDoctorScheduleForDate } from '../utils/doctorScheduleHelper.js';
 
 /**
  * Gemini Live API Function Declarations for "Hey Oviaan" Voice Assistant.
@@ -1318,15 +1319,22 @@ const toStartTime12hKey = (timeStr) => {
 };
 
 const computeDoctorSlots = async (organizationId, doctor, dateYMD) => {
-  const workingHours =
-    doctor?.workingHours && doctor.workingHours.length > 0
-      ? doctor.workingHours
-      : [
-          { start: '09:00', end: '13:00' },
-          { start: '17:00', end: '21:00' },
-        ];
+  const schedule = resolveDoctorScheduleForDate(doctor, dateYMD, {
+    defaultShifts: [
+      { start: '09:00', end: '13:00' },
+      { start: '17:00', end: '21:00' },
+    ],
+  });
+  if (!schedule.isAvailable || schedule.workingHours.length === 0) {
+    return {
+      isAvailable: false,
+      allSlots: [],
+      openFutureSlots: [],
+      openAnySlots: [],
+    };
+  }
   const interval = doctor?.slotDuration || 15;
-  const possibleSlots = generateTimeSlots(workingHours, interval);
+  const possibleSlots = generateTimeSlots(schedule.workingHours, interval);
 
   const docIdStr = doctor?._id ? doctor._id.toString() : '';
   const docCustomId = doctor?.doctorId ? doctor.doctorId.trim() : null;
@@ -1888,15 +1896,16 @@ export const executeOviaanTool = async ({ name, args = {}, context }) => {
     case 'get_available_slots': {
       const doc = await pickDoctorForSession(organizationId, user, args.doctorName);
       const dateYMD = normalizeDateYMD(args.date);
-      const { openFutureSlots, openAnySlots } = await computeDoctorSlots(organizationId, doc, dateYMD);
+      const { isAvailable, openFutureSlots, openAnySlots } = await computeDoctorSlots(organizationId, doc, dateYMD);
 
       return {
         doctorId: doc?._id?.toString(),
         doctorName: doc?.name || 'Doctor',
         consultationFee: Number(doc?.fee) > 0 ? Number(doc.fee) : 500,
         date: dateYMD,
+        available: isAvailable !== false,
         availableSlots: openFutureSlots.length > 0 ? openFutureSlots.slice(0, 24) : openAnySlots.slice(0, 24),
-        nextAvailableSlot: openFutureSlots[0] || openAnySlots[0] || '10:00 AM - 10:15 AM',
+        nextAvailableSlot: openFutureSlots[0] || openAnySlots[0] || null,
         hasDoctorPhone: Boolean(doc?.phone || doc?.mobile),
       };
     }

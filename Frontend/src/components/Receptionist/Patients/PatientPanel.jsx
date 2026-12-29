@@ -16,6 +16,7 @@ import DailyCaseRegisterModal from '../../Shared/DailyCaseRegisterModal';
 import { usePatients } from '../../../hooks/usePatients';
 import { useAuth } from '../../../context/AuthContext';
 import DentalConsentFormModal from '../../../Component/Admin/Patient/DentalConsentFormModal';
+import SkinConsentFormModal from '../../../Component/Admin/Patient/SkinConsentFormModal';
 import BulkMessageModal from '../../Patient/BulkMessageModal';
 import {
   ServiceColorPillsCell,
@@ -32,7 +33,7 @@ import { openPrintablePatientReport } from '../../../utils/mobileExport';
 import OviaanSourceBadge from '../../common/OviaanSourceBadge';
 
 const PatientPanel = () => {
-  const { user, isDentistClinic, hasPermission } = useAuth();
+  const { user, isDentistClinic, isDermatologyClinic, hasPermission } = useAuth();
   const {
     config: columnsConfig,
     visibleColumns,
@@ -410,7 +411,7 @@ const PatientPanel = () => {
                     exit={{ opacity: 0, scale: 0.95 }}
                     className={`absolute right-0 ${isDropUp ? 'bottom-full mb-1 origin-bottom-right' : 'top-full mt-1 origin-top-right'} w-52 bg-white rounded-2xl shadow-2xl border border-gray-100 py-2 z-50 overflow-hidden`}
                   >
-                    {isDentistClinic && (
+                    {(isDentistClinic || isDermatologyClinic) && (
                       <button
                         onClick={() => {
                           setOpenMenuId(null);
@@ -419,7 +420,7 @@ const PatientPanel = () => {
                         className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-700 hover:bg-indigo-50 transition-colors font-bold"
                       >
                         <FileText className="h-4 w-4 text-indigo-650" />
-                        Consent Form
+                        {isDermatologyClinic ? 'Skin Consent Form' : 'Consent Form'}
                       </button>
                     )}
                     <button
@@ -1117,12 +1118,21 @@ const PatientPanel = () => {
         onClose={() => setIsRegisterModalOpen(false)}
       />
 
-      {/* Dental Consent Form Modal */}
-      <DentalConsentFormModal
-        isOpen={!!activeConsentPatient}
-        onClose={() => setActiveConsentPatient(null)}
-        patientData={activeConsentPatient}
-      />
+      {/* Specialty Consent Form Modals */}
+      {isDentistClinic && (
+        <DentalConsentFormModal
+          isOpen={!!activeConsentPatient}
+          onClose={() => setActiveConsentPatient(null)}
+          patientData={activeConsentPatient}
+        />
+      )}
+      {isDermatologyClinic && (
+        <SkinConsentFormModal
+          isOpen={!!activeConsentPatient}
+          onClose={() => setActiveConsentPatient(null)}
+          patientData={activeConsentPatient}
+        />
+      )}
 
       {/* Bulk WhatsApp Message Modal */}
       {isBulkModalOpen && (

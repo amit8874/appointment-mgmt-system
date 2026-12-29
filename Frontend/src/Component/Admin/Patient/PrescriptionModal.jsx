@@ -8,6 +8,13 @@ import {
 } from 'lucide-react';
 import { medicalRecordApi, appointmentApi, centralDoctorApi, complaintApi, chatbotApi, diagnosisApi, aiApi, patientApi, translationApi, prescriptionContentTemplateApi, dentistApi } from '../../../services/api';
 import { getToothLabel, STANDARD_DENTAL_PROCEDURES, mergeServiceSuggestions } from './dentalUtils';
+import {
+  STANDARD_DERMATOLOGY_PROCEDURES,
+  DERMATOLOGY_DOSE_OPTIONS,
+  DERMATOLOGY_WHEN_OPTIONS,
+  DERMATOLOGY_FREQ_OPTIONS,
+  SKIN_ROUTINE_OPTIONS,
+} from './dermatologyUtils';
 import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 import { COMPLAINT_FREQUENCY_MAP, COMMON_FREQUENCIES } from '../../../data/complaintFrequencyMap';
 import { DIAGNOSIS_DURATION_OPTIONS } from '../../../data/diagnosisDurationMap';
@@ -667,7 +674,7 @@ const ComplaintDropdownInput = ({ index, value, onChange, masterComplaints, onAd
 };
 
 const PrescriptionModal = ({ isOpen, onClose, patient, onSaveSuccess, editData, onSwitchToDental }) => {
-  const { user } = useAuth();
+  const { user, isDentistClinic, isDermatologyClinic } = useAuth();
   const [isSaving, setIsSaving] = useState(false);
   const [isInitialized, setIsInitialized] = useState(false);
   const [doctors, setDoctors] = useState([]);
@@ -710,9 +717,17 @@ const PrescriptionModal = ({ isOpen, onClose, patient, onSaveSuccess, editData, 
   }, [isOpen]);
 
   const mergedServiceSuggestions = React.useMemo(
-    () => mergeServiceSuggestions(STANDARD_DENTAL_PROCEDURES, clinicServices),
-    [clinicServices]
+    () =>
+      mergeServiceSuggestions(
+        isDentistClinic ? STANDARD_DENTAL_PROCEDURES : isDermatologyClinic ? STANDARD_DERMATOLOGY_PROCEDURES : [],
+        clinicServices
+      ),
+    [clinicServices, isDentistClinic, isDermatologyClinic]
   );
+
+  const activeDoseOptions = isDermatologyClinic ? DERMATOLOGY_DOSE_OPTIONS : DOSE_OPTIONS;
+  const activeWhenOptions = isDermatologyClinic ? DERMATOLOGY_WHEN_OPTIONS : WHEN_OPTIONS;
+  const activeFreqOptions = isDermatologyClinic ? DERMATOLOGY_FREQ_OPTIONS : FREQ_OPTIONS;
 
   // Group available treatments by procedure name (deduplicate RCT across multiple teeth)
   const groupedAvailableTreatments = React.useMemo(() => {
@@ -2032,8 +2047,20 @@ setDiagnosis(newArr);
                         services={mergedServiceSuggestions}
                         onChange={updateRowName}
                         onSelectService={(srv) => updateRowName(srv.name)}
-                        placeholder="e.g. Root Canal Treatment, Teeth Whitening..."
-                        dropdownHeader="Clinic & Dental Services"
+                        placeholder={
+                          isDentistClinic
+                            ? 'e.g. Root Canal Treatment, Teeth Whitening...'
+                            : isDermatologyClinic
+                            ? 'e.g. Chemical Peel, Laser Hair Reduction, PRP...'
+                            : 'e.g. Consultation, Procedure...'
+                        }
+                        dropdownHeader={
+                          isDentistClinic
+                            ? 'Clinic & Dental Services'
+                            : isDermatologyClinic
+                            ? 'Dermatology & Skin Services'
+                            : 'Clinic Services'
+                        }
                         wrapperClassName="flex-1"
                         className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 outline-none focus:border-teal-500"
                       />
@@ -2061,18 +2088,29 @@ setDiagnosis(newArr);
 
             {/* 4. RX (MEDICATIONS) */}
             <section className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2">
                   <Pill className="text-indigo-600" size={18} />
-                  <h4 className="text-sm font-semibold text-slate-600 dark:text-slate-300">Medications (Rx)</h4>
+                  <h4 className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    {isDermatologyClinic ? 'Medications & Skincare Routine (Rx)' : 'Medications (Rx)'}
+                  </h4>
                 </div>
+                {isDermatologyClinic && (
+                  <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 px-2.5 py-0.5 rounded-full border border-rose-200/70 dark:border-rose-900/40">
+                    Tag each product as AM, PM, or Spot Care for your patient
+                  </span>
+                )}
               </div>
               <div className="bg-white dark:bg-slate-900 rounded-none border border-slate-300 dark:border-slate-800 shadow-sm overflow-visible">
                 <table className="w-full text-left block sm:table">
                   <thead className="bg-slate-50 dark:bg-slate-800/50 hidden sm:table-header-group">
                     <tr>
-                      <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">Medicine</th>
-                      <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">Dose</th>
+                      <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">
+                        {isDermatologyClinic ? 'Medicine / Skincare Product' : 'Medicine'}
+                      </th>
+                      <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">
+                        {isDermatologyClinic ? 'Qty / Layer' : 'Dose'}
+                      </th>
                       <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">When</th>
                       <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">Frequency</th>
                       <th className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400">Duration</th>
@@ -2088,7 +2126,7 @@ setDiagnosis(newArr);
                               <button type="button" onClick={addMedication} className="mt-1 flex-shrink-0 p-1.5 text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors shadow-sm shadow-blue-600/30" title="Add Medicine">
                                 <Plus size={14} strokeWidth={3} />
                               </button>
-                              <div className="flex flex-col gap-0.5 flex-1 w-full relative">
+                              <div className="flex flex-col gap-1 flex-1 w-full relative">
                                 <SmartMedicineInput 
                                   value={m.name}
                                   onChange={(val) => updateMedication(i, 'name', val)}
@@ -2096,7 +2134,7 @@ setDiagnosis(newArr);
                                   context={{
                                     diagnosis: diagnosis[0]?.name || '',
                                     complaints: complaints.map(c => c.name),
-                                    specialty: user?.specialty,
+                                    specialty: user?.specialty || (isDermatologyClinic ? 'Dermatology' : ''),
                                     age: patient?.age,
                                     gender: patient?.gender
                                   }}
@@ -2107,6 +2145,33 @@ setDiagnosis(newArr);
                                     —({m.composition || m.genericName})
                                   </div>
                                 )}
+                                {isDermatologyClinic && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    {SKIN_ROUTINE_OPTIONS.map((opt) => {
+                                      const active = (m.routine || '') === opt.value;
+                                      return (
+                                        <button
+                                          key={opt.label}
+                                          type="button"
+                                          onClick={() => updateMedication(i, 'routine', opt.value)}
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                                            active
+                                              ? opt.value === 'AM'
+                                                ? 'bg-amber-500 text-white border-amber-500'
+                                                : opt.value === 'PM'
+                                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                                : opt.value === 'SPOT'
+                                                ? 'bg-rose-600 text-white border-rose-600'
+                                                : 'bg-slate-700 text-white border-slate-700'
+                                              : 'bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -2115,7 +2180,7 @@ setDiagnosis(newArr);
                             <GenericDropdownInput 
                               value={m.dose} 
                               onChange={(v) => updateMedication(i, 'dose', v)}
-                              options={DOSE_OPTIONS}
+                              options={activeDoseOptions}
                               placeholder="Dose"
                               className="w-24 sm:w-20 bg-slate-50 dark:bg-slate-800 rounded sm:rounded-none p-1.5 text-right sm:text-left"
                             />
@@ -2125,7 +2190,7 @@ setDiagnosis(newArr);
                             <GenericDropdownInput 
                               value={m.when} 
                               onChange={(v) => updateMedication(i, 'when', v)}
-                              options={WHEN_OPTIONS}
+                              options={activeWhenOptions}
                               placeholder="When"
                               className="text-slate-500 uppercase text-right sm:text-left w-32 sm:w-auto"
                             />
@@ -2135,7 +2200,7 @@ setDiagnosis(newArr);
                             <GenericDropdownInput 
                               value={m.frequency} 
                               onChange={(v) => updateMedication(i, 'frequency', v)}
-                              options={FREQ_OPTIONS}
+                              options={activeFreqOptions}
                               placeholder="Freq"
                               className="text-slate-500 uppercase text-right sm:text-left w-32 sm:w-auto"
                             />
@@ -2220,6 +2285,40 @@ setDiagnosis(newArr);
                       </div>
                     )}
                   </div>
+
+                  {isDermatologyClinic && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        {
+                          label: '+ Strict Sunscreen Care',
+                          text: 'Apply broad-spectrum SPF 50+ sunscreen 20 minutes before going outdoors and reapply every 3-4 hours.',
+                        },
+                        {
+                          label: '+ Post-Peel Care',
+                          text: 'Do NOT pick or scrub peeling skin. Avoid direct sun, steam/sauna, and active acids for 5 days. Use gentle cleanser & barrier moisturizer.',
+                        },
+                        {
+                          label: '+ Post-Laser Care',
+                          text: 'Avoid hot showers, waxing/threading, and harsh actives for 48-72 hours. Apply soothing moisturizer and SPF daily.',
+                        },
+                        {
+                          label: '+ Retinoid Rule',
+                          text: 'Apply pea-sized retinoid at night only on dry skin; avoid eyes, corners of nose/mouth, and wear sunscreen next morning.',
+                        },
+                      ].map((snip) => (
+                        <button
+                          key={snip.label}
+                          type="button"
+                          onClick={() =>
+                            setAdvice((prev) => (prev?.trim() ? `${prev.trim()}\n• ${snip.text}` : `• ${snip.text}`))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 transition-colors cursor-pointer"
+                        >
+                          {snip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Translation Tools */}
                   <div className="pt-2 flex flex-col gap-4">

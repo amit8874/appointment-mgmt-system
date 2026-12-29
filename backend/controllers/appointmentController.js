@@ -24,6 +24,7 @@ import { resolveAppointmentStatusPair } from '../utils/calendarStatuses.js';
 import { formatDateDDMMYYYY, getIstDateYMD } from '../utils/dateUtils.js';
 import { issueOtpRecord, verifyAndConsumeOtpRecord } from '../utils/otpHelper.js';
 import { escapeRegex } from '../utils/securityHelpers.js';
+import { resolveDoctorScheduleForDate } from '../utils/doctorScheduleHelper.js';
 
 const getIstNowDateAndTime = () => {
   const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -2226,41 +2227,20 @@ export const getAvailableSlots = async (req, res) => {
     }
 
     const allowPast = req.query.allowPast === 'true' || req.query.allowPast === true;
-    const override = doctor.availabilityOverrides?.find((o) => o.date === date);
-
-    let isAvailable = false;
-    let workingHours = [];
-
-    if (override) {
-      isAvailable = Boolean(override.isAvailable);
-      workingHours = Array.isArray(override.workingHours) && override.workingHours.length > 0
-        ? override.workingHours
-        : [];
-    } else {
-      const appointmentDate = new Date(`${date}T00:00:00Z`);
-      const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-      const dayOfWeek = !Number.isNaN(appointmentDate.getTime())
-        ? days[appointmentDate.getUTCDay()]
-        : new Date(date).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toLowerCase();
-
-      isAvailable = Boolean(doctor.availability?.[dayOfWeek]);
-      if (Array.isArray(doctor.workingHours) && doctor.workingHours.length > 0) {
-        workingHours = doctor.workingHours;
-      } else if (doctor.workingHours?.start && doctor.workingHours?.end) {
-        workingHours = [{ start: doctor.workingHours.start, end: doctor.workingHours.end }];
-      } else {
-        workingHours = [{ start: '09:00', end: '17:00' }];
-      }
-      if (!isAvailable && allowPast) {
-        isAvailable = true;
-      }
-    }
+    const {
+      isAvailable,
+      workingHours,
+      isOverride,
+    } = resolveDoctorScheduleForDate(doctor, date, {
+      allowPast,
+      defaultShifts: [{ start: '09:00', end: '17:00' }],
+    });
 
     if (!isAvailable) {
       return res.json({
         available: false,
         availableSlots: [],
-        message: override ? 'Doctor is marked as unavailable for this date' : 'Doctor is not available on this day'
+        message: isOverride ? 'Doctor is marked as unavailable for this date' : 'Doctor is not available on this day'
       });
     }
 

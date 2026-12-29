@@ -11,6 +11,7 @@ import UserDetailsPage from './UserDetailsPage';
 import AppointmentReviewPage from './AppointmentReviewPage';
 import BookingConfirmationPage from './BookingConfirmationPage';
 import { getLocalTodayYMD } from '../../utils/dateUtils';
+import { formatDoctorTimingSummary } from '../../utils/doctorScheduleUtils';
 
 // Utility function to get days string from availability
 const getDaysString = (availability) => {
@@ -736,7 +737,7 @@ const App = () => {
           gender: doctor.gender || 'Male',
           languages: doctor.languages && doctor.languages.length > 0 ? doctor.languages : ['English', 'Hindi'],
           awards: doctor.qualification || 'MBBS, MD',
-          timing: getTimingString(doctor.workingHours),
+          timing: formatDoctorTimingSummary(doctor),
           days: getDaysString(doctor.availability),
           hospital: selectedOrg.name || 'Demo Hospitals Lucknow',
           hospitalAddress: selectedOrg.address ? `${selectedOrg.address.street || ''} ${selectedOrg.address.city || ''} ${selectedOrg.address.state || ''}`.trim() || 'Location unavailable' : 'Location unavailable',

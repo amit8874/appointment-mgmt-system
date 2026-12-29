@@ -1980,6 +1980,66 @@ export const dentistApi = {
   }
 };
 
+export const dermatologyApi = {
+  // Packages & Multi-Sitting Tracker
+  getPackages: async (patientId) => {
+    const { data } = await api.get(`/dermatology/patient/${patientId}/packages`);
+    return data;
+  },
+  createPackage: async (patientId, payload) => {
+    const { data } = await api.post(`/dermatology/patient/${patientId}/packages`, payload);
+    return data;
+  },
+  updatePackage: async (packageId, payload) => {
+    const { data } = await api.put(`/dermatology/packages/${packageId}`, payload);
+    return data;
+  },
+  consumePackageSession: async (packageId, payload = {}) => {
+    const { data } = await api.post(`/dermatology/packages/${packageId}/consume`, payload);
+    return data;
+  },
+  deletePackage: async (packageId) => {
+    const { data } = await api.delete(`/dermatology/packages/${packageId}`);
+    return data;
+  },
+  // Interactive Face / Scalp / Body Skin Chart
+  getSkinChart: async (patientId, view = '') => {
+    const { data } = await api.get(`/dermatology/patient/${patientId}/chart`, {
+      params: view ? { view } : {},
+    });
+    return data;
+  },
+  createSkinChartMarker: async (patientId, payload) => {
+    const { data } = await api.post(`/dermatology/patient/${patientId}/chart`, payload);
+    return data;
+  },
+  updateSkinChartMarker: async (markerId, payload) => {
+    const { data } = await api.put(`/dermatology/chart/${markerId}`, payload);
+    return data;
+  },
+  deleteSkinChartMarker: async (markerId) => {
+    const { data } = await api.delete(`/dermatology/chart/${markerId}`);
+    return data;
+  },
+  // Procedure Flowsheets (Laser, Peel, Injectables)
+  getProcedureLogs: async (patientId) => {
+    const { data } = await api.get(`/dermatology/patient/${patientId}/procedures`);
+    return data;
+  },
+  createProcedureLog: async (patientId, payload) => {
+    const { data } = await api.post(`/dermatology/patient/${patientId}/procedures`, payload);
+    return data;
+  },
+  updateProcedureLog: async (logId, payload) => {
+    const { data } = await api.put(`/dermatology/procedures/${logId}`, payload);
+    return data;
+  },
+  deleteProcedureLog: async (logId) => {
+    const { data } = await api.delete(`/dermatology/procedures/${logId}`);
+    return data;
+  },
+};
+
 export const prescriptionContentTemplateApi = {
   create: async (templateData) => {
     const { data } = await api.post('/prescription-content-templates', templateData);

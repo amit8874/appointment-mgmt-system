@@ -297,16 +297,16 @@ const AdminSidebar = ({
     { name: 'Doctor Schedule', icon: Calendar },
   ];
 
-  const expensesChildren = [
+  const expensesChildren = useMemo(() => [
     { name: 'Expense Dashboard', icon: LayoutDashboard },
     { name: 'Expense Reports', icon: BarChart3 },
     { name: 'Expense Analytics', icon: Activity },
-    { name: 'Dental Equipment', icon: Wallet },
-    { name: 'Dental Consumable Products', icon: Package },
-    { name: 'Dental Lab Expenses', icon: FileText },
+    { name: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines', icon: Wallet },
+    { name: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products', icon: Package },
+    ...(isDentistClinic ? [{ name: 'Dental Lab Expenses', icon: FileText }] : []),
     { name: 'More Expenses', icon: Wallet },
     { name: 'Consultation Visit', icon: Calendar },
-  ];
+  ], [isDentistClinic]);
 
   const storageKey = `admin_sidebar_menu_v1_${user?._id || user?.id || 'default'}_${dashboardMode || 'admin'}`;
   const [savedConfig, setSavedConfig] = useState(() => loadSidebarConfig(storageKey));
@@ -935,7 +935,7 @@ const AdminSidebar = ({
               const inSidebar = new Set(visibleItems.map((it) => it.id));
               const showNewAppt = !inSidebar.has('New Appointment');
               const showDoctor = !inSidebar.has('Doctor');
-              const showExpenses = allowExpenses && isDentistClinic && !inSidebar.has('Expenses');
+              const showExpenses = allowExpenses && !inSidebar.has('Expenses');
               if (!showNewAppt && !showDoctor && !showExpenses) return null;
               return (
                 <div className="md:hidden space-y-1 pt-2 border-t border-white/15 mt-2">

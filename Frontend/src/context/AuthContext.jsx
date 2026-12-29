@@ -5,6 +5,10 @@ import {
   FULL_ADMIN_PERMISSIONS,
   mergeTeamPermissions,
 } from '../utils/teamPermissions';
+import {
+  checkIsDentistClinic,
+  checkIsDermatologyClinic,
+} from '../utils/clinicTypeUtils';
 
 const AuthContext = createContext();
 
@@ -215,17 +219,8 @@ export const AuthProvider = ({ children }) => {
     });
   }, []);
 
-  const isDentistClinic = useMemo(() => {
-    const org = user?.organization || user?.organizationId;
-    if (!org) return false;
-    return (
-      org.enabledModules?.dentist === true ||
-      org.clinicType === "Dental" ||
-      org.clinicType === "Dentist" ||
-      org.specialist === "Dentist" ||
-      org.specializations?.includes("Dentist")
-    );
-  }, [user]);
+  const isDentistClinic = useMemo(() => checkIsDentistClinic(user), [user]);
+  const isDermatologyClinic = useMemo(() => checkIsDermatologyClinic(user), [user]);
 
   const refreshSession = useCallback(async () => {
     const token = sessionStorage.getItem('token') || localStorage.getItem('token');
@@ -288,7 +283,8 @@ export const AuthProvider = ({ children }) => {
     hasPermission,
     loading,
     isDentistClinic,
-  }), [isAuthenticated, user, login, logout, updateUser, refreshSession, permissions, hasPermission, loading, isDentistClinic]);
+    isDermatologyClinic,
+  }), [isAuthenticated, user, login, logout, updateUser, refreshSession, permissions, hasPermission, loading, isDentistClinic, isDermatologyClinic]);
 
 
   return (

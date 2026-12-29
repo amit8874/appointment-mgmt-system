@@ -8,6 +8,7 @@ import { motion } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, Legend } from 'recharts';
 import { expenseApi } from '../../../services/api';
+import { useAuth } from '../../../context/AuthContext';
 import DateInput from '../../../components/common/DateInput';
 
 const MONTHS = [
@@ -29,6 +30,7 @@ const currentYear = new Date().getFullYear();
 const YEARS = Array.from({ length: 8 }, (_, i) => currentYear - 5 + i); // 2021 to 2028
 
 const ExpenseDashboard = ({ setActiveTab }) => {
+  const { isDentistClinic } = useAuth();
   const [stats, setStats] = useState({
     totalRevenue: 0,
     equipmentExpenses: 0,
@@ -355,7 +357,9 @@ const ExpenseDashboard = ({ setActiveTab }) => {
           <div className="space-y-2">
             <span className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-widest block">Total Expenses</span>
             <h3 className="text-3xl font-black text-slate-800 dark:text-white">₹{stats.totalExpenses.toLocaleString('en-IN')}</h3>
-            <span className="text-[10px] text-slate-400 block font-semibold uppercase tracking-wider">Combined lab, tools, & supplies</span>
+            <span className="text-[10px] text-slate-400 block font-semibold uppercase tracking-wider">
+              {isDentistClinic ? 'Combined lab, tools, & supplies' : 'Equipment, consumables & clinic expenses'}
+            </span>
           </div>
           <div className="p-4 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-2xl">
             <TrendingDown size={28} />
@@ -383,48 +387,60 @@ const ExpenseDashboard = ({ setActiveTab }) => {
       </div>
 
       {/* Sub-Expenses Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        {/* Dental Equipment Card */}
-        <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-indigo-500/50 transition-all cursor-pointer" onClick={() => setActiveTab('Dental Equipment')}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isDentistClinic ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-6`}>
+        {/* Equipment Card */}
+        <div
+          className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-indigo-500/50 transition-all cursor-pointer"
+          onClick={() => setActiveTab(isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines')}
+        >
           <div className="flex items-center gap-3">
             <div className="p-3 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 rounded-xl">
               <Wallet size={20} />
             </div>
             <div>
-              <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Equipment Expenses</p>
+              <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">
+                {isDentistClinic ? 'Equipment Expenses' : 'Clinic Equipment & Machines'}
+              </p>
               <h4 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{stats.equipmentExpenses.toLocaleString('en-IN')}</h4>
             </div>
           </div>
           <ArrowRight size={16} className="text-slate-400" />
         </div>
 
-        {/* Dental Consumer Products Card */}
-        <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-cyan-500/50 transition-all cursor-pointer" onClick={() => setActiveTab('Dental Consumable Products')}>
+        {/* Consumer Products Card */}
+        <div
+          className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-cyan-500/50 transition-all cursor-pointer"
+          onClick={() => setActiveTab(isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products')}
+        >
           <div className="flex items-center gap-3">
             <div className="p-3 bg-cyan-50 dark:bg-cyan-950/30 text-cyan-600 dark:text-cyan-400 rounded-xl">
               <Package size={20} />
             </div>
             <div>
-              <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Consumable Products</p>
+              <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">
+                {isDentistClinic ? 'Consumable Products' : 'Consumables & Products'}
+              </p>
               <h4 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{stats.consumerExpenses.toLocaleString('en-IN')}</h4>
             </div>
           </div>
           <ArrowRight size={16} className="text-slate-400" />
         </div>
 
-        {/* Dental Lab Expenses Card */}
-        <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-purple-500/50 transition-all cursor-pointer" onClick={() => setActiveTab('Dental Lab Expenses')}>
-          <div className="flex items-center gap-3">
-            <div className="p-3 bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 rounded-xl">
-              <FileText size={20} />
+        {/* Dental Lab Expenses Card (Dental clinics only) */}
+        {isDentistClinic && (
+          <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-purple-500/50 transition-all cursor-pointer" onClick={() => setActiveTab('Dental Lab Expenses')}>
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 rounded-xl">
+                <FileText size={20} />
+              </div>
+              <div>
+                <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Lab case Expenses</p>
+                <h4 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{stats.labExpenses.toLocaleString('en-IN')}</h4>
+              </div>
             </div>
-            <div>
-              <p className="text-[9px] font-black text-slate-400 dark:text-gray-400 uppercase tracking-widest">Lab case Expenses</p>
-              <h4 className="text-lg font-bold text-slate-800 dark:text-white mt-0.5">₹{stats.labExpenses.toLocaleString('en-IN')}</h4>
-            </div>
+            <ArrowRight size={16} className="text-slate-400" />
           </div>
-          <ArrowRight size={16} className="text-slate-400" />
-        </div>
+        )}
 
         {/* More Expenses Card */}
         <div className="bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 p-5 rounded-2xl shadow-sm flex items-center justify-between hover:border-amber-500/50 transition-all cursor-pointer" onClick={() => setActiveTab('More Expenses')}>

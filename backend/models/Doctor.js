@@ -1,5 +1,19 @@
 import mongoose from 'mongoose';
 
+const dayScheduleSchema = new mongoose.Schema(
+  {
+    isAvailable: { type: Boolean },
+    shifts: [
+      {
+        _id: false,
+        start: { type: String },
+        end: { type: String },
+      },
+    ],
+  },
+  { _id: false }
+);
+
 const doctorSchema = new mongoose.Schema({
   // Multi-tenancy: Organization/Tenant ID
   organizationId: {
@@ -105,6 +119,16 @@ const doctorSchema = new mongoose.Schema({
     friday: { type: Boolean, default: true },
     saturday: { type: Boolean, default: false },
     sunday: { type: Boolean, default: false },
+  },
+  // Per-weekday custom shifts (optional; falls back to `availability` + `workingHours` when unset)
+  weeklySchedule: {
+    monday: { type: dayScheduleSchema, default: undefined },
+    tuesday: { type: dayScheduleSchema, default: undefined },
+    wednesday: { type: dayScheduleSchema, default: undefined },
+    thursday: { type: dayScheduleSchema, default: undefined },
+    friday: { type: dayScheduleSchema, default: undefined },
+    saturday: { type: dayScheduleSchema, default: undefined },
+    sunday: { type: dayScheduleSchema, default: undefined },
   },
   slotDuration: {
     type: Number,

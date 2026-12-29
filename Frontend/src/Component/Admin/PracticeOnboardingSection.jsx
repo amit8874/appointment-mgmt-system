@@ -40,6 +40,7 @@ import * as xlsx from 'xlsx';
 import TeamOnboardingSection from './TeamOnboardingSection';
 import ServiceColorPicker from './ServiceColorPicker';
 import { pickNextUnusedServiceColor, getDeterministicServiceColor } from './Patient/dentalUtils';
+import { STANDARD_DERMATOLOGY_PROCEDURES } from './Patient/dermatologyUtils';
 import api, {
   organizationApi,
   dentistApi,
@@ -194,7 +195,7 @@ const STEPS_META = [
 ];
 
 const PracticeOnboardingSection = ({ onDoctorsChanged }) => {
-  const { user, refreshSession } = useAuth();
+  const { user, refreshSession, isDermatologyClinic } = useAuth();
   const navigate = useNavigate();
   const firstName =
     String(user?.name || 'Admin')
@@ -1466,6 +1467,32 @@ const PracticeOnboardingSection = ({ onDoctorsChanged }) => {
                       </div>
                     ) : (
                       <form onSubmit={handleSaveService} className="space-y-3.5 max-w-md">
+                        {isDermatologyClinic && !editingServiceId && (
+                          <div className="p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/40 space-y-2">
+                            <p className="text-[11px] font-bold text-rose-800 dark:text-rose-300 uppercase tracking-wider">
+                              Quick-Fill Standard Skin &amp; Aesthetic Services
+                            </p>
+                            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                              {STANDARD_DERMATOLOGY_PROCEDURES.filter(
+                                (p) => !servicesList.some((s) => String(s?.name || '').trim().toLowerCase() === p.name.toLowerCase())
+                              ).map((preset) => (
+                                <button
+                                  key={preset.name}
+                                  type="button"
+                                  onClick={() => {
+                                    setServiceName(preset.name);
+                                    setServicePrice(String(preset.defaultCost || 0));
+                                    setServiceColor(preset.color || '');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 text-slate-700 dark:text-slate-200 hover:bg-rose-600 hover:text-white hover:border-rose-600 transition-colors cursor-pointer"
+                                >
+                                  + {preset.name} (₹{preset.defaultCost})
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-gray-300 mb-1">
                             Service / Procedure name *
@@ -1477,7 +1504,11 @@ const PracticeOnboardingSection = ({ onDoctorsChanged }) => {
                               editingServicePrevName.trim().toLowerCase() === 'consultation fee'
                             }
                             onChange={(e) => setServiceName(e.target.value)}
-                            placeholder="e.g. Consultation, Root Canal Treatment (RCT)..."
+                            placeholder={
+                              isDermatologyClinic
+                                ? 'e.g. Dermatology Consultation, Chemical Peel, Laser...'
+                                : 'e.g. Consultation, Procedure...'
+                            }
                             className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-[#5B21B6] focus:ring-2 focus:ring-[#ebe5fc] disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
                           />
                           {editingServicePrevName.trim().toLowerCase() === 'consultation fee' && (

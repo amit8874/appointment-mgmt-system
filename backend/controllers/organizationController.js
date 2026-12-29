@@ -13,6 +13,7 @@ import { sendClinicRegistrationNotification, sendTeamInviteEmail } from '../serv
 import { resolveS3UrlIfNeeded } from '../services/s3Service.js';
 import { resolveOrganizationUrls } from '../utils/fileUrlResolver.js';
 import { getTeamPlanAllowance } from '../utils/teamPlanHelper.js';
+import { syncSpecialtyModulesOnOrg } from '../utils/clinicTypeHelper.js';
 import { mergeTeamPermissions } from '../utils/teamPermissionsHelper.js';
 import {
   ensureConsultationFeeServiceForOrg,
@@ -733,9 +734,14 @@ export const updateOrganization = async (req, res) => {
         morningAppointmentReminderEnabled: nextMorningReminder,
       };
     }
+    const previousClinicType = organization.clinicType;
     if (clinicType) organization.clinicType = clinicType;
-    if (specialist) organization.specialist = specialist;
+    if (specialist !== undefined) organization.specialist = specialist;
     if (enabledModules) organization.enabledModules = { ...organization.enabledModules, ...enabledModules };
+    syncSpecialtyModulesOnOrg(organization, {
+      previousClinicType,
+      explicitEnabledModules: Boolean(enabledModules),
+    });
     if (registrationNumber) organization.registrationNumber = registrationNumber;
     if (gstNumber) organization.gstNumber = gstNumber;
     if (consultationFee !== undefined) {

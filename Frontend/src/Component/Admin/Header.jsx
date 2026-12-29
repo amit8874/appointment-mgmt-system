@@ -667,9 +667,19 @@ const Header = ({
                             { tab: 'Expense Dashboard', emoji: '📊', label: 'Expense Dashboard' },
                             { tab: 'Expense Reports', emoji: '📂', label: 'Expense Reports' },
                             { tab: 'Expense Analytics', emoji: '📈', label: 'Expense Analytics' },
-                            { tab: 'Dental Equipment', emoji: '🛠️', label: 'Dental Equipment' },
-                            { tab: 'Dental Consumable Products', emoji: '📦', label: 'Dental Consumable Products' },
-                            { tab: 'Dental Lab Expenses', emoji: '🧪', label: 'Dental Lab Expenses' },
+                            {
+                              tab: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines',
+                              emoji: '🛠️',
+                              label: isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines',
+                            },
+                            {
+                              tab: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products',
+                              emoji: '📦',
+                              label: isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products',
+                            },
+                            ...(isDentistClinic
+                              ? [{ tab: 'Dental Lab Expenses', emoji: '🧪', label: 'Dental Lab Expenses' }]
+                              : []),
                             { tab: 'More Expenses', emoji: '💸', label: 'More Expenses' },
                             { tab: 'Consultation Visit', emoji: '🩺', label: 'Consultation Visit', borderTop: true },
                           ].map((exp) => (

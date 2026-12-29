@@ -165,9 +165,13 @@ export const verifyOtp = async (req, res) => {
         role: user.role,
         organizationId: user.organizationId?._id || user.organizationId || null,
         organization: user.organizationId ? {
+          id: user.organizationId._id,
           name: user.organizationId.name,
           branding: user.organizationId.branding,
-          slug: user.organizationId.slug
+          slug: user.organizationId.slug,
+          clinicType: user.organizationId.clinicType,
+          specialist: user.organizationId.specialist,
+          enabledModules: user.organizationId.enabledModules,
         } : null,
         newYearCelebration: {
           celebratedYear: user.newYearCelebration?.celebratedYear ?? null,

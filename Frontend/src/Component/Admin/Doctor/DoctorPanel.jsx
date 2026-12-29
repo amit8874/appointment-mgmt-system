@@ -14,6 +14,11 @@ import Pagination from "../../../components/common/Pagination";
 import { DoctorCardSkeleton } from "../../../components/Shared/DoctorSkeletons";
 import { getDoctorPhoto } from "../../../utils/doctorUtils";
 import { formatDateDDMMYYYY } from "../../../utils/dateUtils";
+import {
+  formatDoctorTimingSummary,
+  formatShiftRange12h,
+  resolveDayScheduleForWeekday,
+} from "../../../utils/doctorScheduleUtils";
 
 // Sub-components
 const InfoCard = ({ title, children, icon: Icon, className = "" }) => (
@@ -442,10 +447,8 @@ const DoctorPanel = ({
                           {selectedDoctor.fee} consultation fee
                         </div>
                         <div className="flex items-center text-gray-600 dark:text-gray-300 font-bold text-indigo-600 dark:text-indigo-400">
-                          <Clock3 className="w-4 h-4 mr-1.5" />
-                          {Array.isArray(selectedDoctor.workingHours) 
-                            ? selectedDoctor.workingHours.map(h => `${h.start}-${h.end}`).join(', ')
-                            : `${selectedDoctor.workingHours?.start || '09:00'} - ${selectedDoctor.workingHours?.end || '17:00'}`}
+                          <Clock3 className="w-4 h-4 mr-1.5 shrink-0" />
+                          {formatDoctorTimingSummary(selectedDoctor)}
                         </div>
                       </div>
                     </div>
@@ -583,29 +586,33 @@ const DoctorPanel = ({
                             </tr>
                           </thead>
                           <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                            {daysOfWeek.map((day) => (
-                              <tr key={day.id}>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">
-                                  {day.label}
-                                </td>
-                                <td className="px-6 py-4 whitespace-nowrap">
-                                  {selectedDoctor.availability?.[day.id] ? (
-                                    <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-                                      Available
-                                    </span>
-                                  ) : (
-                                    <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200">
-                                      Not Available
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
-                                  {selectedDoctor.availability?.[day.id]
-                                    ? `${selectedDoctor.workingHours?.start || '09:00'} - ${selectedDoctor.workingHours?.end || '17:00'}`
-                                    : 'Not Available'}
-                                </td>
-                              </tr>
-                            ))}
+                            {daysOfWeek.map((day) => {
+                              const daySchedule = resolveDayScheduleForWeekday(selectedDoctor, day.id);
+                              const dayHoursText = daySchedule.isAvailable
+                                ? daySchedule.workingHours.map(formatShiftRange12h).filter(Boolean).join(', ') || '09:00 AM - 05:00 PM'
+                                : 'Not Available';
+                              return (
+                                <tr key={day.id}>
+                                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">
+                                    {day.label}
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap">
+                                    {daySchedule.isAvailable ? (
+                                      <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+                                        Available
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200">
+                                        Not Available
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
+                                    {dayHoursText}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

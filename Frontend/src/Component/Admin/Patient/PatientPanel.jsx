@@ -14,6 +14,7 @@ import BulkImportModal from "./BulkImportModal";
 import DailyCaseRegisterModal from "../../../components/Shared/DailyCaseRegisterModal";
 import { useAuth } from "../../../context/AuthContext";
 import DentalConsentFormModal from "./DentalConsentFormModal";
+import SkinConsentFormModal from "./SkinConsentFormModal";
 import BulkMessageModal from "../../../components/Patient/BulkMessageModal";
 import QuickNoteModal from "../../../components/Shared/QuickNoteModal";
 import {
@@ -48,7 +49,7 @@ const PatientPanel = ({
   searchTerm: globalSearchTerm,
   onSearchChange
 }) => {
-  const { user, isDentistClinic } = useAuth();
+  const { user, isDentistClinic, isDermatologyClinic } = useAuth();
   const {
     config: columnsConfig,
     visibleColumns,
@@ -1298,7 +1299,7 @@ const PatientPanel = ({
           onClick={(e) => e.stopPropagation()}
           className="w-52 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 py-1.5 animate-in fade-in zoom-in-95 select-none"
         >
-          {isDentistClinic && (
+          {(isDentistClinic || isDermatologyClinic) && (
             <button
               onClick={() => {
                 const p = activeMenuPatient;
@@ -1309,7 +1310,7 @@ const PatientPanel = ({
               className="w-full flex items-center gap-3 px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 font-bold cursor-pointer"
             >
               <FileText className="h-4 w-4 text-indigo-650" />
-              <span>Consent Form</span>
+              <span>{isDermatologyClinic ? 'Skin Consent Form' : 'Consent Form'}</span>
             </button>
           )}
           <button
@@ -1463,7 +1464,7 @@ const PatientPanel = ({
                   <span>View Profile</span>
                 </button>
 
-                {isDentistClinic && (
+                {(isDentistClinic || isDermatologyClinic) && (
                   <button
                     onClick={() => {
                       const p = mobileActionPatient;
@@ -1473,7 +1474,7 @@ const PatientPanel = ({
                     className="w-full flex items-center gap-3 p-3 text-sm text-gray-700 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-xl font-bold"
                   >
                     <FileText className="h-4 w-4 text-indigo-650" />
-                    <span>Consent Form</span>
+                    <span>{isDermatologyClinic ? 'Skin Consent Form' : 'Consent Form'}</span>
                   </button>
                 )}
 
@@ -1686,12 +1687,21 @@ const PatientPanel = ({
         onClose={() => setIsRegisterModalOpen(false)}
       />
 
-      {/* Dental Consent Form Modal */}
-      <DentalConsentFormModal
-        isOpen={!!activeConsentPatient}
-        onClose={() => setActiveConsentPatient(null)}
-        patientData={activeConsentPatient}
-      />
+      {/* Specialty Digital Consent Form Modals */}
+      {isDentistClinic && (
+        <DentalConsentFormModal
+          isOpen={!!activeConsentPatient}
+          onClose={() => setActiveConsentPatient(null)}
+          patientData={activeConsentPatient}
+        />
+      )}
+      {isDermatologyClinic && (
+        <SkinConsentFormModal
+          isOpen={!!activeConsentPatient}
+          onClose={() => setActiveConsentPatient(null)}
+          patientData={activeConsentPatient}
+        />
+      )}
 
       {/* Quick Simple Patient Note Modal */}
       <QuickNoteModal

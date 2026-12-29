@@ -79,6 +79,7 @@ import { seedClinicMedicinesAndProducts } from "./utils/seedClinicMedicines.js";
 import internalPharmacyRoutes from "./routes/internalPharmacyRoutes.js";
 import followUpReminderRoutes from "./routes/followUpReminderRoutes.js";
 import dentistRoutes from "./routes/dentistRoutes.js";
+import dermatologyRoutes from "./routes/dermatologyRoutes.js";
 import { detectTenant } from "./middleware/tenant.js";
 import expenseRoutes from "./routes/expenseRoutes.js";
 import consultationVisitRoutes from "./routes/consultationVisitRoutes.js";
@@ -417,6 +418,7 @@ app.use("/api/follow-up-reminders", followUpReminderRoutes);
 app.use("/api/progress-notes", progressNoteRoutes);
 app.use("/api/prescription-content-templates", prescriptionContentTemplateRoutes);
 app.use("/api/dentist", dentistRoutes);
+app.use("/api/dermatology", dermatologyRoutes);
 if (nodeEnv !== "production") {
   app.use("/api/dev", authenticateToken, requireSuperAdmin, devRoutes);
 }

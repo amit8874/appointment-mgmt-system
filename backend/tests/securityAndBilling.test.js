@@ -24,6 +24,9 @@ import OTP from '../models/OTP.js';
 import { hashOtp } from '../utils/otpHelper.js';
 import { calculatePharmacyInvoice } from '../utils/pharmacyInvoiceCalculator.js';
 import { calculateInvoiceTotals, parseBillTypeFilter, extractServiceCatalogCandidates } from '../utils/billingCalculations.js';
+import { resolveDoctorScheduleForDate, syncDoctorSchedulePayload, normalizeShiftList } from '../utils/doctorScheduleHelper.js';
+import { isDentistOrganization, isDermatologyOrganization, syncSpecialtyModulesOnOrg } from '../utils/clinicTypeHelper.js';
+import { computePackageMetrics, applyConsumeSitting } from '../utils/dermatologyPackageHelper.js';
 import { formatDateDDMMYYYY, getIstDateYMD } from '../utils/dateUtils.js';
 import { WHATSAPP_CREDIT_PACKS, getPlanMonthlyCredits } from '../services/whatsappCreditService.js';
 import { OVIAAN_AI_PLANS, OVIAAN_AI_TOPUPS } from '../services/oviaanPlanService.js';
@@ -307,4 +310,130 @@ test('billingCalculations: extractServiceCatalogCandidates syncs non-dental proc
     ]),
     [{ name: 'Root Canal Treatment', defaultCost: 4500 }]
   );
+});
+
+test('doctorScheduleHelper: resolves day-wise weeklySchedule with override priority and legacy fallback', () => {
+  const doctorWithWeekly = {
+    availability: { monday: true, saturday: true, sunday: false },
+    workingHours: [{ start: '09:00', end: '13:00' }],
+    weeklySchedule: {
+      monday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      tuesday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      wednesday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      thursday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      friday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      saturday: { isAvailable: true, shifts: [{ start: '12:00', end: '14:00' }] },
+      sunday: { isAvailable: false, shifts: [] },
+    },
+    availabilityOverrides: [
+      { date: '2026-12-26', isAvailable: false, workingHours: [] },
+      { date: '2026-12-27', isAvailable: true, workingHours: [{ start: '10:00', end: '12:00' }] },
+    ],
+  };
+
+  // Monday uses weekday custom hours (2026-12-28 is Monday)
+  const mon = resolveDoctorScheduleForDate(doctorWithWeekly, '2026-12-28');
+  assert.equal(mon.isAvailable, true);
+  assert.equal(mon.source, 'weeklySchedule');
+  assert.deepEqual(mon.workingHours, [{ start: '08:00', end: '16:00' }]);
+
+  // Saturday with override unavailable wins over weeklySchedule (2026-12-26 is Saturday)
+  const satOverrideOff = resolveDoctorScheduleForDate(doctorWithWeekly, '2026-12-26');
+  assert.equal(satOverrideOff.isAvailable, false);
+  assert.equal(satOverrideOff.isOverride, true);
+
+  // Regular Saturday without override uses Saturday custom 12:00-14:00 (2027-01-02 is Saturday)
+  const satRegular = resolveDoctorScheduleForDate(doctorWithWeekly, '2027-01-02');
+  assert.equal(satRegular.isAvailable, true);
+  assert.equal(satRegular.source, 'weeklySchedule');
+  assert.deepEqual(satRegular.workingHours, [{ start: '12:00', end: '14:00' }]);
+
+  // Sunday with override available wins (2026-12-27 is Sunday)
+  const sunOverrideOn = resolveDoctorScheduleForDate(doctorWithWeekly, '2026-12-27');
+  assert.equal(sunOverrideOn.isAvailable, true);
+  assert.deepEqual(sunOverrideOn.workingHours, [{ start: '10:00', end: '12:00' }]);
+
+  // Regular Sunday without override is closed (2027-01-03 is Sunday)
+  const sunClosed = resolveDoctorScheduleForDate(doctorWithWeekly, '2027-01-03');
+  assert.equal(sunClosed.isAvailable, false);
+
+  // Staff allowPast still unlocks closed non-override day with fallback shift
+  const sunAllowPast = resolveDoctorScheduleForDate(doctorWithWeekly, '2027-01-03', { allowPast: true });
+  assert.equal(sunAllowPast.isAvailable, true);
+  assert.ok(sunAllowPast.workingHours.length > 0);
+
+  // Legacy doctor without weeklySchedule falls back to availability + workingHours
+  const legacyDoctor = {
+    availability: { monday: true, sunday: false },
+    workingHours: [{ start: '09:30', end: '12:30' }],
+  };
+  const legacyMon = resolveDoctorScheduleForDate(legacyDoctor, '2026-12-28');
+  assert.equal(legacyMon.isAvailable, true);
+  assert.equal(legacyMon.source, 'legacy');
+  assert.deepEqual(legacyMon.workingHours, [{ start: '09:30', end: '12:30' }]);
+});
+
+test('doctorScheduleHelper: syncDoctorSchedulePayload syncs legacy fields and rejects reversed shifts', () => {
+  assert.deepEqual(
+    normalizeShiftList([
+      { start: '8:00', end: '16:00' },
+      { start: '14:00', end: '12:00' }, // invalid reversed order
+    ]),
+    [{ start: '08:00', end: '16:00' }]
+  );
+
+  const payload = syncDoctorSchedulePayload({
+    weeklySchedule: {
+      monday: { isAvailable: true, shifts: [{ start: '08:00', end: '16:00' }] },
+      saturday: { isAvailable: true, shifts: [{ start: '12:00', end: '14:00' }] },
+      sunday: { isAvailable: false, shifts: [] },
+    },
+  });
+  assert.equal(payload.availability.monday, true);
+  assert.equal(payload.availability.saturday, true);
+  assert.equal(payload.availability.sunday, false);
+  assert.deepEqual(payload.workingHours, [{ start: '08:00', end: '16:00' }]);
+});
+
+test('clinicTypeHelper: isolates Dental vs Skin organizations and syncs specialty flags cleanly', () => {
+  const skinOrg = { clinicType: 'Skin', enabledModules: {} };
+  syncSpecialtyModulesOnOrg(skinOrg);
+  assert.equal(isDermatologyOrganization(skinOrg), true);
+  assert.equal(isDentistOrganization(skinOrg), false);
+  assert.equal(skinOrg.enabledModules.dermatologist, true);
+
+  const dentalOrg = { clinicType: 'Dental', enabledModules: {} };
+  syncSpecialtyModulesOnOrg(dentalOrg);
+  assert.equal(isDentistOrganization(dentalOrg), true);
+  assert.equal(isDermatologyOrganization(dentalOrg), false);
+  assert.equal(dentalOrg.enabledModules.dentist, true);
+
+  // Switching an existing clinic from Dental to Skin clears stale dentist flag and activates dermatologist
+  const migratedOrg = { clinicType: 'Skin', enabledModules: { dentist: true } };
+  syncSpecialtyModulesOnOrg(migratedOrg, { previousClinicType: 'Dental' });
+  assert.equal(migratedOrg.enabledModules.dentist, false);
+  assert.equal(migratedOrg.enabledModules.dermatologist, true);
+  assert.equal(isDentistOrganization(migratedOrg), false);
+  assert.equal(isDermatologyOrganization(migratedOrg), true);
+});
+
+test('dermatologyPackageHelper: computes metrics and deducts multi-sitting sessions safely', () => {
+  const initial = computePackageMetrics({
+    totalSessions: 4,
+    usedSessions: 0,
+    packagePrice: 12000,
+    paidAmount: 4000,
+  });
+  assert.equal(initial.remainingSessions, 4);
+  assert.equal(initial.balanceDue, 8000);
+  assert.equal(initial.status, 'Active');
+
+  const step1 = applyConsumeSitting(initial, { additionalPayment: 3000, parametersSummary: '14 J/cm²' });
+  assert.equal(step1.updatedMetrics.usedSessions, 1);
+  assert.equal(step1.updatedMetrics.remainingSessions, 3);
+  assert.equal(step1.updatedMetrics.balanceDue, 5000);
+  assert.equal(step1.newSessionEntry.sessionNumber, 1);
+
+  const exhausted = { ...initial, usedSessions: 4, remainingSessions: 0 };
+  assert.throws(() => applyConsumeSitting(exhausted), /No remaining sessions/);
 });

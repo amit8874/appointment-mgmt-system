@@ -7,6 +7,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-toastify';
 import { expenseApi, commonApi } from '../../../services/api';
+import { useAuth } from '../../../context/AuthContext';
 import {
   exportEquipmentExpensesExcel,
   downloadExpensePdfResponse
@@ -17,6 +18,7 @@ import ExpenseMonthGroupView from './ExpenseMonthGroupView';
 import { formatDateToYMD, getLocalTodayYMD } from '../../../utils/dateUtils';
 
 const DentalEquipment = () => {
+  const { isDentistClinic, isDermatologyClinic } = useAuth();
   // Lists and loading states
   const [expenses, setExpenses] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -288,7 +290,7 @@ const DentalEquipment = () => {
       };
       toast.info('Generating PDF Report...');
       const response = await expenseApi.downloadEquipmentPdf(params);
-      await downloadExpensePdfResponse(response, 'Dental_Equipment_Expenses');
+      await downloadExpensePdfResponse(response, isDentistClinic ? 'Dental_Equipment_Expenses' : 'Clinic_Equipment_Expenses');
       toast.success('PDF report downloaded successfully!');
     } catch (error) {
       console.error('Error downloading PDF:', error);
@@ -302,10 +304,14 @@ const DentalEquipment = () => {
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-6">
         <div>
           <h1 className="text-xl font-medium text-slate-800 dark:text-white flex items-center gap-2">
-            <span>🛠️ Dental Equipment Expenses</span>
+            <span>{isDentistClinic ? '🛠️ Dental Equipment Expenses' : '🛠️ Clinic Equipment & Machines'}</span>
           </h1>
           <p className="text-xs font-normal text-slate-500 dark:text-gray-400 mt-0.5">
-            Track and manage clinic assets, dental machines, and equipment purchases
+            {isDentistClinic
+              ? 'Track and manage clinic assets, dental machines, and equipment purchases'
+              : isDermatologyClinic
+              ? 'Track and manage laser machines, dermatoscopes, sterilizers & clinic equipment'
+              : 'Track and manage clinic assets, medical machines, and equipment purchases'}
           </p>
         </div>
 
@@ -461,7 +467,7 @@ const DentalEquipment = () => {
           itemQuantity={(item) => item.quantity}
           itemNotes={(item) => item.notes}
           itemInvoiceUrl={(item) => item.invoiceUrl}
-          typeLabel="Dental Equipment"
+          typeLabel={isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines'}
           onView={(item) => openModal('view', item)}
           onEdit={(item) => openModal('edit', item)}
           onDelete={handleDelete}
@@ -637,7 +643,7 @@ const DentalEquipment = () => {
                       onChange={handleInputChange}
                       disabled={modalMode === 'view'}
                       required
-                      placeholder="e.g. Dental Laser Treatment System"
+                      placeholder={isDentistClinic ? 'e.g. Dental Laser Treatment System' : isDermatologyClinic ? 'e.g. Diode Laser / HydraFacial Machine' : 'e.g. Diagnostic Monitor / Clinic Machine'}
                       className="w-full px-4 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
                     />
                   </div>
@@ -679,7 +685,7 @@ const DentalEquipment = () => {
                       value={formData.vendor}
                       onChange={handleInputChange}
                       disabled={modalMode === 'view'}
-                      placeholder="e.g. Prime Dental Supplies"
+                      placeholder={isDentistClinic ? 'e.g. Prime Dental Supplies' : 'e.g. MedTech Clinic Supplies'}
                       className="w-full px-4 py-2 border border-slate-200 dark:border-gray-700 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-slate-50/50 dark:bg-gray-900/50 text-slate-800 dark:text-white"
                     />
                   </div>

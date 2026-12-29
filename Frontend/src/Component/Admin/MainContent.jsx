@@ -234,6 +234,7 @@ const MainContent = ({
             doctors={doctors}
             doctorsLoading={doctorsLoading}
             doctorsError={doctorsError}
+            refreshDoctors={refreshDoctors}
           />
         );
       case 'Receptionist':
@@ -327,19 +328,16 @@ const MainContent = ({
       case 'WhatsApp Credits':
         return <WhatsAppCredits />;
       case 'Expense Dashboard':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <ExpenseDashboard setActiveTab={setActiveTab} />;
       case 'Expense Reports':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <ExpenseReports />;
       case 'Expense Analytics':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <ExpenseAnalytics />;
       case 'Dental Equipment':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
+      case 'Clinic Equipment & Machines':
         return <DentalEquipment />;
       case 'Dental Consumable Products':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
+      case 'Consumables & Products':
         return <DentalConsumerProducts />;
       case 'Dental Lab Expenses':
         if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
@@ -347,7 +345,6 @@ const MainContent = ({
       case 'Consultation Visit':
         return <ConsultationVisits />;
       case 'More Expenses':
-        if (!isDentistClinic) return <div className="p-8 text-center text-gray-500 dark:text-gray-400">Select a section from the sidebar.</div>;
         return <MoreExpenses />;
       case 'Dentist Dashboard':
         return <DentistDashboard setActiveTab={setActiveTab} />;

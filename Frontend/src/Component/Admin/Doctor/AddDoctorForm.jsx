@@ -10,6 +10,12 @@ import {
 import { centralDoctorApi, commonApi, centralSpecializationApi, centralCouncilApi, centralPracticeApi, getServerUrl } from '../../../services/api';
 import { AnimatePresence, motion } from 'framer-motion';
 import LimitReachedModal from '../../../components/common/LimitReachedModal';
+import WeeklyScheduleEditor from '../../../components/Shared/WeeklyScheduleEditor';
+import {
+    buildInitialWeeklySchedule,
+    weeklyScheduleToLegacyFields,
+    validateWeeklySchedule,
+} from '../../../utils/doctorScheduleUtils';
 
 const getImageUrl = (path) => {
     if (!path) return null;
@@ -117,6 +123,7 @@ const AddDoctorForm = ({ isOpen, onClose, onSave, doctor, isForced = false }) =>
         availability: doctor?.availability || {
             monday: true, tuesday: true, wednesday: true, thursday: true, friday: true, saturday: false, sunday: false
         },
+        weeklySchedule: buildInitialWeeklySchedule(doctor),
         slotDuration: doctor?.slotDuration || 15,
         qualification: doctor?.qualification || '',
         fee: doctor?.fee || doctor?.consultationFee || ''
@@ -321,6 +328,10 @@ const AddDoctorForm = ({ isOpen, onClose, onSave, doctor, isForced = false }) =>
             if (!formData.registrationNumber.trim()) newErrors.registrationNumber = "Registration number is required";
             if (!formData.registrationCouncil) newErrors.registrationCouncil = "Registration council is required";
             if (!formData.registrationYear.trim()) newErrors.registrationYear = "Registration year is required";
+        }
+        if (tabId === 'availability') {
+            const scheduleError = validateWeeklySchedule(formData.weeklySchedule);
+            if (scheduleError) newErrors.weeklySchedule = scheduleError;
         }
         setErrors(newErrors);
         return Object.keys(newErrors).length === 0;
@@ -816,60 +827,31 @@ const AddDoctorForm = ({ isOpen, onClose, onSave, doctor, isForced = false }) =>
 
                                 {activeTab === 'availability' && (
                                     <motion.div key="avail" className="space-y-6">
-                                        <SectionTitle title="Availability" icon={Clock} />
-                                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 md:gap-2">
-                                            {Object.keys(formData.availability).map(day => (
-                                                <label key={day} className={`flex flex-col items-center p-2 rounded border transition-all cursor-pointer ${formData.availability[day] ? 'bg-indigo-50 border-indigo-600 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-400 dark:text-indigo-300' : 'bg-white border-slate-200 text-slate-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400'}`}>
-                                                    <input type="checkbox" name={day} checked={formData.availability[day]} onChange={(e)=>handleInputChange(e, 'availability')} className="hidden" />
-                                                    <span className="text-[10px] font-bold uppercase">{day.slice(0,3)}</span>
-                                                    <div className={`mt-1 h-1 w-4 rounded-sm ${formData.availability[day] ? 'bg-indigo-600 dark:bg-indigo-400' : 'bg-slate-200 dark:bg-slate-700'}`} />
-                                                </label>
-                                            ))}
-                                        </div>
-
-                                        <div className="mt-8 space-y-4">
-                                            <div className="flex flex-col gap-2">
-                                                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Consultation Slot Duration</h4>
-                                                <div className="flex flex-wrap gap-2">
-                                                    {[5, 10, 15, 20, 30, 40, 60].map(duration => (
-                                                        <button 
-                                                            key={duration} 
-                                                            type="button" 
-                                                            onClick={() => setFormData(p => ({ ...p, slotDuration: duration }))} 
-                                                            className={`px-4 py-2 text-xs font-bold border rounded transition-colors ${formData.slotDuration === duration ? 'bg-indigo-50 border-indigo-600 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-400 dark:text-indigo-300' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700'}`}
-                                                        >
-                                                            {duration} min
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div className="mt-8 space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
-                                            <div className="flex items-center justify-between">
-                                                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Consultation Timings</h4>
-                                                <button type="button" onClick={() => setFormData(p => ({ ...p, workingHours: [...p.workingHours, { start: '09:00', end: '13:00' }] }))} className="flex items-center gap-1 text-[10px] font-black text-indigo-600 uppercase hover:text-indigo-700 transition-colors">
-                                                    <Plus size={14} /> Add Shift
-                                                </button>
-                                            </div>
-                                            {formData.workingHours.map((slot, index) => (
-                                                <div key={index} className="flex flex-col md:flex-row md:items-center gap-3 md:gap-4 animate-in slide-in-from-left-2" style={{ animationDelay: `${index * 50}ms` }}>
-                                                    <div className="flex-1">
-                                                        <InputField label={`Shift ${index + 1} Start`} name="start" type="time" section="workingHours" index={index} value={slot.start} onChange={handleInputChange} icon={Clock} />
-                                                    </div>
-                                                    <div className="flex-1">
-                                                        <InputField label={`Shift ${index + 1} End`} name="end" type="time" section="workingHours" index={index} value={slot.end} onChange={handleInputChange} icon={Clock} />
-                                                    </div>
-                                                    <div className="flex justify-end md:mt-5">
-                                                        {formData.workingHours.length > 1 && (
-                                                            <button type="button" onClick={() => setFormData(p => ({ ...p, workingHours: p.workingHours.filter((_, i) => i !== index) }))} className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                                                                <Trash2 size={16} />
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
+                                        <SectionTitle title="Weekly Availability & Consultation Timings" icon={Clock} />
+                                        <WeeklyScheduleEditor
+                                            weeklySchedule={formData.weeklySchedule}
+                                            onChange={(nextWeeklySchedule) => {
+                                                const legacy = weeklyScheduleToLegacyFields(nextWeeklySchedule);
+                                                if (errors.weeklySchedule) {
+                                                    setErrors((prev) => {
+                                                        const copy = { ...prev };
+                                                        delete copy.weeklySchedule;
+                                                        return copy;
+                                                    });
+                                                }
+                                                setFormData((prev) => ({
+                                                    ...prev,
+                                                    weeklySchedule: nextWeeklySchedule,
+                                                    availability: legacy.availability,
+                                                    workingHours: legacy.workingHours,
+                                                }));
+                                            }}
+                                            slotDuration={formData.slotDuration}
+                                            onSlotDurationChange={(duration) =>
+                                                setFormData((prev) => ({ ...prev, slotDuration: duration }))
+                                            }
+                                            error={errors.weeklySchedule}
+                                        />
                                     </motion.div>
                                 )}
                             </AnimatePresence>

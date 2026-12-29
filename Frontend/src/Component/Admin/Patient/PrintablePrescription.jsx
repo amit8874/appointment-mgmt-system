@@ -628,7 +628,14 @@ const PrintablePrescription = ({
                           {idx + 1}
                         </td>
                         <td className="py-2 px-3 border-r border-slate-700 align-top">
-                          <div className="font-bold text-slate-900 text-xs">{m.name}</div>
+                          <div className="font-bold text-slate-900 text-xs flex flex-wrap items-center gap-1.5">
+                            <span>{m.name}</span>
+                            {m.routine && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded bg-slate-100 text-slate-700 border border-slate-300">
+                                {m.routine === 'AM' ? 'AM Routine' : m.routine === 'PM' ? 'PM Routine' : m.routine === 'SPOT' ? 'Spot Care' : m.routine}
+                              </span>
+                            )}
+                          </div>
                           {(m.composition || m.genericName) && (
                             <div className="text-[10px] text-slate-600 font-medium italic mt-0.5">
                               {m.composition || m.genericName}
@@ -886,7 +893,14 @@ const PrintablePrescription = ({
                         {idx + 1}
                       </td>
                       <td className="py-2 px-3 border-r border-slate-700 align-top">
-                        <div className="font-bold text-slate-900 text-xs">{m.name}</div>
+                        <div className="font-bold text-slate-900 text-xs flex flex-wrap items-center gap-1.5">
+                          <span>{m.name}</span>
+                          {m.routine && (
+                            <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded bg-slate-100 text-slate-700 border border-slate-300">
+                              {m.routine === 'AM' ? 'AM Routine' : m.routine === 'PM' ? 'PM Routine' : m.routine === 'SPOT' ? 'Spot Care' : m.routine}
+                            </span>
+                          )}
+                        </div>
                         {(m.composition || m.genericName) && (
                           <div className="text-[10px] text-slate-600 font-medium mt-0.5 italic">
                             {m.composition || m.genericName}

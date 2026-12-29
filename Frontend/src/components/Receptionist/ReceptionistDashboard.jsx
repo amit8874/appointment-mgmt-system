@@ -31,13 +31,15 @@ const RECEPTIONIST_ROUTE_MAP = {
   'Expense Reports': '/receptionist/expenses/reports',
   'Expense Analytics': '/receptionist/expenses/analytics',
   'Dental Equipment': '/receptionist/expenses/equipment',
+  'Clinic Equipment & Machines': '/receptionist/expenses/equipment',
   'Dental Consumable Products': '/receptionist/expenses/consumables',
+  'Consumables & Products': '/receptionist/expenses/consumables',
   'Dental Lab Expenses': '/receptionist/expenses/lab',
   'More Expenses': '/receptionist/expenses/other',
   'Consultation Visit': '/receptionist/expenses/consultation-visit',
 };
 
-const resolveReceptionistActiveTab = (pathname) => {
+const resolveReceptionistActiveTab = (pathname, isDentistClinic = false) => {
   if (pathname.startsWith('/receptionist/patients') || pathname.startsWith('/receptionist/patient/')) {
     return 'Patients';
   }
@@ -52,8 +54,12 @@ const resolveReceptionistActiveTab = (pathname) => {
   if (pathname.startsWith('/receptionist/trash')) return 'Trash';
   if (pathname.startsWith('/receptionist/expenses/reports')) return 'Expense Reports';
   if (pathname.startsWith('/receptionist/expenses/analytics')) return 'Expense Analytics';
-  if (pathname.startsWith('/receptionist/expenses/equipment')) return 'Dental Equipment';
-  if (pathname.startsWith('/receptionist/expenses/consumables')) return 'Dental Consumable Products';
+  if (pathname.startsWith('/receptionist/expenses/equipment')) {
+    return isDentistClinic ? 'Dental Equipment' : 'Clinic Equipment & Machines';
+  }
+  if (pathname.startsWith('/receptionist/expenses/consumables')) {
+    return isDentistClinic ? 'Dental Consumable Products' : 'Consumables & Products';
+  }
   if (pathname.startsWith('/receptionist/expenses/lab')) return 'Dental Lab Expenses';
   if (pathname.startsWith('/receptionist/expenses/other')) return 'More Expenses';
   if (pathname.startsWith('/receptionist/expenses/consultation-visit')) return 'Consultation Visit';
@@ -77,11 +83,11 @@ const ReceptionistLayout = () => {
   const [subscriptionLimits, setSubscriptionLimits] = useState(null);
   const [doctorCount, setDoctorCount] = useState(0);
   const [limitsLoading, setLimitsLoading] = useState(true);
-  const { logout, user, hasPermission } = useAuth();
+  const { logout, user, hasPermission, isDentistClinic } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
-  const activeTab = useMemo(() => resolveReceptionistActiveTab(location.pathname), [location.pathname]);
+  const activeTab = useMemo(() => resolveReceptionistActiveTab(location.pathname, isDentistClinic), [location.pathname, isDentistClinic]);
 
   const canViewPatients = hasPermission('patients', 'view');
   const canViewCalendar = hasPermission('calendar', 'view');

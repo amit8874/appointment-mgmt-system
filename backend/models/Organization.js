@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { syncSpecialtyModulesOnOrg } from '../utils/clinicTypeHelper.js';
 
 const organizationSchema = new mongoose.Schema({
   name: {
@@ -527,13 +528,8 @@ organizationSchema.pre('save', async function (next) {
     return next(new Error('Slug is required. It will be generated from name if not provided.'));
   }
   
-  // Automatically enable dentist module if clinicType is Dental or specialist is Dentist
-  if (this.clinicType === 'Dental' || this.specialist === 'Dentist') {
-    if (!this.enabledModules) {
-      this.enabledModules = {};
-    }
-    this.enabledModules.dentist = true;
-  }
+  // Automatically enable specialty modules when clinicType or specialist matches Dental / Skin
+  syncSpecialtyModulesOnOrg(this);
   
   this.updatedAt = Date.now();
   next();

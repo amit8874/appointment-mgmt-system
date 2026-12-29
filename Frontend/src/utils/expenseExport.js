@@ -250,7 +250,7 @@ export const exportOtherExpensesExcel = (expenses = []) => {
   saveWorkbook(workbook, `More_Clinic_Expenses_${dateStr}.xlsx`);
 };
 
-export const exportUnifiedExpensesExcel = ({ expenses = [], summary = {} }) => {
+export const exportUnifiedExpensesExcel = ({ expenses = [], summary = {}, isDentistClinic = true }) => {
   const workbook = XLSX.utils.book_new();
 
   const paidTotal = expenses
@@ -261,9 +261,17 @@ export const exportUnifiedExpensesExcel = ({ expenses = [], summary = {} }) => {
     .reduce((sum, e) => sum + toNum(e.totalAmount, 0), 0);
 
   const summaryData = [
-    { 'Expense Category': 'Dental Equipment Expenses', 'Total Amount (INR)': toNum(summary.equipmentTotal, 0) },
-    { 'Expense Category': 'Dental Consumer Product Expenses', 'Total Amount (INR)': toNum(summary.consumerTotal, 0) },
-    { 'Expense Category': 'Dental Lab Expenses', 'Total Amount (INR)': toNum(summary.labTotal, 0) },
+    {
+      'Expense Category': isDentistClinic ? 'Dental Equipment Expenses' : 'Clinic Equipment & Machines',
+      'Total Amount (INR)': toNum(summary.equipmentTotal, 0),
+    },
+    {
+      'Expense Category': isDentistClinic ? 'Dental Consumer Product Expenses' : 'Consumables & Products',
+      'Total Amount (INR)': toNum(summary.consumerTotal, 0),
+    },
+    ...(isDentistClinic
+      ? [{ 'Expense Category': 'Dental Lab Expenses', 'Total Amount (INR)': toNum(summary.labTotal, 0) }]
+      : []),
     { 'Expense Category': 'More Expenses', 'Total Amount (INR)': toNum(summary.otherTotal, 0) },
     { 'Expense Category': 'Paid Total', 'Total Amount (INR)': paidTotal },
     { 'Expense Category': 'Pending / Partial Total', 'Total Amount (INR)': pendingTotal },

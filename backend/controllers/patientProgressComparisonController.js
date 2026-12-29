@@ -37,6 +37,7 @@ export const createComparison = async (req, res) => {
       recommendation,
       consentTaken, 
       consentNote,
+      photoPrivacy,
       appointmentId 
     } = req.body;
 
@@ -142,6 +143,7 @@ export const createComparison = async (req, res) => {
       recommendation,
       consentTaken: consentTaken === 'true' || consentTaken === true,
       consentNote,
+      photoPrivacy: ['medical_only', 'educational_masked', 'declined'].includes(photoPrivacy) ? photoPrivacy : 'medical_only',
       doctorName: finalDoctorName,
       uploadedBy,
       uploadedByRole
@@ -314,7 +316,8 @@ export const updateComparison = async (req, res) => {
       'doctorObservation',
       'recommendation',
       'consentTaken',
-      'consentNote'
+      'consentNote',
+      'photoPrivacy'
     ];
 
     const filteredUpdate = {};

@@ -23,7 +23,7 @@ const medicalRecordSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['Lab', 'Prescription', 'Visit', 'Discharge', 'Upload'],
+    enum: ['Lab', 'Prescription', 'Visit', 'Discharge', 'Upload', 'Consent'],
     required: true,
   },
   title: {

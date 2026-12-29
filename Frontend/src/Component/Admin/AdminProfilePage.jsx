@@ -247,16 +247,17 @@ const ProfilePage = ({ embedded = false, onBackToDashboard = null }) => {
         setActionLoading(true);
         try {
             const orgId = organization._id;
-            await organizationApi.update(orgId, orgData);
-            setOrganization(prev => ({ ...prev, ...orgData }));
+            const updateRes = await organizationApi.update(orgId, orgData);
+            const updatedOrg = updateRes?.organization || orgData;
+            setOrganization(prev => ({ ...prev, ...updatedOrg }));
             
             // Sync with global AuthContext so other pages see the update immediately
             if (user) {
                 updateUser({
-                    organization: { ...user.organization, ...orgData },
+                    organization: { ...user.organization, ...updatedOrg },
                     // Support both nested and flat structures
                     organizationId: typeof user.organizationId === 'object' 
-                        ? { ...user.organizationId, ...orgData }
+                        ? { ...user.organizationId, ...updatedOrg }
                         : user.organizationId
                 });
             }

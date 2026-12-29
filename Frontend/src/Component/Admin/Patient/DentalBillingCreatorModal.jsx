@@ -12,6 +12,7 @@ import {
   mergeServiceSuggestions,
   getDeterministicServiceColor,
 } from './dentalUtils';
+import { STANDARD_DERMATOLOGY_PROCEDURES } from './dermatologyUtils';
 import ServiceSuggestionInput from '../../../components/Shared/ServiceSuggestionInput';
 import DateInput from '../../../components/common/DateInput';
 import { getLocalTodayYMD } from '../../../utils/dateUtils';
@@ -145,7 +146,7 @@ const BillingPresetDropdown = ({ presets = [], selectedName = '', onSelect, drop
 };
 
 const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments = [], onClose, onComplete }) => {
-  const { user, isDentistClinic } = useAuth();
+  const { user, isDentistClinic, isDermatologyClinic } = useAuth();
   const clinicInfo = user?.organization || user?.organizationId || {};
 
   const [items, setItems] = useState([
@@ -167,10 +168,14 @@ const DentalBillingCreatorModal = ({ patientId, patientData = {}, appointments =
     return () => window.removeEventListener('clinicServicesUpdated', fetchCustomProcedures);
   }, [patientData?.assignedDoctorId]);
 
-  // Merge custom procedures and standard presets, keeping dental-only defaults restricted to dental clinics
+  // Merge custom procedures and standard presets, keeping dental & skin defaults isolated to their respective clinic types
   const mergedPresets = React.useMemo(
-    () => mergeServiceSuggestions(isDentistClinic ? STANDARD_DENTAL_PROCEDURES : [], customProcedures),
-    [customProcedures, isDentistClinic]
+    () =>
+      mergeServiceSuggestions(
+        isDentistClinic ? STANDARD_DENTAL_PROCEDURES : isDermatologyClinic ? STANDARD_DERMATOLOGY_PROCEDURES : [],
+        customProcedures
+      ),
+    [customProcedures, isDentistClinic, isDermatologyClinic]
   );
   const [billDate, setBillDate] = useState(() => getLocalTodayYMD());
   const allowCustomBillNumbers = useCustomBillNumbersPermission(true);
